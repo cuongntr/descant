@@ -1,0 +1,114 @@
+//! The file: version 1 on creation, constraints that hold even against direct SQL, and a newer
+//! file refused untouched.
+
+use descant_domain::ids::ParticipantKind;
+use descant_store::{Store, StoreError, VERSION};
+use rusqlite::Connection;
+
+fn fresh() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("descant.db");
+    drop(Store::open(&path).unwrap());
+    (dir, path)
+}
+
+#[test]
+fn a_new_file_is_at_version_1_in_wal_mode() {
+    let (_dir, path) = fresh();
+    assert_eq!(VERSION, 1);
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 1);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
+#[test]
+fn opening_again_keeps_what_was_stored() {
+    let (_dir, path) = fresh();
+    let mut store = Store::open(&path).unwrap();
+    let team = store.create_team("t", "lead-peer").unwrap();
+    let worker = store
+        .add_participant(team, "lead", ParticipantKind::Worker)
+        .unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.participant(worker).unwrap(),
+        Some((team, ParticipantKind::Worker))
+    );
+}
+
+#[test]
+fn a_newer_file_is_refused_and_left_as_it_was() {
+    let (_dir, path) = fresh();
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("UPDATE meta SET value = 2 WHERE key = 'schema_version'", [])
+            .unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+    }
+    let before = std::fs::read(&path).unwrap();
+    let refused = Store::open(&path);
+    assert!(matches!(
+        refused,
+        Err(StoreError::NewerDatabase {
+            found: 2,
+            supported: 1
+        })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn constraints_hold_against_direct_sql() {
+    let (_dir, path) = fresh();
+    let mut store = Store::open(&path).unwrap();
+    let team = store.create_team("t", "lead-peer").unwrap();
+    let worker = store.add_participant(team, "lead", ParticipantKind::Worker);
+    let w = i64::try_from(worker.unwrap().get()).unwrap();
+    drop(store);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    conn.execute(
+        "INSERT INTO turn (id, participant, state) VALUES (1, ?1, 'open')",
+        [w],
+    )
+    .unwrap();
+    let refused = |sql: &str| conn.execute(sql, []).is_err();
+    assert!(
+        refused(&format!(
+            "INSERT INTO turn (id, participant, state) VALUES (2, {w}, 'open')"
+        )),
+        "two open turns"
+    );
+    assert!(
+        refused(&format!(
+            "INSERT INTO turn (id, participant, state) VALUES (3, {w}, 'unfinished')"
+        )),
+        "no reason"
+    );
+    assert!(
+        refused(&format!(
+            "INSERT INTO mail (team, sender, recipient, client_id, body, state, turn, redelivered)
+         VALUES (1, {w}, {w}, 'c', 'b', 'offered', NULL, 0)"
+        )),
+        "offered without a turn"
+    );
+    conn.execute(
+        "INSERT INTO record (team, kind, detail) VALUES (1, 'start', 'x')",
+        [],
+    )
+    .unwrap();
+    assert!(refused("UPDATE record SET detail = 'y'"), "record updated");
+    assert!(refused("DELETE FROM record"), "record deleted");
+}

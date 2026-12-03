@@ -24,6 +24,10 @@ macro_rules! numeric_id {
 }
 
 numeric_id!(
+    /// A team, unique across the store.
+    TeamId
+);
+numeric_id!(
     /// A mail, unique across the store.
     MailId
 );
@@ -53,4 +57,32 @@ impl AgentTurnId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// The identifier a sender gives a mail so that sending it again does not record it twice.
+/// Unique per sender.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClientId(String);
+
+impl ClientId {
+    /// Wraps the sender's identifier.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The identifier as the sender wrote it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What a participant is. Only a worker has turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParticipantKind {
+    /// The person who founded the team.
+    Human,
+    /// A coding agent Descant started for a role.
+    Worker,
 }

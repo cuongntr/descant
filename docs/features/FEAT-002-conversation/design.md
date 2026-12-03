@@ -376,8 +376,9 @@ Tables: `team`, `participant` (role, kind, agent, credential hash, process id an
 isolation level), `mail` (sender, recipient, body, client id unique per sender, state,
 redelivered), `turn` (participant, the agent's turn id, state), `delivery` (mail, turn, outcome),
 `record` (append-only team record: refusals, starts, stops), `meta` (schema version). Mail bodies
-are stored, never logged. Indexes cover open states only, so the waiting view and status do not
-grow with history (REQ-036).
+are stored, never logged. The indexes the waiting view and status read cover open states only,
+so they do not grow with history (REQ-036); the one index over all mail is the unique sender and
+client identifier, which a send looks up.
 
 The first migration creates version 1. Every later binary embeds all migrations; on start it
 refuses a newer database, otherwise backs up the file, shows the downgrade notice and migrates

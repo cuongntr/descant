@@ -1,13 +1,16 @@
-//! A model of the store's write rule, used by the tests: a batch applies all or nothing, each
-//! row must hold exactly the values its change names as previous, a worker has at most one open
-//! turn, a turn may not end while a mail is still offered in it, only a worker has turns, and a
-//! turn opens with every mail pending for its worker offered in it.
+//! A model of the store's write rule. These tests use it, and so does the store's differential
+//! test (through `#[path]`), which checks that SQLite refuses exactly what this refuses, for the
+//! same reason. The checks run in the order `crates/store/src/write.rs` documents: a turn's row
+//! must hold exactly its change's previous row, a turn opens only for a worker that has no
+//! other open turn, each mail's row must hold exactly its change's previous row, a turn opens
+//! with every mail pending for its worker, and no mail stays offered in a turn that is not
+//! open. A batch applies all or nothing.
 
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use descant_domain::batch::{Batch, MailRow, TurnRow};
+use descant_domain::batch::{Batch, MailRow, Refused, TurnRow};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
 use descant_domain::mail::{Mail, MailState};
 use descant_domain::turn::OpenTurn;
@@ -31,17 +34,6 @@ impl Default for Store {
     }
 }
 
-/// Why the model store refused a batch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    TurnRow(TurnId),
-    MailRow(MailId),
-    SecondOpenTurn(ParticipantId),
-    MailLeftOffered(MailId),
-    NotAWorker(ParticipantId),
-    PendingLeftBehind(MailId),
-}
-
 impl Store {
     pub fn apply(&mut self, batch: &Batch) -> Result<(), Refused> {
         let mut next = self.clone();
@@ -61,27 +53,29 @@ impl Store {
             .turn()
             .filter(|change| *change.previous() == TurnRow::Absent)
             .map(descant_domain::batch::TurnChange::participant);
+        if let Some(worker) = opened
+            && !self.workers.contains(&worker)
+        {
+            return Err(Refused::NotAWorker(worker));
+        }
+        for (participant, open) in next.open_counts() {
+            if open > 1 {
+                return Err(Refused::SecondOpenTurn(participant));
+            }
+        }
         for change in batch.mails() {
-            if self.mails.get(&change.mail()).copied() != change.previous() {
+            if next.mails.get(&change.mail()).copied() != change.previous() {
                 return Err(Refused::MailRow(change.mail()));
             }
             next.mails.insert(change.mail(), change.next());
         }
         if let Some(worker) = opened {
-            if !self.workers.contains(&worker) {
-                return Err(Refused::NotAWorker(worker));
-            }
             let left = next
                 .mails
                 .iter()
                 .find(|(_, row)| row.recipient == worker && row.state == MailState::Recorded);
             if let Some((id, _)) = left {
                 return Err(Refused::PendingLeftBehind(*id));
-            }
-        }
-        for (participant, open) in next.open_counts() {
-            if open > 1 {
-                return Err(Refused::SecondOpenTurn(participant));
             }
         }
         for (id, row) in &next.mails {

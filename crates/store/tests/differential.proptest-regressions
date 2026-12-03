@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 141d77825f117f2276ab1268371607b4c50c90b80ba8d88228f1aa3e06bfe8d0 # shrinks to ops = [Send { from: 1, to: 3, client: 0, body: 0 }, Open { who: 3, reuse_turn: None, drop_last: true, forge: None }]
+cc a288d9f11edcd3d3f105962037652ea727ce545cdf0d7cadad325dfdc3c49131 # shrinks to ops = [Send { from: 1, to: 1, client: 0, body: 0 }, Open { who: 3, reuse_turn: None, drop_last: false, forge: Some((0, Recipient)) }]
+cc 6e71ea0ccb7b36a05e373480b44c58b16e527b0bea416d7a7b5a2238967dee9c # shrinks to ops = [Open { who: 3, reuse_turn: None, drop_last: false, forge: None }, End { turn: 0, agent: AsStored, how: Abandon(DaemonRestarted), mails: Offered }]
+cc c8ff623c2bc3c1d4c456771b04b584094793cb94e14c166bf4d0d8092593a9ad # shrinks to ops = [Send { from: 1, to: 1, client: 0, body: 0 }, Send { from: 1, to: 1, client: 0, body: 0 }, Send { from: 1, to: 1, client: 0, body: 0 }, Send { from: 1, to: 1, client: 0, body: 0 }, Send { from: 1, to: 1, client: 0, body: 0 }, Open { who: 3, reuse_turn: None, drop_last: false, forge: None }, End { turn: 0, agent: AsStored, how: Report(Completed), mails: Offered, other_worker: true }]

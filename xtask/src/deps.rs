@@ -2,7 +2,9 @@
 //!
 //! Every workspace crate must appear in [`RULES`], and may depend only on the workspace crates
 //! listed for it. `domain` must stay pure, so its external dependencies are limited to
-//! [`DOMAIN_EXTERNAL_ALLOWED`]; adding one there is a design change, reviewed as such.
+//! [`DOMAIN_EXTERNAL_ALLOWED`]; adding one there is a design change, reviewed as such. Some
+//! external crates are reserved to one workspace crate ([`RESERVED`]): only `store` may reach
+//! the database, so no other crate can write mail state with SQL.
 
 use serde_json::Value;
 
@@ -45,6 +47,10 @@ const RULES: &[(&str, &[&str])] = &[
 /// clock. Test-only (`[dev-dependencies]`) crates are not limited: they never ship in `domain`.
 const DOMAIN_EXTERNAL_ALLOWED: &[&str] = &[];
 
+/// `(external crate, the only workspace crates that may depend on it)`, for every kind of
+/// dependency, test-only ones included.
+const RESERVED: &[(&str, &[&str])] = &[("rusqlite", &["store"]), ("libsqlite3-sys", &["store"])];
+
 /// Returns one line per broken rule; an empty list means the workspace follows the design.
 /// `metadata` is the output of `cargo metadata --format-version 1 --no-deps`.
 pub fn check(metadata: &Value) -> Result<Vec<String>, String> {
@@ -71,6 +77,13 @@ pub fn check(metadata: &Value) -> Result<Vec<String>, String> {
                         "{name} -> {dep_name}: against the design's dependency direction"
                     ));
                 }
+            } else if let Some((_, owners)) = RESERVED.iter().find(|(ext, _)| *ext == dep_name)
+                && !owners.contains(&short)
+            {
+                violations.push(format!(
+                    "{name} -> {dep_name}: reserved to {}",
+                    owners.join(", ")
+                ));
             } else if short == "domain"
                 && dep["kind"].as_str() != Some("dev")
                 && !DOMAIN_EXTERNAL_ALLOWED.contains(&dep_name)
@@ -135,6 +148,20 @@ mod tests {
             "dependencies": [{ "name": "proptest", "kind": "dev" }]
         }]));
         assert_eq!(check(&meta).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_store_reaches_the_database() {
+        let meta = workspace(&json!([
+            package("descant-daemon", &["descant-store", "rusqlite"]),
+            {
+                "name": "descant-domain",
+                "dependencies": [{ "name": "rusqlite", "kind": "dev" }]
+            },
+        ]));
+        let found = check(&meta).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|line| line.contains("reserved to store")));
     }
 
     #[test]

@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::{Refused, Store};
-use descant_domain::batch::{MailRow, TurnRow};
+use common::Store;
+use descant_domain::batch::{MailRow, Refused, TurnRow};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
 use descant_domain::mail::{Mail, MailError, MailState};
 use descant_domain::turn::{

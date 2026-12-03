@@ -8,6 +8,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+descant-domain = { path = "../domain" }
+# `bundled` compiles SQLite in, so the release binary needs no system library (D-003, D-008).
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -13,6 +13,24 @@ use crate::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
 use crate::mail::MailState;
 use crate::turn::UnfinishedReason;
 
+/// Why the store refused a batch. The store applies a batch only if none of these holds; a
+/// refused batch changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The turn's row is not what the change names as previous, or not of that participant.
+    TurnRow(TurnId),
+    /// The mail's row is not exactly what the change names as previous.
+    MailRow(MailId),
+    /// A turn was to be opened for a participant that is not a worker.
+    NotAWorker(ParticipantId),
+    /// A turn was to be opened while this mail to its worker would stay recorded.
+    PendingLeftBehind(MailId),
+    /// The participant would have two open turns.
+    SecondOpenTurn(ParticipantId),
+    /// This mail would stay offered in a turn that is not open.
+    MailLeftOffered(MailId),
+}
+
 /// Changes to apply together, all or none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch {

@@ -33,6 +33,31 @@ pub struct Mail {
     row: MailRow,
 }
 
+/// A mail's text. Its `Debug` output shows only its length and it has no `Display`, so it
+/// cannot be formatted into a log line (FEAT-002 design, "Security").
+#[derive(Clone, PartialEq, Eq)]
+pub struct Body(String);
+
+impl Body {
+    /// Wraps the text a participant sent.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The text, for storing and for delivery.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Body({} bytes)", self.0.len())
+    }
+}
+
 /// Why mail could not change state. The whole batch is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailError {

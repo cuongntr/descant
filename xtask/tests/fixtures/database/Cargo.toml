@@ -1,0 +1,5 @@
+# A test fixture, not part of Descant: `daemon` depends on `rusqlite`, which is reserved to
+# `store`, so `cargo xtask check-deps` must refuse it.
+[workspace]
+resolver = "3"
+members = ["daemon"]

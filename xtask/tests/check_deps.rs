@@ -36,3 +36,18 @@ fn this_workspace_follows_the_direction() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn a_crate_other_than_store_reaching_the_database_is_refused() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/database/Cargo.toml");
+    let out = check_deps(&fixture);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "the check passed daemon -> rusqlite: {stderr}"
+    );
+    assert!(
+        stderr.contains("descant-daemon -> rusqlite: reserved to store"),
+        "{stderr}"
+    );
+}
