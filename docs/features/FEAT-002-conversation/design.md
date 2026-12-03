@@ -1,9 +1,10 @@
 ---
 type: design
-status: draft
+status: active
 owner: Repository owner
 summary: One Rust binary, a pure domain core in an async shell over one SQLite store; workers of three agents, mail delivered at least once and acknowledged only through a completed-turn proof.
 feature: FEAT-002
+review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
 
 # FEAT-002 — Conversation — Design
@@ -319,7 +320,7 @@ including Phase 2's work rules, are findings.
 
 ### Shipped scores
 
-Proposed for the owner's acceptance (brief, decision 4). "Messages" means may send mail to; each
+Accepted by the owner (brief, decision 4). "Messages" means may send mail to; each
 route listed is allowed and every other is refused. Every team has at most 8 participants.
 
 | Score | Founder takes | Roles | Messages | Starts |

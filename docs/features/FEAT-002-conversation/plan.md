@@ -1,9 +1,10 @@
 ---
 type: plan
-status: draft
+status: active
 owner: Repository owner
 summary: Phase 1 core in eighteen work packages, ordered so a Claude Code worker answers the Human's mail end to end by the eleventh, with release artifacts built early.
 feature: FEAT-002
+review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
 
 # FEAT-002 — Conversation — Plan

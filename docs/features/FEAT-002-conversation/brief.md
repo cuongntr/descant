@@ -1,16 +1,17 @@
 ---
 type: brief
-status: draft
+status: active
 owner: Repository owner
 summary: Phase 1 core - teams whose shape is a score, durable mail acknowledged only by completed turns, between the Human and started workers of pi, Claude Code and Codex.
 feature: FEAT-002
+review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
 
 # FEAT-002 — Conversation
 
 ## Decisions
 
-Decisions 1 to 3 were taken by the owner on 2026-12-03; decision 4 is open.
+Decided by the owner on 2026-12-03.
 
 1. **A started worker's permission prompts are refused by default**, recorded, and the agent
    carries on; a role in a score may choose `allow` instead. Claude Code and Codex deny only what
@@ -30,12 +31,9 @@ Decisions 1 to 3 were taken by the owner on 2026-12-03; decision 4 is open.
    separate credentials (REQ-030, the product's question Q-008), stay in Phase 4, and that
    question stays open.
 
-### Needed from the owner
-
-4. **The shape of the four shipped scores.** The product names `slp`, `lead-peer`, `council` and
-   `advisor` but does not define their roles, routes, start rights or limits. The design
-   proposes them in [Shipped scores](design.md#shipped-scores); AC-007 tests against that table.
-   Recommended: accept the table as written.
+4. **The shape of the four shipped scores** (roles, routes, start rights, limits), which the
+   product names but does not define, is the table in
+   [Shipped scores](design.md#shipped-scores); AC-007 tests against it.
 
 ## Problem
 
