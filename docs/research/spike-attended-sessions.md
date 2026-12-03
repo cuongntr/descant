@@ -2,7 +2,7 @@
 type: research
 status: active
 owner: Repository owner
-summary: Spike on waking, boundary delivery, session identity, MCP loading, worker closure and hook trust for pi 1.7.0, Claude Code 2.1.335 and Codex 0.163.0, with Codex source findings; all six conditions can be met.
+summary: How pi 1.7.0, Claude Code 2.1.335 and Codex 0.163.0 can be woken, given mail, identified and closed as workers, with Codex source findings; all six conditions can be met.
 ---
 
 # Spike — attended sessions and agent wiring
