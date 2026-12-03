@@ -1,0 +1,57 @@
+---
+type: brief
+status: draft
+owner: Repository owner
+summary: Phase 1 completion - the Human's own pi, Claude Code and Codex sessions join a team, receive and send mail, and are woken by replies; setup and removal install what that needs.
+feature: FEAT-003
+---
+
+# FEAT-003 — Attended sessions
+
+## Decisions needed from the owner
+
+1. **Codex hook trust stays the Human's act.** Codex runs a hook only after the person trusts it
+   in Codex's own review dialog, and the trust entry it writes could not be computed from
+   outside ([spike](../../research/spike-attended-sessions.md)). Recommended: setup installs the
+   hooks and tells the Human to accept them in Codex's dialog at the next start; `health` reports
+   them untrusted until then. The alternative, starting Codex with
+   `--dangerously-bypass-hook-trust`, would change how the Human starts Codex and is rejected.
+2. **Shape this feature after FEAT-002's design is accepted.** Its design reuses FEAT-002's
+   store, control channel, credentials and tools; writing it first would build on proposals.
+   Recommended: yes.
+
+## Problem
+
+FEAT-002 lets the Human talk to started workers from the terminal. The product's first journey,
+"Start a first team", starts from the Human's own coding-agent session: the Human founds a team
+there, starts workers, and their replies arrive in that session and wake it. Until that works,
+the first claim of goal G-001 is unmet.
+
+## Scope
+
+**In:** REQ-001; REQ-004; REQ-003, REQ-013, REQ-024 and REQ-038 for attended sessions of pi,
+Claude Code and Codex; waking an idle attended session; registering an attended session as a
+participant, as the [spike](../../research/spike-attended-sessions.md) showed it can be done for
+each agent; setup and removal of the hooks, MCP entry, extension and registration key.
+
+**Out:** everything FEAT-002 delivers; everything in its Out list.
+
+## Acceptance
+
+| ID | Proves | Check |
+|---|---|---|
+| AC-001 | REQ-001, G-001 | On a machine with no Paseo, a person typing in an attended Claude Code session completes "Start a first team" with the `lead-peer` score, including a worker's reply waking that session while it is idle; no command mentions a missing product. |
+| AC-002 | REQ-003 | An attended session of each agent, typed into through a terminal, exchanges mail with a worker of each other agent in both directions, and is woken by mail while idle. |
+| AC-003 | REQ-004 | For each agent, setup without confirmation changes no file; setup then removal leaves each touched file equal to its backup, apart from keys the agent itself rewrote, which removal lists. |
+| AC-004 | REQ-013 | For each agent, an attended turn interrupted by the person (Escape, or for Claude Code the next prompt), and the session closed mid-turn, leave the mail offered in that turn unacknowledged and redelivered with the mark. |
+| AC-005 | REQ-038 | With the daemon stopped, an attended session of each agent starts and completes a turn as if Descant were absent; its tool call reports the team unreachable. |
+| AC-006 | REQ-024 | A permission prompt open in an attended session is shown in the waiting view as waiting on the Human within 60 seconds. |
+| AC-007 | REQ-011, REQ-039 | A session without the registration key cannot register; one registered session cannot act as another through the tools. |
+
+## Route
+
+- Triggers: changes contracts others consume (the agents' configuration files); touches a trust
+  boundary (registration); spans two stacks.
+- Documents: this brief now; a design and a plan after FEAT-002's design is accepted. The spike
+  is done.
+- Skipped: none.

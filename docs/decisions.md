@@ -25,10 +25,10 @@ Awaiting the owner. Work must not rely on these.
 
 | ID | Proposal | Waiting on | Detail |
 |---|---|---|---|
-| D-002 | A Cargo workspace with a pure `domain` crate (no I/O, async or clock) and a Tokio shell; crate dependencies point one way, enforced by a check | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#decisions-needed-from-the-owner) |
+| D-002 | A Cargo workspace with a pure `domain` crate (no I/O, async or clock) and a Tokio shell; crate dependencies point one way, enforced by a check | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#structural-proposals) |
 | D-003 | One SQLite file per user, WAL, one writer task, forward-only embedded migrations with a backup before each | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#data-model-and-migration) |
 | D-004 | Control channel: JSON-RPC 2.0, one object per line, over a per-user Unix socket (0600), with a per-participant credential on every call | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#contracts) |
-| D-005 | One MCP server (`descant mcp`) gives every coding agent the same tools; each agent's hooks or extension carry only turn events and delivery | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#delivery) |
+| D-005 | The agent tools are defined once in `protocol`; `descant mcp` serves them to Claude Code and Codex and Descant's pi extension registers them in pi | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#structural-proposals) |
 | D-006 | Score files are TOML with a required `descant_score = 1` version key | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#scores) |
-| D-007 | Wire types are written in Rust; a JSON Schema generated from them is committed and TypeScript types are generated from it | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#decisions-needed-from-the-owner) |
+| D-007 | Wire types are written in Rust; a JSON Schema generated from them is committed and TypeScript types are generated from it | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#structural-proposals) |
 | D-008 | Install from per-platform archives on the repository's GitHub releases with a shell installer, both built by `cargo-dist`; the pi extension is compiled and embedded in the binary | acceptance of the FEAT-002 design | [design](features/FEAT-002-conversation/design.md#structural-proposals) |

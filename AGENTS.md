@@ -30,7 +30,7 @@ No tracker yet: status is in `work-items.md` beside each plan and changes only t
 | propose or rely on a structural choice | [docs/decisions.md](docs/decisions.md) |
 | find out what is settled | each document's `status`; `draft` is not a basis for work, and each draft opens with the decisions it needs from the owner |
 | work on a feature | that feature's folder under `docs/features/`; `archived` ones are history |
-| work on adapters, turns or acknowledgement | `docs/research/turn-events-*.md`: what each coding agent actually signals |
+| work on adapters, turns or acknowledgement | `docs/research/turn-events-*.md` and `spike-attended-sessions.md`: what each coding agent actually signals and accepts |
 | rely on any other research result | `docs/research/`: dated evidence, not rules |
 
 ## Rules
