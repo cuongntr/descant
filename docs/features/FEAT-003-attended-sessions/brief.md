@@ -10,12 +10,14 @@ feature: FEAT-003
 
 ## Decisions needed from the owner
 
-1. **Codex hook trust stays the Human's act.** Codex runs a hook only after the person trusts it
-   in Codex's own review dialog, and the trust entry it writes could not be computed from
-   outside ([spike](../../research/spike-attended-sessions.md)). Recommended: setup installs the
-   hooks and tells the Human to accept them in Codex's dialog at the next start; `health` reports
-   them untrusted until then. The alternative, starting Codex with
-   `--dangerously-bypass-hook-trust`, would change how the Human starts Codex and is rejected.
+1. **Setup records Codex's hook trust for the Human, through Codex.** Codex runs a hook only
+   after it is trusted. Codex's source shows the route its own dialog uses: app-server
+   `hooks/list` gives each hook's hash and `config/batchWrite` records it
+   ([spike](../../research/spike-attended-sessions.md#codex-from-its-source)). Recommended: setup
+   lists the hooks it will trust, records the trust that way once the Human confirms, and
+   removal takes it out; the Human is not sent to a second dialog. The alternatives are to leave
+   it to Codex's dialog, or to start Codex with `--dangerously-bypass-hook-trust`, which changes
+   how the Human starts Codex and is rejected.
 2. **Shape this feature after FEAT-002's design is accepted.** Its design reuses FEAT-002's
    store, control channel, credentials and tools; writing it first would build on proposals.
    Recommended: yes.

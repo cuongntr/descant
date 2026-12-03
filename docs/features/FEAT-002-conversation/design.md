@@ -240,14 +240,11 @@ How each agent runs as a worker, as observed:
 | | Claude Code | Codex | pi |
 |---|---|---|---|
 | Process | `claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence` | `codex app-server` on stdio, thread started `ephemeral` | `pi --mode rpc --no-session` |
-| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config` (observed) | `--disable hooks`; each MCP server named in the Human's `config.toml` disabled with `-c mcp_servers.<name>.enabled=false` (both observed); the worker's reported tools are checked at start and a worker with any MCP server other than Descant's is stopped (fails closed) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
+| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config` (observed) | `--disable hooks`; each MCP server named in the Human's `config.toml` disabled with `-c mcp_servers.<name>.enabled=false`; app tools off with `-c features.apps=false` (all observed); the worker's reported tools are checked at start and a worker with any MCP server other than Descant's is stopped (fails closed) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
 | Descant's tools | `--mcp-config <file>` naming `descant mcp`, allowed with `--allowedTools` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
-| Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `--disable multi_agent`; whether a sub-agent tool exists without it was not shown, so the tool list is checked and `health` reports one if present | pi has none of its own |
+| Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `-c agents.enabled=false -c features.multi_agent_v2=false`, which Codex's source names as the reliable setting (observed: no agent tool listed); the tool list is checked and `health` reports one if present | pi has none of its own |
 | A batch is given as | a user message on stdin | `turn/start` | `prompt` |
 | The turn ends with | `result` with `subtype: success` and `is_error: false`, for the one open turn | `turn/completed` with `status: completed`, matched by `turn.id` | `agent_settled` with `aborted: false`, for the one open turn |
-
-A Codex worker is also offered the account's ChatGPT app tools (`mcp__codex_apps__*`); they are
-reported by `health` and not closed in Phase 1.
 
 **Permission prompts of a worker**, by the role's choice in the score (brief, decision 1):
 
@@ -358,7 +355,7 @@ in one transaction.
 |---|---|---|
 | RISK-001 | The owner reviews Rust slowly while learning it, and agent-written code outpaces review | `domain` stays pure and small; packages touching the kernel's state machines get an independent review (D-001); each package's `reads` name the section that binds it |
 | RISK-002 | An agent changes its signals or flags in a new version | `agents` checks each agent's version against its tested list (REQ-041); transcripts are re-recorded per new version; the exit suite reruns |
-| RISK-003 | Codex's sub-agent closure is unproven and its app tools stay open | the worker's tool list is checked at start and `health` names what is open (REQ-005 allows reporting) |
+| RISK-003 | An agent version brings back a tool the launch settings closed | the worker's tool list is checked at every start and a worker with an unexpected sub-agent or MCP tool is stopped; `health` names it |
 | RISK-004 | Tokio plus process supervision is the hardest Rust in the project | it lives only in `supervisor` and `daemon`; `supervisor` is the one crate allowed `unsafe`, for system calls, each block commented |
 
 ## Verification

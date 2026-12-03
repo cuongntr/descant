@@ -2,7 +2,7 @@
 type: research
 status: active
 owner: Repository owner
-summary: Spike on waking, boundary delivery, session identity, MCP loading, worker closure and hook trust for pi 1.7.0, Claude Code 2.1.335 and Codex 0.163.0; waking works for all three.
+summary: Spike on waking, boundary delivery, session identity, MCP loading, worker closure and hook trust for pi 1.7.0, Claude Code 2.1.335 and Codex 0.163.0, with Codex source findings; all six conditions can be met.
 ---
 
 # Spike — attended sessions and agent wiring
@@ -20,10 +20,10 @@ remains. The earlier notes ([pi](turn-events-pi.md), [Claude Code](turn-events-c
 |---|---|---|---|
 | 1. Wake an idle attended session | **met**: an async `Stop` hook with `asyncRewake` that exits 2 | **met**: `codex queue --thread <session> --message <text>` | **met**: the extension calls `pi.sendUserMessage` |
 | 2. Deliver at a turn boundary | **met**: `UserPromptSubmit` `additionalContext`; `Stop` returning `block` | **met**: the same two hooks | **met**: `sendUserMessage` with `deliverAs: "followUp"` while a run is active |
-| 3. Identify the session from a hook and from the MCP server | **met**: both are children of the agent process | **not met**: both are children of a shared app-server daemon | **met**: the extension runs inside pi; the MCP server is pi's child |
+| 3. Identify the session from a hook and from the MCP server | **met**: both are children of the agent process | **met, not by ancestry**: hooks carry `session_id`, and each MCP `tools/call` carries the thread, session and turn ids in `_meta` | **met**: the extension runs inside pi; the MCP server is pi's child |
 | 4. pi loads an MCP server | — | — | **met, with a condition**: not with `--no-extensions`, and a project's file only in a trusted project |
-| 5. Close a worker's sub-agents and outside configuration | **met** | **met for hooks; sub-agents inconclusive** | not tested: pi has no sub-agent facility of its own |
-| 6. Setup can compute Codex's hook trust | — | **not met** | — |
+| 5. Close a worker's sub-agents and outside configuration | **met** | **met**: hooks, the Human's MCP servers, sub-agents and app tools each have a setting | not tested: pi has no sub-agent facility of its own |
+| 6. Setup can compute Codex's hook trust | — | **met through Codex's own interface**, from the source; not yet run | — |
 
 ## Observations
 
@@ -92,6 +92,34 @@ remains. The earlier notes ([pi](turn-events-pi.md), [Claude Code](turn-events-c
   started and the model had no such tool. A project's `.pi/mcp.json` was ignored in an untrusted
   project, also with `--approve`.
 
+### Codex, from its source
+
+Read from tag `rust-v0.163.0` (commit `83086188`), paths under `codex-rs/`; the first two points
+were then confirmed on the running agent.
+
+- **MCP calls carry their session.** `tools/call` has `_meta` with `threadId`, `sessionId`,
+  `callId` and `x-codex-turn-metadata` (`turn_id`, `session_id`, `thread_id`, `codex_version`, …)
+  (`core/src/mcp_tool_call.rs`). Observed: a worker's call carried all of them. Each thread has
+  its own MCP server processes (`codex-mcp/src/runtime.rs`, "thread-owned MCP runtime").
+- **Closing sub-agents and app tools.** `multi_agent` is on by default and the model catalogue
+  can turn sub-agents on regardless, so the reliable setting is `agents.enabled = false` with
+  `features.multi_agent_v2 = false` (`core/src/config/mod.rs`); app tools go with
+  `features.apps = false`. Observed: with those three `-c` settings a worker listed no
+  `mcp__codex_apps__*` tool and no agent tool, and Descant's tool still ran.
+- **Hook trust can be written through Codex.** The hash is SHA-256 of sorted, compact JSON of
+  the hook after Codex fills in defaults, with the event name and without the file path
+  (`hooks/src/engine/discovery.rs`, `config/src/fingerprint.rs`). The supported route is what
+  Codex's own interface does: app-server `hooks/list` returns each hook's key and current hash,
+  and `config/batchWrite` records `hooks.state` (`tui/src/hooks_rpc.rs`).
+- **The managed daemon's updates** are set in `$CODEX_HOME/app-server-daemon/settings.json`
+  (`{"updater": {"autoUpdateEnabled": false}}`), not in `config.toml`; the default checks every
+  60 minutes. `codex app-server daemon update --from-cli` pins the daemon to the CLI's package.
+- **`Stop` has no loop guard.** Every `block` re-enters the turn with `stop_hook_active: true`;
+  the hook must stop blocking by itself (`core/src/session/turn.rs`).
+- **`codex queue`** stores the message durably in the daemon and starts it as a new turn when
+  the thread is next idle, never inside a running turn; after an interrupted turn it waits for
+  the next idle. If the terminal closed, the message waits until the thread is resumed.
+
 ## What the designs must account for
 
 1. **Waking is possible for all three agents**, each by its own path; the product's "replies
@@ -101,13 +129,15 @@ remains. The earlier notes ([pi](turn-events-pi.md), [Claude Code](turn-events-c
    Descant does not answer with `block`. A wake starts a new turn: Claude Code reports it with
    `stop_hook_active: true` although no `block` preceded it, so that flag cannot tell the two
    apart.
-3. **Attended Codex cannot be identified by process ancestry.** Its hooks can, by `session_id`;
-   its MCP calls need another link to the session.
+3. **Attended Codex is identified by ids, not by process ancestry**: `session_id` in hooks and
+   the same id in each MCP call's `_meta`.
 4. **pi workers cannot use `--no-extensions` and MCP together.** Either Descant's own pi
    extension provides the tools, or pi workers load the Human's extensions.
-5. **Codex hook trust is the Human's act** in Codex's own review dialog; setup cannot write it.
-6. **The Codex version that runs an attended session is the managed daemon's**, which can change
-   without the CLI changing. Version checks must ask the daemon, not the CLI.
+5. **Codex hook trust can be recorded by setup through Codex's own app-server interface**, as
+   Codex's dialog does, once the Human confirms; the format must not be hand-written.
+6. **The Codex version that runs an attended session is the managed daemon's**, which updates
+   itself unless its settings say otherwise. Version checks must ask the daemon, not the CLI.
+7. **A `Stop` hook that delivers by `block` must bound its own repeats.**
 
 ## Changes to the Human's agent home
 
