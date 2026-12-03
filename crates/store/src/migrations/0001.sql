@@ -54,12 +54,13 @@ CREATE TABLE mail (
 CREATE INDEX mail_pending ON mail (recipient) WHERE state = 'recorded';
 CREATE INDEX mail_offered ON mail (turn) WHERE state = 'offered';
 
--- Every offer of a mail in a turn, and how it ended.
+-- Every offer of a mail in a turn, and how it ended; `seq` is the order of the offers.
 CREATE TABLE delivery (
+    seq     INTEGER PRIMARY KEY,
     mail    INTEGER NOT NULL REFERENCES mail (id),
     turn    INTEGER NOT NULL REFERENCES turn (id),
     outcome TEXT CHECK (outcome IN ('acknowledged', 'returned')),
-    PRIMARY KEY (mail, turn)
+    UNIQUE (mail, turn)
 ) STRICT;
 
 -- The team record: append-only.

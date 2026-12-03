@@ -257,7 +257,7 @@ impl Store {
     pub fn deliveries(&self, mail: MailId) -> Result<Vec<Delivery>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT turn, outcome FROM delivery WHERE mail = ?1 ORDER BY turn")?;
+            .prepare_cached("SELECT turn, outcome FROM delivery WHERE mail = ?1 ORDER BY seq")?;
         let mut rows = stmt.query([sql(mail.get())?])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
