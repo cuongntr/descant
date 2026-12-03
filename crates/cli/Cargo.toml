@@ -1,0 +1,17 @@
+[package]
+name = "descant-cli"
+description = "The `descant` binary: argument parsing and wiring only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "descant"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

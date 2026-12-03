@@ -1,0 +1,5 @@
+# A test fixture, not part of Descant: `domain` depends on `store`, against the design's
+# dependency direction, so `cargo xtask check-deps` must refuse it.
+[workspace]
+resolver = "3"
+members = ["domain", "store"]

@@ -1,0 +1,13 @@
+[package]
+name = "descant-agents"
+description = "One module per coding agent: worker launch arguments, stream codecs and turn-event mapping."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

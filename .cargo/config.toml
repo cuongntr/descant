@@ -1,0 +1,3 @@
+[alias]
+# Repository tasks live in the `xtask` crate: `cargo xtask verify`, `cargo xtask check-deps`.
+xtask = "run --quiet --package xtask --"

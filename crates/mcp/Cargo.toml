@@ -1,0 +1,13 @@
+[package]
+name = "descant-mcp"
+description = "The MCP server that gives Claude Code and Codex workers Descant's tools."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

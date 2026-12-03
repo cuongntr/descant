@@ -10,7 +10,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 
 | WP | Status | Evidence |
 |---|---|---|
-| WP-001 | todo |  |
+| WP-001 | doing |  |
 | WP-002 | todo |  |
 | WP-017 | todo |  |
 | WP-003 | todo |  |

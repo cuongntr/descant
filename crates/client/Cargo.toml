@@ -1,0 +1,13 @@
+[package]
+name = "descant-client"
+description = "The control-channel client used by the CLI, the terminal view and the MCP server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

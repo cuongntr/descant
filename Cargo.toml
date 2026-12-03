@@ -1,0 +1,23 @@
+# The Descant workspace. Its structure is decision D-002: a pure `domain` crate inside an async
+# shell, with crate dependencies that point one way. `cargo xtask verify` checks that direction;
+# the allowed edges live in xtask/src/deps.rs.
+
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+exclude = ["xtask/tests/fixtures"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "UNLICENSED"
+publish = false
+
+# Lints every crate inherits with `[lints] workspace = true`.
+[workspace.lints.rust]
+unsafe_code = "deny"            # only `supervisor` may allow it, for system calls
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }

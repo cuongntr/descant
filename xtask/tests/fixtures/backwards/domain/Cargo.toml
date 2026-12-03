@@ -1,0 +1,8 @@
+[package]
+name = "descant-domain"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+descant-store = { path = "../store" }

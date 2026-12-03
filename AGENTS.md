@@ -4,15 +4,19 @@
 
 Descant: a standalone local product that coordinates coding agents (pi, Claude Code, Codex) as
 teams whose shape is a *score* file, with an acknowledged mailbox and a typed work ledger.
-No code exists yet; the project is in documentation.
+A Rust workspace (`crates/`, one binary `descant`) is being built under FEAT-002.
 
 ## Commands
 
-The stack is set by D-001: Rust for the kernel, TypeScript for the in-agent adapters. No build or
-test commands exist until the first code lands; do not assume one.
+The stack is set by D-001: Rust for the kernel, TypeScript for the in-agent adapters. The Rust
+toolchain is pinned in `rust-toolchain.toml`.
 
 | To | Run |
 |---|---|
+| verify a change before handing it back (format, clippy pedantic, tests, dependency direction) | `cargo xtask verify` |
+| check the crate dependency direction alone | `cargo xtask check-deps` (rules in `xtask/src/deps.rs`) |
+| test one crate | `cargo test -p descant-<crate>` |
+| build the binary | `cargo build -p descant-cli` (produces `descant`) |
 | check the docs | `python3 tools/docs_lint.py .` (copied from the `shaping-work` skill; copy again when the skill changes) |
 | check for words the glossary rules out | `python3 tools/check_words.py .` |
 | see or change work-item status | `python3 tools/work_items.py ready\|set <plan.md> …` (copied from the `delivering-work` skill) |

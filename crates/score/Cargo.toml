@@ -1,0 +1,13 @@
+[package]
+name = "descant-score"
+description = "Reads TOML score files into domain::Score, with findings that carry a line and the valid alternatives."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
