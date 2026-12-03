@@ -2,7 +2,7 @@
 type: decision
 status: active
 owner: Repository owner
-summary: Descant's kernel is written in Rust, its in-agent adapters in TypeScript, with one wire schema generating both sides' types.
+summary: Descant's kernel is written in Rust, its in-agent adapters in TypeScript, with one committed wire schema, generated from the Rust types, from which the TypeScript types are generated.
 ---
 
 # D-001 — Kernel implementation language
@@ -94,8 +94,9 @@ Three facts bound the choice whatever is picked:
 
 ## Decision
 
-**Rust for the kernel, TypeScript for the in-agent adapters, with the wire format defined once as
-a schema from which both sides' types are generated.**
+**Rust for the kernel, TypeScript for the in-agent adapters, with the wire format defined once:
+a committed schema generated from the Rust types, from which the TypeScript types are generated
+(D-007).**
 
 Reasoning:
 
@@ -118,7 +119,9 @@ Reasoning:
 ## Early checks
 
 The owner accepted this decision without the validation spike first proposed. What the spike was
-to prove, the first Phase 1 design proves in its earliest work packages, on real code:
+to prove, the first Phase 1 design proves in its earliest work packages, on real code. Check 5
+waits for Phase 4 planning, where the `sandbox` level is built; nothing earlier needs it (decided
+with the FEAT-002 design).
 
 | # | Proves | Pass condition |
 |---|---|---|

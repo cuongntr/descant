@@ -8,35 +8,25 @@ feature: FEAT-002
 
 # FEAT-002 — Conversation
 
-## Decisions needed from the owner
+## Decisions
 
-1. **What a started worker does when its coding agent would ask for permission, until the
-   Human can answer from the terminal (REQ-026, Phase 3).**
-   - (a) **Refuse**: denied at once, recorded, and the agent carries on without it.
-   - (b) **Allow**: nothing is asked. Honest at isolation level `none`, where the worker already
-     has the Human's rights; nothing stops a destructive command.
-   - (c) **Hold**: the prompt waits in the waiting view and a terminal command answers it. Pulls
-     part of REQ-026 into Phase 1.
+Decided by the owner on 2026-12-03.
 
-   (a) does not mean the same on every agent. Claude Code and Codex deny only what would have
-   prompted, so a worker can still read, search and use Descant's tools. pi never asks, so
-   Descant's pi extension must decide what to block; it blocks `bash`, `write` and `edit`, which
-   makes a pi worker read-only. Recommended: **(a) by default, with a role in a score able to
-   choose (b)**; a score that wants pi workers to change files sets (b) for those roles.
-2. **Accept the design's proposals D-002 to D-008, and two changes to D-001, which is in
-   force:** the wire-schema sentence read as D-007 states it, and D-001's fifth early check (the
-   in-process sandbox) moved from the earliest work packages to Phase 4 planning. Both are in
-   [design.md](design.md#changes-to-d-001-which-is-in-force).
-3. **What a credential protects in Phase 1.** Every worker runs as the Human's user, so a worker
-   that uses its shell to read another participant's credential file can act as that participant
-   through Descant. Scores are then enforced against what agents do through their tools, not
-   against a worker deliberately working around them. That is the product's non-goal for level
-   `none`; the remedies are the `sandbox` level (REQ-029) and separate credentials
-   (REQ-030, the product's question Q-008), both Phase 4. Recommended: **accept for Phase 1**, state it where workers are started,
-   and keep Q-008 open. The alternative is to pull separate credentials into Phase 1, which
-   needs a change to the product PRD.
-
-No work package starts before these three are decided.
+1. **A started worker's permission prompts are refused by default**, recorded, and the agent
+   carries on; a role in a score may choose `allow` instead. Claude Code and Codex deny only what
+   would have prompted. pi never asks, so Descant's pi extension blocks `bash`, `write` and
+   `edit`, which makes a pi worker read-only unless its role chooses `allow`. Answering prompts
+   from the terminal stays in Phase 3 (REQ-026).
+2. **The design's proposals D-002 to D-008 are in force**, with two changes to D-001: the wire
+   schema is generated from the Rust types (D-007), and D-001's fifth early check, the
+   in-process sandbox, waits for Phase 4 planning
+   ([design](design.md#changes-to-d-001-which-is-in-force)).
+3. **In Phase 1 a credential identifies; it does not contain.** Every worker runs as the Human's
+   user, so a worker that reads another participant's credential file with its shell can act as
+   that participant through Descant. This is accepted as the product's non-goal for level `none`
+   and is stated where workers are started. The remedies, the `sandbox` level (REQ-029) and
+   separate credentials (REQ-030, the product's question Q-008), stay in Phase 4, and that
+   question stays open.
 
 ## Problem
 

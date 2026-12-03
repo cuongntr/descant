@@ -8,8 +8,8 @@ feature: FEAT-002
 
 # FEAT-002 — Conversation — Plan
 
-[Brief](brief.md) · [Design](design.md). No package starts before the owner has decided the brief's
-three decisions, which include the design's proposals and the changes to D-001. WP-001 to WP-011 build the thinnest slice that runs end to end: the
+[Brief](brief.md) · [Design](design.md). The owner's decisions are recorded in the
+brief; nothing in this plan waits on another. WP-001 to WP-011 build the thinnest slice that runs end to end: the
 Human sends mail to a started Claude Code worker, which answers through its tools, and each mail
 is acknowledged only by its completed turn. Release artifacts are built in WP-005, early, so
 cross-platform build problems surface before the agent work.

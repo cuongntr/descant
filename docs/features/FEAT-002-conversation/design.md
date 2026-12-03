@@ -14,12 +14,11 @@ What and why: [brief.md](brief.md). Evidence about the coding agents: their turn
 ([spike](../../research/spike-attended-sessions.md)). Every agent behaviour this design relies
 on was observed there; where it was not, the design says so.
 
-## Decisions needed from the owner
+## Decisions
 
 ### Structural proposals
 
-Each is under "Proposed" in [the register](../../decisions.md); accepting this design moves them
-to "In force".
+Accepted by the owner and in force in [the register](../../decisions.md).
 
 | Proposal | Decision | Rejected | Cost to change later |
 |---|---|---|---|
@@ -33,8 +32,8 @@ to "In force".
 
 ### Changes to D-001, which is in force
 
-Accepting this design also changes two sentences of
-[D-001](../../decisions/D-001-kernel-implementation-language.md):
+The owner accepted two changes to
+[D-001](../../decisions/D-001-kernel-implementation-language.md), now made there:
 
 - "one wire schema from which both sides' types are generated" becomes "one committed schema,
   generated from the Rust types, from which the TypeScript types are generated" (D-007).
@@ -43,10 +42,9 @@ Accepting this design also changes two sentences of
 
 ### What a credential protects in Phase 1
 
-The owner decides this in the [brief](brief.md#decisions-needed-from-the-owner), decision 3. At
-level `none` a credential identifies the caller of an ordinary tool call; it does not stop a
-worker that reads another participant's credential file with its shell from acting as that
-participant. The design below assumes the recommended answer: accept for Phase 1.
+Decided in the [brief](brief.md#decisions), decision 3: at level `none` a credential identifies
+the caller of an ordinary tool call; it does not stop a worker that reads another participant's
+credential file with its shell from acting as that participant. Accepted for Phase 1.
 
 ## Boundaries
 
@@ -240,7 +238,7 @@ How each agent runs as a worker, as observed:
 A Codex worker is also offered the account's ChatGPT app tools (`mcp__codex_apps__*`); they are
 reported by `health` and not closed in Phase 1.
 
-**Permission prompts of a worker**, by the role's choice in the score (brief decision 1):
+**Permission prompts of a worker**, by the role's choice in the score (brief, decision 1):
 
 | Agent | `refuse` (default) | `allow` |
 |---|---|---|
@@ -376,5 +374,4 @@ in one transaction.
   6. no mail body or credential is logged (types without content output; log scan in the exit suite);
   7. every non-final state has a reason and an acting party (exhaustive match, lint).
 - Glossary: *Founder*; *Batch*; *Control channel*; *Health command*; *Redelivered*.
-- `docs/decisions.md`: D-002 to D-008 in force; D-001's row and long form changed as listed above.
 - `AGENTS.md`: the build, test and verify commands.
