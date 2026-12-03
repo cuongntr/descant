@@ -1,6 +1,6 @@
 ---
 type: product
-status: draft
+status: active
 owner: Repository owner
 summary: Descant is a standalone local product that coordinates coding agents as teams whose shape is a score file, with an acknowledged mailbox and a typed work ledger.
 ---
@@ -12,24 +12,11 @@ summary: Descant is a standalone local product that coordinates coding agents as
 
 ## Decisions needed from the owner
 
-1. **Accept this PRD**, including the route below. Nothing may be designed against it while it
-   is `draft`.
-2. **Kernel language.** Accept or reverse the proposal in
+1. **Kernel language.** Accept or reverse the proposal in
    [D-001](../decisions/D-001-kernel-implementation-language.md); it blocks the first design.
-3. **Role credentials (Q-008).** Whether REQ-030 moves from Phase 4 to Phase 2. It changes the
+2. **Role credentials (Q-008).** Whether REQ-030 moves from Phase 4 to Phase 2. It changes the
    scope of Phase 2.
-4. **The name (Q-002).** It does not block Phase 1.
-
-## Route
-
-- Triggers: materially new product outcomes and actors; new architecture and dependencies; a
-  public tool and file contract (agent tools, score files, read API); an authorization and
-  isolation boundary between agents; persistent local state with forward migration; a real
-  prerequisite graph with phased rollout and multi-session handoff.
-- Documents: this product PRD; D-001 for the kernel language, confirmed by a spike; then one
-  feature per roadmap phase under `docs/features/`, each with a design and a plan, each
-  independently reviewed before the owner accepts it.
-- Skipped: none.
+3. **The name (Q-002).** It does not block Phase 1.
 
 ## 1. Context
 

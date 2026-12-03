@@ -1,6 +1,6 @@
 ---
 type: glossary
-status: draft
+status: active
 owner: Repository owner
 summary: The one word Descant uses for each concept, and the words it avoids.
 ---
@@ -8,7 +8,6 @@ summary: The one word Descant uses for each concept, and the words it avoids.
 # Glossary
 
 One term per concept. Code, documents, work items and role text all use the term on the left.
-This file becomes `active` with the product PRD.
 
 The word *gate* means different things in different agent tools, so Descant does not use it at all:
 say *verification* for a repository's own check and *enforcement* for a permission check.

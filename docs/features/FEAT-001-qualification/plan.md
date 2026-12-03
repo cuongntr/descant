@@ -1,6 +1,6 @@
 ---
 type: plan
-status: draft
+status: active
 owner: Repository owner
 summary: Phase 0 in four independent work packages - the kernel-language spike, and the turn-event qualification of pi, Claude Code and Codex.
 feature: FEAT-001

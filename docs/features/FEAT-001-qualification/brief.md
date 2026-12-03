@@ -1,6 +1,6 @@
 ---
 type: brief
-status: draft
+status: active
 owner: Repository owner
 summary: Phase 0 of Descant - settle the kernel language by the D-001 spike and record how pi, Claude Code and Codex report the turn events REQ-013 depends on, before any design is written.
 feature: FEAT-001
@@ -8,10 +8,8 @@ feature: FEAT-001
 
 # FEAT-001 — Qualification
 
-## Decisions needed from the owner
-
-1. **Accept this brief.** It is the whole of Phase 0 in the [product PRD](../../product/prd.md#10-roadmap).
-   The owner has already settled that the spike runs before any design, within five days.
+This is the whole of Phase 0 in the [product PRD](../../product/prd.md#10-roadmap). The spike
+runs before any design, within five days.
 
 ## Problem
 
