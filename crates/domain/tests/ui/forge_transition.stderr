@@ -1,0 +1,22 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/ui/forge_transition.rs:5:14
+  |
+5 |     let _t = Transition(todo!());
+  |              ^^^^^^^^^^
+  |
+  = note: a struct named `Transition` exists in another namespace
+note: constructor is not visible here due to private fields
+ --> src/mail.rs
+  |
+  | pub struct Transition(Change);
+  |                       ^^^^^^ private field
+
+warning: unreachable call
+ --> tests/ui/forge_transition.rs:5:14
+  |
+5 |     let _t = Transition(todo!());
+  |              ^^^^^^^^^^ ------- any code following this expression is unreachable
+  |              |
+  |              unreachable call
+  |
+  = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default

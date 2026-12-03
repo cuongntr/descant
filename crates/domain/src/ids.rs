@@ -1,0 +1,56 @@
+//! Identifiers. Each is its own type, so a mail id can never be passed where a turn id is meant.
+
+/// Declares a numeric id newtype. The store assigns the numbers; `domain` only compares them.
+macro_rules! numeric_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u64);
+
+        impl $name {
+            /// Wraps a number the store assigned.
+            #[must_use]
+            pub const fn new(value: u64) -> Self {
+                Self(value)
+            }
+
+            /// The number, for storing.
+            #[must_use]
+            pub const fn get(self) -> u64 {
+                self.0
+            }
+        }
+    };
+}
+
+numeric_id!(
+    /// A mail, unique across the store.
+    MailId
+);
+numeric_id!(
+    /// A turn Descant opened for a worker, unique across the store.
+    TurnId
+);
+numeric_id!(
+    /// A participant of one team: the Human or a worker.
+    ParticipantId
+);
+
+/// The identifier a coding agent itself gives a turn, such as Codex's `turn.id`. Claude Code
+/// and pi give none.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AgentTurnId(String);
+
+impl AgentTurnId {
+    /// Wraps the agent's own identifier.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The identifier as the agent wrote it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}

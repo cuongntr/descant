@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 181c4b5be4065fb6e6f7f15403c1e78a83e610febb9eca0e512706119d0ad120 # shrinks to ops = [OpenAndOffer, Report { outcome: Completed, id: Other }]
+cc 8e61313b997cee9226e99a19f32cce1a05c2888a30598a6112c4f4a78e86ebd2 # shrinks to ops = [OpenAndOffer, Report { outcome: Completed, id: Own }, OpenAndOffer, Report { outcome: Completed, id: Own }, Record { to_worker: true }, OpenAndOffer, ReplayProof(0)]

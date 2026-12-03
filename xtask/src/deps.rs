@@ -41,7 +41,8 @@ const RULES: &[(&str, &[&str])] = &[
     ("xtask", &[]),
 ];
 
-/// External crates `domain` may use. Each must do no I/O, start no task and read no clock.
+/// External crates `domain` may use at run time. Each must do no I/O, start no task and read no
+/// clock. Test-only (`[dev-dependencies]`) crates are not limited: they never ship in `domain`.
 const DOMAIN_EXTERNAL_ALLOWED: &[&str] = &[];
 
 /// Returns one line per broken rule; an empty list means the workspace follows the design.
@@ -70,7 +71,10 @@ pub fn check(metadata: &Value) -> Result<Vec<String>, String> {
                         "{name} -> {dep_name}: against the design's dependency direction"
                     ));
                 }
-            } else if short == "domain" && !DOMAIN_EXTERNAL_ALLOWED.contains(&dep_name) {
+            } else if short == "domain"
+                && dep["kind"].as_str() != Some("dev")
+                && !DOMAIN_EXTERNAL_ALLOWED.contains(&dep_name)
+            {
                 violations.push(format!(
                     "{name} -> {dep_name}: `domain` takes no external crate outside its allowlist"
                 ));
@@ -122,6 +126,15 @@ mod tests {
     fn domain_cannot_take_an_io_crate() {
         let meta = workspace(&json!([package("descant-domain", &["tokio"])]));
         assert!(check(&meta).unwrap()[0].contains("allowlist"));
+    }
+
+    #[test]
+    fn domain_may_take_a_test_only_crate() {
+        let meta = workspace(&json!([{
+            "name": "descant-domain",
+            "dependencies": [{ "name": "proptest", "kind": "dev" }]
+        }]));
+        assert_eq!(check(&meta).unwrap(), Vec::<String>::new());
     }
 
     #[test]

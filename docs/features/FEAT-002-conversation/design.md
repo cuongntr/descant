@@ -202,9 +202,10 @@ The guard has three layers:
 - **Types, on the write path.** In `domain::turn`, `CompletedTurn` is a struct with private
   fields and only `OpenTurn::settle(reported_end)` makes one, when the reported end says completed
   and carries the open turn's id; every other end becomes `UnfinishedTurn`. `domain::mail`
-  changes state only by returning a `Transition`: a public struct whose one field is a private
-  enum, so no code outside `domain` can build one, while the store reads it through public
-  accessors (`mail_id()`, `new_state()`, `turn_id()`). The acknowledged kind is produced only by
+  changes state only by returning a `Transition`: a public struct whose one field is private, so
+  no code outside `domain` can build one, while the store reads it through public accessors
+  (`mail_id()`, `new_state()`, `turn_id()`, `redelivered()`). Turns change the same way, by a
+  `TurnTransition` with private fields that only `OpenTurn` returns. The acknowledged kind is produced only by
   `Mail::acknowledge(&CompletedTurn)`, which also checks that the mail was offered in that turn.
   The store writes mail state **only** from a `Transition`; it reads rows into plain values that
   cannot be written back. So no code outside `domain` can persist an acknowledged mail without a
