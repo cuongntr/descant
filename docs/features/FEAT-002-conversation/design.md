@@ -165,6 +165,11 @@ and `is_error: false`, or an `agent_settled` with `aborted: false`; any other en
 unfinished. Phase 0 observed one `result` and one `agent_settled` per prompt, and workers never
 receive a prompt while a turn is open, so the pairing holds without an id.
 
+If `turn/start` returns an error or a response without a turn id, nothing is bound: the turn
+ends unfinished, the batch is marked redelivered and the worker is stopped. A completion that
+names no open turn (late, duplicated, or for a turn already ended) is written to the team record
+and settles nothing; tests drive each of these through to the store.
+
 Each worker's events are handled in order by one task, which commits the bind before it reads
 the worker's next event, so a completion cannot be handled before its bind. A write that fails
 (the pipe closed, or only part written) is treated like one that timed out. Whatever step a crash interrupts, the daemon kills the worker's process group
@@ -208,6 +213,9 @@ The guard has three layers:
   `acknowledge` are runtime checks with tests.
 - **Exhaustiveness.** Mail and turn states are enums; `clippy::wildcard_enum_match_arm` is denied
   in `domain`, so adding a state forces a decision in every function that matches on it.
+- **One way to the database.** Only `store` depends on `rusqlite` (checked by
+  `cargo xtask verify`), so no other crate can write mail state with SQL. The guarantee is
+  against mistakes in Descant's own code paths, not against code that bypasses this structure.
 - **Recorded transcripts, in `agents`.** The types guarantee acknowledgement *given a correct
   `ReportedEnd`*; any crate can build one, so the trusted boundary is each agent module's mapping
   from raw events to a `ReportedEnd`. Only the daemon's per-worker task calls `settle`, with the
@@ -219,12 +227,14 @@ The guard has three layers:
 
 `supervisor` starts each worker in its own process group with the arguments `agents` gives,
 writes to its input only through a bounded queue with a timeout, records its pid with the
-process start time, and gives every process of the worker an environment variable
-`DESCANT_WORKER=<worker id>`, which its descendants inherit. Stopping a worker signals its process
-group while its leader runs. Finding what is left, after a stop or a daemon crash, never relies
-on the leader: `supervisor` lists every process of the user whose environment carries a recorded
-worker id (`/proc/<pid>/environ` on Linux, `sysctl(KERN_PROCARGS2)` on macOS) and kills each one
-individually. On Linux it holds a `pidfd` from before reading the environment to the signal, so
+process start time. Each worker starts in a new session (`setsid`), and every process of it
+carries `DESCANT_WORKER=<worker id>` in its environment. After every stop, and at every daemon
+start, `supervisor` lists the user's processes and kills each one whose session id is a recorded
+worker's session or whose environment carries a recorded worker id (`/proc` on Linux,
+`sysctl(KERN_PROC)` and `KERN_PROCARGS2` on macOS), one by one; this does not depend on the
+leader still running. A descendant that both starts its own session and clears its environment
+escapes; that is a worker deliberately working around Descant, the case brief decision 3
+accepts. On Linux it holds a `pidfd` from before reading the environment to the signal, so
 a reused pid cannot be hit; on macOS it re-checks the process start time just before the signal,
 and the remaining window is accepted and noted in the code. On daemon
 start, a recorded worker whose pid and start time still match is an orphan from a killed daemon:
@@ -240,7 +250,7 @@ How each agent runs as a worker, as observed:
 | | Claude Code | Codex | pi |
 |---|---|---|---|
 | Process | `claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence` | `codex app-server` on stdio, thread started `ephemeral` | `pi --mode rpc --no-session` |
-| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config` (observed) | `--disable hooks`; each MCP server named in the Human's `config.toml` disabled with `-c mcp_servers.<name>.enabled=false`; app tools off with `-c features.apps=false` (all observed); the worker's reported tools are checked at start and a worker with any MCP server other than Descant's is stopped (fails closed) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
+| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config --settings '{"disableAllHooks": true}'`: user settings are not read and the project's hooks do not run (observed with a sentinel project hook) | `--disable hooks`; each MCP server named in the Human's `config.toml` or in the working directory's `.codex/config.toml` disabled before launch with `-c mcp_servers.<name>.enabled=false`; app tools off with `-c features.apps=false` (all observed); the worker's reported tools are checked at start and a worker with any MCP server other than Descant's is stopped (fails closed) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
 | Descant's tools | `--mcp-config <file>` naming `descant mcp`, allowed with `--allowedTools` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
 | Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `-c agents.enabled=false -c features.multi_agent_v2=false`, which Codex's source names as the reliable setting (observed: no agent tool listed); the tool list is checked and `health` reports one if present | pi has none of its own |
 | A batch is given as | a user message on stdin | `turn/start` | `prompt` |
@@ -306,6 +316,26 @@ A score declares roles, `may_message`, `may_start`, per-role `max_instances` and
 Human's configuration file, `config.toml` in the configuration directory, not the score.
 `score check` reports every finding at once with its line and the valid names; unknown keys,
 including Phase 2's work rules, are findings.
+
+### Shipped scores
+
+Proposed for the owner's acceptance (brief, decision 4). "Messages" means may send mail to; each
+route listed is allowed and every other is refused. Every team has at most 8 participants.
+
+| Score | Founder takes | Roles | Messages | Starts |
+|---|---|---|---|---|
+| `slp` | supervisor | supervisor, lead, peer | supervisor ↔ lead; lead ↔ peer; peer ↔ peer | supervisor starts lead (at most 1); lead starts peer (at most 4) |
+| `lead-peer` | lead | lead, peer | lead ↔ peer; peer ↔ peer | lead starts peer (at most 4) |
+| `council` | chair | chair, member | chair ↔ member; member ↔ member | chair starts member (at most 5) |
+| `advisor` | principal | principal, advisor | principal ↔ advisor | principal starts advisor (at most 1) |
+
+### Control methods
+
+| Method | Who may call it |
+|---|---|
+| `team.found`, `team.close`, `inbox`, `status`, `view`, `health` | the Human |
+| `team.describe`, `send`, `start` | any participant, as its score allows |
+| `stop` | the Human, or the participant that started the worker |
 
 ### Waiting view
 

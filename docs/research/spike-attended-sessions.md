@@ -45,6 +45,9 @@ remains. The earlier notes ([pi](turn-events-pi.md), [Claude Code](turn-events-c
   "Agent Task"`: the `init` message listed no sub-agent tool and only the given MCP server; a
   `Bash` call was denied at once and listed in the result's `permission_denials`; the given MCP
   tool, allowed with `--allowedTools`, ran.
+- **Project hooks.** `--setting-sources project` still runs hooks in the working directory's
+  `.claude/settings.json`; adding `--settings '{"disableAllHooks": true}'` stopped a sentinel
+  project hook (a follow-up run the same day).
 - **Session end.** `/exit` gave `SessionEnd` with `reason: prompt_input_exit`.
 
 ### Codex

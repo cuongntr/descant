@@ -10,7 +10,7 @@ feature: FEAT-002
 
 ## Decisions
 
-Decided by the owner on 2026-12-03.
+Decisions 1 to 3 were taken by the owner on 2026-12-03; decision 4 is open.
 
 1. **A started worker's permission prompts are refused by default**, recorded, and the agent
    carries on; a role in a score may choose `allow` instead. Claude Code and Codex deny only what
@@ -29,6 +29,13 @@ Decided by the owner on 2026-12-03.
    and is stated where workers are started. The remedies, the `sandbox` level (REQ-029) and
    separate credentials (REQ-030, the product's question Q-008), stay in Phase 4, and that
    question stays open.
+
+### Needed from the owner
+
+4. **The shape of the four shipped scores.** The product names `slp`, `lead-peer`, `council` and
+   `advisor` but does not define their roles, routes, start rights or limits. The design
+   proposes them in [Shipped scores](design.md#shipped-scores); AC-007 tests against that table.
+   Recommended: accept the table as written.
 
 ## Problem
 
@@ -79,7 +86,7 @@ Each criterion proves a product requirement in a named scenario. The fault matri
 | AC-004 | REQ-043 | `health` names the daemon's state, each agent with its version and whether it is tested, untested or breaking, and each team; it exits non-zero and prints a fix when any of them is broken. |
 | AC-005 | REQ-006 | For the same score and role, the Descant tools each agent reports have the same names after the agent's own prefix, the same parameters, and return the same refusal codes. |
 | AC-006 | REQ-007, REQ-011 | A four-role score that ships in no release founds a team; a message and a start outside its routes are refused with the same code from the CLI and from a worker of each agent, and each refusal appears in the team's record. |
-| AC-007 | REQ-008 | `slp`, `lead-peer`, `council` and `advisor` each found a team with one command; for each, every ordered pair of roles is tried for messaging and for starting, each outcome matches the score, and a start beyond each limit it sets is refused with `limit_reached`. |
+| AC-007 | REQ-008 | `slp`, `lead-peer`, `council` and `advisor` each found a team with one command; for each, every ordered pair of roles is tried for messaging and for starting, each outcome matches the design's table for that score, and a start beyond each limit it sets is refused with `limit_reached`. |
 | AC-008 | REQ-010 | A score with an undefined role in a route, an unknown key and an unreachable role yields three findings, each with its line and the valid alternatives; a score with a work-rules key yields a finding naming it. |
 | AC-009 | REQ-012 | Mail sent to a stopped worker is delivered when it is started again; a send repeated five times with one client identifier yields one mail; the same identifier with another body or recipient is refused. |
 | AC-010 | REQ-013, G-003 | For each agent's worker, a turn ended by an interrupt before any output, during output, during a tool call, by the process being killed, and by the daemon being killed leaves its batch unacknowledged and marked redelivered at the next offer, as does a turn the agent reports failed or cancelled; across the fault matrix no mail is acknowledged without its completed turn and none disappears. |
@@ -95,7 +102,9 @@ Each criterion proves a product requirement in a named scenario. The fault matri
 | AC-020 | REQ-044 | On a clean Linux x64, Linux arm64 and macOS arm64 machine with no Rust toolchain and no Node, one command installs Descant. |
 | AC-021 | REQ-036, REQ-037 | In the operating envelope, with 100,000 recorded mails and the open items of AC-012, `status` and the waiting view render within 500 ms, and a restarted daemon answers within 10 seconds. |
 
-| AC-022 | REQ-008, REQ-009 | "Run a conversation-only team" with workers only: the Human founds a `council` team from the CLI with a chair and three members on three different agents, sends the decision to the chair, the chair gathers each member's view and their answers to each other's conflicts, and replies; no tool, view or message mentions assignments, leases or working copies. |
+| AC-022 | REQ-008, REQ-009 | "Run a conversation-only team" from a directory that is not a repository: the Human founds a `council` team from the CLI as chair, starts three members on three different agents, and sends them the decision; each member sends the chair its view and answers another member's conflicting view. No tool, view or message mentions assignments, leases or working copies, and afterwards the store holds no assignment or lease and no working copy was created. |
+| AC-024 | REQ-011 | For each agent, a worker whose role refuses permissions is asked to create a file: no file appears, the refusal is in the team's record, and its turn completes; the same with a role that chooses `allow` creates the file. |
+| AC-025 | REQ-005, REQ-039 | With a sentinel hook, MCP server and extension in each agent's user configuration and a sentinel hook in the working repository's project configuration, a turn of each agent's worker runs none of them, and every configuration file is unchanged afterwards. |
 | AC-023 | REQ-010 | "Write a custom score", as far as Phase 1 reaches: the Human copies a shipped score and adds a `reviewer` role that may receive mail from the writing roles and may not message the outside; `score check` names a route to an undefined role with its line; after the fix the team founds and runs with no change to Descant. The journey's candidates and acceptance are work rules and wait for Phase 2. |
 
 ## What must keep working

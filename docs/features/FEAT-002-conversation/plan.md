@@ -10,13 +10,14 @@ feature: FEAT-002
 
 [Brief](brief.md) · [Design](design.md). The owner's decisions are recorded in the
 brief; nothing in this plan waits on another. WP-001 to WP-011 build the thinnest slice that runs end to end: the
-Human sends mail to a started Claude Code worker, which answers through its tools, and each mail
-is acknowledged only by its completed turn. Release artifacts are built in WP-005, early, so
+Human sends mail to a started Claude Code worker, which answers through its tools; the Human's
+mail is acknowledged only by the worker's completed turn, and the worker's answer waits in the
+Human's inbox. Release artifacts are built in WP-005, early, so
 cross-platform build problems surface before the agent work.
 
 ## Scope locked
 
-**Delivers:** AC-001 to AC-023 of the brief, and D-001's early checks 1 to 4: check 1 closes in
+**Delivers:** AC-001 to AC-025 of the brief, and D-001's early checks 1 to 4: check 1 closes in
 the Codex package, the second agent supervised; check 2 in the mail package; check 3 in the
 release package; check 4 in the pi package.
 
@@ -43,7 +44,7 @@ release package; check 4 in the pi package.
 ### WP-017 — The store
 
 - outcome: SQLite persists teams, participants, mail, turns and the record, writing mail state only from `Transition` values, with the first migration
-- acceptance: AC-009's repeated send and reused identifier against the store; the three delivery steps each in its own transaction, with a kill between any two leaving the previous state
+- acceptance: AC-009's repeated send and reused identifier against the store; the offer and the bind each commit in one transaction, and a kill after the offer commit, after a failed write and after the bind each leaves a state from which the recovery rule ends the turn unfinished and marks the batch redelivered
 - reads: design.md#data-model-and-migration, design.md#mail-lifecycle
 - depends: WP-002
 - risk: schema
@@ -76,7 +77,7 @@ release package; check 4 in the pi package.
 
 - outcome: `descant score check` reports every finding of a score file with its line and the valid alternatives, and the four shipped scores pass it
 - acceptance: AC-008; the four files under `scores/` check clean
-- reads: design.md#scores, design.md#contracts
+- reads: design.md#scores, design.md#shipped-scores, design.md#contracts
 - depends: WP-001
 - risk: contract
 
@@ -84,7 +85,7 @@ release package; check 4 in the pi package.
 
 - outcome: every control call is resolved to a participant from its credential file and decided by `domain::authorize`; the Human founds a team from a score and receives the Human credential; refusals carry stable codes and are written to the team record with the reply
 - acceptance: AC-006's and AC-007's routes and refusals from the CLI, start refusals included (allowed starts wait for the worker packages); a call with a missing or wrong credential gets `not_registered`; a protocol method without an `Action` does not compile; AC-016's file modes for the Human credential
-- reads: design.md#credentials, design.md#enforcement, design.md#participants-and-addressing, design.md#what-a-credential-protects-in-phase-1
+- reads: design.md#credentials, design.md#enforcement, design.md#control-methods, design.md#participants-and-addressing, design.md#what-a-credential-protects-in-phase-1
 - depends: WP-004, WP-006
 - risk: auth
 
@@ -107,7 +108,7 @@ release package; check 4 in the pi package.
 ### WP-010 — Claude Code worker
 
 - outcome: the daemon starts a Claude Code worker for a role, with the agent and model from the Human's configuration, the launch arguments and permission behaviour of the design but not yet Descant's tools (WP-011 adds them), delivers pending mail as one batch, and settles the batch on the turn's end; a worker that stops reading is killed and its batch redelivered
-- acceptance: AC-001; AC-010 and AC-011 for Claude Code; AC-009's delivery after restart; AC-007's allowed starts; AC-003 and AC-019 for Claude Code, with its `health` row; the transcript tests for Claude Code
+- acceptance: the daemon killed after the offer, after the write and after the acknowledgement of a worker's mail leaves the state AC-001 names; AC-010 and AC-011 for Claude Code; AC-009's delivery after restart; AC-007's allowed starts; the Claude Code part of AC-024 and AC-025; an independent review of the Claude Code event mapping (D-001); AC-003 and AC-019 for Claude Code, with its `health` row; the transcript tests for Claude Code
 - reads: design.md#workers, design.md#mail-lifecycle, design.md#credentials, ../../research/turn-events-claude-code.md, ../../research/spike-attended-sessions.md
 - depends: WP-007, WP-008, WP-009
 - risk: integration
@@ -115,7 +116,7 @@ release package; check 4 in the pi package.
 ### WP-011 — Agent tools over MCP
 
 - outcome: `descant mcp` serves the tools `team`, `send` and `start` from `protocol`, each call authorized as the participant of its credential file; a Claude Code worker answers the Human's mail through them
-- acceptance: the Human sends mail to a started Claude Code worker, which is acknowledged only by the worker's completed turn; the worker's answer appears in `descant inbox` and stays pending; AC-006's refusals returned to a Claude Code worker with the CLI's codes; AC-018's tool part; the Claude Code half of AC-005
+- acceptance: AC-001 in full; the Human sends mail to a started Claude Code worker, which is acknowledged only by the worker's completed turn; the worker's answer appears in `descant inbox` and stays pending; AC-006's refusals returned to a Claude Code worker with the CLI's codes; AC-018's tool part; the Claude Code half of AC-005
 - reads: design.md#agent-tools, design.md#credentials, design.md#enforcement
 - depends: WP-010
 - risk: auth
@@ -123,7 +124,7 @@ release package; check 4 in the pi package.
 ### WP-012 — Codex worker
 
 - outcome: Codex takes part as a worker over `app-server`, with the design's launch arguments, approval answers and Descant's tools over MCP, and its mail settled only by its completed turn
-- acceptance: AC-010 and AC-011 for Codex; AC-003, AC-019 and its `health` row for Codex; Codex and Claude Code workers exchanging mail both ways; the Codex part of AC-005 and AC-006; AC-023; D-001 early check 1 with two agents supervised
+- acceptance: AC-010 and AC-011 for Codex; AC-003, AC-019 and its `health` row for Codex; Codex and Claude Code workers exchanging mail both ways; the Codex part of AC-005, AC-006, AC-024 and AC-025; an independent review of the Codex event mapping (D-001); D-001 early check 1 with two agents supervised
 - reads: design.md#workers, design.md#agent-tools, ../../research/turn-events-codex.md, ../../research/spike-attended-sessions.md
 - depends: WP-011
 - risk: integration
@@ -131,7 +132,7 @@ release package; check 4 in the pi package.
 ### WP-013 — pi worker and its extension
 
 - outcome: pi takes part as a worker through Descant's TypeScript extension, built on types generated from the committed schema, which registers the agent tools, settles the one open turn on `agent_settled`, and applies the role's permission behaviour; the release embeds it
-- acceptance: AC-010 and AC-011 for pi; AC-003, AC-019 and its `health` row for pi; pi and Claude Code workers exchanging mail both ways; the pi part of AC-005 and AC-006; the extension fails to build when the schema changes without regenerating its types (D-001 early check 4); the release archive of WP-005 now contains the extension
+- acceptance: AC-010 and AC-011 for pi; AC-003, AC-019 and its `health` row for pi; pi and Claude Code workers exchanging mail both ways; the pi part of AC-005, AC-006, AC-024 and AC-025; an independent review of the pi event mapping (D-001); the extension fails to build when the schema changes without regenerating its types (D-001 early check 4); the release archive of WP-005 now contains the extension
 - reads: design.md#workers, design.md#agent-tools, design.md#contracts, ../../research/turn-events-pi.md, ../../research/spike-attended-sessions.md
 - depends: WP-011, WP-005
 - risk: contract
@@ -139,7 +140,7 @@ release package; check 4 in the pi package.
 ### WP-014 — Status and the waiting view
 
 - outcome: `descant status` lists teams, participants with their isolation level, open mail with its state and redelivered mark, refusals, and every waiting item with its reason and acting party
-- acceptance: AC-002 with all three agents in one team; AC-022; AC-012; AC-014; AC-021
+- acceptance: AC-002 with all three agents in one team; AC-022; AC-023; AC-012; AC-014 for `start` and `status`; AC-021
 - reads: design.md#waiting-view, design.md#one-binary-several-roles
 - depends: WP-012, WP-013
 - risk: none
@@ -147,7 +148,7 @@ release package; check 4 in the pi package.
 ### WP-018 — Terminal view
 
 - outcome: `descant view` shows the same facts as `status`, updating live, with older mail by paging
-- acceptance: AC-015
+- acceptance: AC-015; AC-014 for the view
 - reads: design.md#waiting-view, design.md#one-binary-several-roles
 - depends: WP-014
 - risk: none
@@ -157,13 +158,13 @@ release package; check 4 in the pi package.
 - outcome: one command runs the brief's offline scenarios with no network available to the daemon's process tree, and records a skip where the system forbids an unprivileged network namespace
 - acceptance: AC-013
 - reads: design.md#verification, design.md#security
-- depends: WP-014
+- depends: WP-018
 - risk: none
 
 ### WP-016 — Exit suite for this feature
 
 - outcome: one command runs every acceptance criterion of the brief that a script can drive, against the real agents, and records its output under `docs/research/`
-- acceptance: AC-001 to AC-019 and AC-021 to AC-023 pass in one recorded run; AC-020 is run again with the final release artifacts, the pi extension embedded, on each of the three platforms
+- acceptance: AC-001 to AC-019 and AC-021 to AC-025 pass together in one recorded run, as integration evidence for criteria their packages already met; AC-020 is run again with the final release artifacts, the pi extension embedded, on each of the three platforms
 - reads: brief.md#acceptance, ../../product/prd.md#fault-matrix, design.md#verification
 - depends: WP-003, WP-015, WP-018
 - risk: none

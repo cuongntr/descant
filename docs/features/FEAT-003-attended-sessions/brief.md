@@ -45,6 +45,8 @@ not have yet; setup and removal of the hooks, MCP entry, extension and registrat
 |---|---|---|
 | AC-001 | REQ-001, G-001 | On a machine with no Paseo, a person typing in an attended Claude Code session completes "Start a first team" with the `lead-peer` score, including a worker's reply waking that session while it is idle; no command mentions a missing product. |
 | AC-010 | REQ-008, REQ-009 | "Run a conversation-only team" with the Human's attended session as the `council` chair and members on the three agents. |
+| AC-011 | REQ-005 | For each agent, `health` reports whether the Human's attended session can start sub-agents by the agent's own means, naming the agent when it can. |
+| AC-012 | REQ-004 | Removal without confirmation changes no file and lists exactly what it would remove. |
 | AC-002 | REQ-003 | An attended session of each agent, typed into through a terminal, exchanges mail with a worker of each other agent in both directions, and is woken by mail while idle. |
 | AC-003 | REQ-004 | For each agent, setup without confirmation changes no file; setup then removal leaves each touched file equal to its backup, apart from keys the agent itself rewrote, which removal lists. |
 | AC-004 | REQ-013 | For each agent, an attended turn interrupted by the person (Escape, or for Claude Code the next prompt), and the session closed mid-turn, leave the mail offered in that turn unacknowledged and redelivered with the mark. |
