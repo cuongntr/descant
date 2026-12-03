@@ -8,21 +8,17 @@ summary: Descant is a standalone local product that coordinates coding agents as
 # Descant — Product PRD
 
 > **Name.** *Descant* is a free melody sung above a fixed line. The fixed line is the contract the
-> product enforces in code; the descant is what each agent is free to do inside it. `bytes-flow` is
-> the working directory name only.
-
-Prior art: [paseo-room v0.19.0](https://github.com/cuongntr/paseo-room/tree/v0.19.0) and
-[Piggery v0.13.0](https://github.com/sting8k/piggery/tree/v0.13.0).
+> product enforces in code; the descant is what each agent is free to do inside it.
 
 ## Decisions needed from the owner
 
 1. **Accept this PRD**, including the route below. Nothing may be designed against it while it
    is `draft`.
-2. **Kernel language (Q-001).** Decided on
+2. **Kernel language.** Accept or reverse the proposal in
    [D-001](../decisions/D-001-kernel-implementation-language.md); it blocks the first design.
 3. **Role credentials (Q-008).** Whether REQ-030 moves from Phase 4 to Phase 2. It changes the
    scope of Phase 2.
-4. **The fate of paseo-room (Q-005)** and **the name (Q-002).** Neither blocks Phase 1.
+4. **The name (Q-002).** It does not block Phase 1.
 
 ## Route
 
@@ -37,38 +33,35 @@ Prior art: [paseo-room v0.19.0](https://github.com/cuongntr/paseo-room/tree/v0.1
 
 ## 1. Context
 
-Running several coding agents on one repository raises two separate problems, and today each of
-the two closest products solves one of them.
+Running several coding agents on one repository raises two separate problems, and the tools that
+exist today each solve one of them.
 
-**Piggery** solves coordination. It is one self-contained daemon with a mailbox that keeps mail
-while an agent is away, acknowledges it only when the agent's turn completes, and enforces who may
-talk to whom and who may start whom from a layout file. Any team shape is a file. But mail is
-opaque to it: it has no notion of a piece of work, of who holds the right to write, of what commit
-was handed back, or of whether anyone accepted it. When a worker dies, its mail is kept but may
-wait indefinitely with no named owner for the wait.
+**Coordination.** A mailbox keeps mail while an agent is away, acknowledges it only when the
+agent's turn completes, and enforces from a file who may talk to whom and who may start whom. Any
+team shape is then a file. But the mail is opaque: there is no notion of a piece of work, of who
+holds the right to write, of what commit was handed back, or of whether anyone accepted it. When a
+worker dies, its mail is kept but may wait indefinitely with no named owner for the wait.
 
-**paseo-room** solves accountable work. Its runtime records typed assignments, binds a handback to
-an immutable commit, reruns the repository's verification independently, records the Lead's
-acceptance, and lets several writers work in parallel under scoped leases. But it has two limits
-its author names as the product's main weaknesses:
+**Accountable work.** A runtime records typed assignments, binds a handback to an immutable
+commit, reruns the repository's verification independently, records acceptance, and lets several
+writers work in parallel under scoped leases. But the tools that do this have two limits:
 
-- **It depends on Paseo.** Agent lifecycle, worktrees, the panel and the plugin host all belong to
-  another product. Without a running, compatible Paseo daemon there is no room.
-- **It is fixed to Supervisor → Lead → Peer.** A council, an advisor, a pipeline or a plain
-  lead-and-peers team cannot be expressed. The work ledger, which is the valuable part, is welded
-  to one team shape.
+- **They depend on a host orchestrator.** Agent lifecycle, worktrees, the panel and the plugin
+  host all belong to another product. Without it running, there is no team.
+- **They are fixed to one team shape**, such as Supervisor → Lead → Peer. A council, an advisor,
+  a pipeline or a plain lead-and-peers team cannot be expressed. The work ledger, which is the
+  valuable part, is welded to one team shape.
 
-A third weakness sits between them: paseo-room's notices are recorded as sent when the send call
-returns, not when the recipient finished a turn on them, so the ledger and the conversation can
-disagree about what was actually processed.
+A third weakness sits between the two: when a notice of work is recorded as sent once the send
+call returns, rather than when the recipient finished a turn on it, the ledger and the
+conversation can disagree about what was actually processed.
 
-Neither product isolates a worker from the machine. Both say so, but neither offers a level that
-does.
+Neither kind of tool isolates a worker from the machine, and neither offers a level that does.
 
 The opportunity is the combination neither has: **typed work that travels on an acknowledged
 mailbox, under a team shape that is data, in a product that stands on its own.** The design risk
-is equally plain: this is larger than either product, so the scope must be layered so that a team
-pays only for what it uses.
+is equally plain: this is larger than either kind of tool, so the scope must be layered so that a
+team pays only for what it uses.
 
 ## 2. Product Principles
 
@@ -112,13 +105,12 @@ another surface" completes.
 A new team shape needs a file, not a release.
 
 **Evidence:** a score with four roles that ships in no release runs a conversation and an
-assignment end to end with no product code change; the shipped `slp` score reproduces
-paseo-room's role authority.
+assignment end to end with no product code change; the shipped `slp` score gives its three
+roles exactly the authority REQ-008 states.
 
 ### G-003 — Mail that is never silently lost
 
-**Evidence:** across the fault matrix in REQ-024 (worker crash, agent hang, interrupted turn,
-daemon kill and restart), zero mails are acknowledged without a completed turn, and zero
+**Evidence:** across the [fault matrix](#fault-matrix), zero mails are acknowledged without a completed turn, and zero
 unacknowledged mails disappear.
 
 ### G-004 — Accountable work
@@ -134,7 +126,7 @@ hand back; a third whose scope overlaps is refused before anything is started.
 
 ### G-006 — No ownerless waiting
 
-**Evidence:** for each fault in the matrix, within 60 seconds one view names the stuck item, the
+**Evidence:** for each fault in the [fault matrix](#fault-matrix), within 60 seconds one view names the stuck item, the
 reason, and the party who must act.
 
 ### G-007 — Honest isolation, with a real option
@@ -157,7 +149,7 @@ assignment state created; its setup and views show no work concepts.
 - Replacing or wrapping a coding agent's own loop, model choice, login or permission system.
 - Installing or upgrading coding agents, Paseo, or any agent extension.
 - Any model that ranks, routes or summarises mail or attention.
-- Automatic import of existing paseo-room or Piggery state.
+- Importing state from other agent-coordination tools.
 - A graphical interface of its own beyond the terminal. Graphical surfaces are third-party
   consumers of the read API.
 - Security guarantees against a hostile worker at the `none` and `worktree` levels.
@@ -179,7 +171,7 @@ assignment state created; its setup and views show no work concepts.
 - **Score author.** Often the Human. Wants to describe a team shape and its work rules and be told
   about mistakes before anything starts.
 - **Surface integrator.** Builds a panel or monitor for another host, such as a Paseo plugin.
-  Needs a stable, read-only description of the room.
+  Needs a stable, read-only description of Descant's teams and their state.
 - **Adapter maintainer.** Adds or updates support for a coding agent. Needs one bounded place to
   work and recorded evidence of how that agent actually behaves.
 
@@ -244,12 +236,6 @@ A Paseo user installs a plugin that shows teams, workers, mail and assignments. 
 Descant's state; it starts nothing and decides nothing. Stopping Paseo changes nothing about the
 running team.
 
-### Move from paseo-room
-
-A paseo-room user finishes or abandons their recorded work, founds a team from the `slp` score,
-and finds the same three roles with the same authority. Existing paseo-room state stays where it
-is and can still be exported by paseo-room.
-
 ## 7. Functional Requirements
 
 Priority: **P1** is required for the phase that owns the requirement; **P2** may slip one phase.
@@ -262,7 +248,7 @@ Priority: **P1** is required for the phase that owns the requirement; **P2** may
 | REQ-002 | One local authority owns all team state and keeps it across restarts. | P1 | After the daemon is killed without warning and restarted, teams, participants, mail, assignments and leases are reported as before the kill, with no mail newly acknowledged. |
 | REQ-003 | pi, Claude Code and Codex are supported, each both as a session a person attends and as a worker Descant starts, and may be mixed in one team. | P1 | One team with a member on each of the three exchanges mail in both directions; each is exercised as an attended session and as a started worker. |
 | REQ-004 | Setup and removal are dry runs by default, list every change to a coding agent's own files, back those files up once, and remove exactly what setup added. | P1 | Setup without confirmation changes nothing; after setup then removal, each touched file equals its backup apart from keys the agent itself rewrote, which are listed. |
-| REQ-005 | A coding agent's own multi-agent facilities are closed for a participant, or their presence is reported. | P1 | For each supported agent, a worker cannot start a sub-agent by the agent's native means, and a verification command fails naming any closure that is missing. |
+| REQ-005 | A coding agent's own multi-agent facilities are closed for a participant, or their presence is reported. | P1 | For each supported agent, a worker cannot start a sub-agent by the agent's native means, and the health command (REQ-043) fails naming any closure that is missing. |
 | REQ-006 | The tools an agent sees are the same small set with the same meaning on every supported coding agent. | P1 | The tool names, parameters and refusal codes observed from pi, Claude Code and Codex are identical for the same score and role. |
 
 ### Scores
@@ -301,7 +287,7 @@ Priority: **P1** is required for the phase that owns the requirement; **P2** may
 
 | ID | Requirement | Priority | Acceptance Criteria |
 |---|---|---|---|
-| REQ-024 | Every unfinished mail, assignment, lease and worker has a state, a reason, and a named party who must act, visible in one view. | P1 | For each fault — worker crash, agent that never reports turn end, worker that stops reading input, daemon kill, pending permission prompt — the view names the item, reason and acting party within 60 seconds. |
+| REQ-024 | Every unfinished mail, assignment, lease and worker has a state, a reason, and a named party who must act, visible in one view. | P1 | For each fault in the [fault matrix](#fault-matrix), the view names the item, reason and acting party within 60 seconds. |
 | REQ-025 | A score declares per role what happens when an item stalls: whom to tell, how many times to re-wake, whether to offer reclaim, and when to escalate to the Human. A stall rule may notify, wake and escalate; it never acknowledges mail or decides an assignment. | P1 | A role with "re-wake once, then escalate" produces exactly one wake and one Human item for a worker that dies twice on the same mail. |
 | REQ-026 | Everything that needs the Human is in one terminal list with its evidence and available actions, and each action is checked like an agent's. | P1 | The "Decide what needs a person" journey passes; an action the score does not give the Human is refused. |
 | REQ-027 | Attention is chosen by code. No model ranks or routes it, and nothing about a team leaves the machine. | P1 | With network access denied to the daemon, every journey that does not itself need a model provider still completes. |
@@ -319,26 +305,41 @@ Priority: **P1** is required for the phase that owns the requirement; **P2** may
 | ID | Requirement | Priority | Acceptance Criteria |
 |---|---|---|---|
 | REQ-031 | A terminal surface shows teams, workers, mail, assignments and waiting items live. | P1 | Each journey can be followed from the terminal alone. |
-| REQ-032 | A stable, versioned, read-only description of the room is available to other programs. A surface is never an authority. | P1 | A consumer written against one minor version keeps working on the next; no consumer call can change state without the same check as the equivalent command. |
-| REQ-033 | A Paseo surface shows the room and offers the Human's actions. Paseo is not required for anything else. | P2 | "Observe from another surface" passes; stopping Paseo leaves the team running and its state unchanged. |
+| REQ-032 | A stable, versioned, read-only description of Descant's teams and their state is available to other programs. A surface is never an authority. | P1 | A consumer written against one minor version keeps working on the next; no consumer call can change state without the same check as the equivalent command. |
+| REQ-033 | A Paseo surface shows the teams and offers the Human's actions. Paseo is not required for anything else. | P2 | "Observe from another surface" passes; stopping Paseo leaves the team running and its state unchanged. |
 | REQ-034 | A team's assignment history can be exported for review, with verification output excluded unless asked for and known secret forms masked. | P2 | The export of a finished team contains every transition and decision and no credential in a recognised form. |
-| REQ-035 | A guide takes a paseo-room user to the `slp` score, and states what does not carry over. | P2 | "Move from paseo-room" passes by following the guide alone. |
+
+### Fault matrix
+
+The faults that G-003, G-006, REQ-024 and REQ-037 are proved against. This list is the one
+home of the matrix; everything else links here.
+
+1. A worker's process crashes mid-turn.
+2. A coding agent never reports the end of a turn.
+3. A turn is interrupted or cancelled.
+4. A worker stops reading its input.
+5. The daemon is killed without warning and restarted.
+6. A coding agent waits on a permission prompt.
 
 ## 8. Quality Requirements
 
 Targets below are for the operating envelope: one user, one machine, up to 10 open teams and 30
-live workers. They are to be confirmed or revised with reasons in the first design.
+live workers. They are to be confirmed or revised with reasons in the first design. Each quality
+requirement applies from the first phase that delivers the behaviour it constrains, and is part
+of that phase's exit.
 
 - **REQ-036 — Performance.** A send returns within 100 ms at the 95th percentile, independent of the
   recipient (REQ-014). The waiting-items view and a team's status render within 500 ms with
   100,000 recorded mails and 5,000 assignments; cost must not grow with total history on each
   call.
 - **REQ-037 — Reliability.** No acknowledged-but-unprocessed mail and no lost unacknowledged mail across the
-  fault matrix. State is consistent after a kill at any instant. After a restart the daemon
+  [fault matrix](#fault-matrix). State is consistent after a kill at any instant. After a restart the daemon
   serves requests within 10 seconds in the envelope.
 - **REQ-038 — Availability.** A single local process with no redundancy. When it is down, the Human's own
   agent sessions keep working as ordinary sessions and report plainly that the team is
-  unreachable; mail sent meanwhile is refused, not dropped.
+  unreachable; mail sent meanwhile is refused, not dropped. *Check:* with the daemon stopped, a
+  send from an attended session reports the team unreachable, and after restart no such mail
+  exists.
 - **REQ-039 — Security.** Local only. State, the control channel and credentials are readable by the owning
   user alone. A worker holds a credential for its own participant and never the Human's. Mail
   bodies and credentials never appear in logs. Descant states at setup that it is trusted code
@@ -346,12 +347,16 @@ live workers. They are to be confirmed or revised with reasons in the first desi
 - **REQ-040 — Privacy.** No telemetry. Nothing is sent off the machine by Descant.
 - **REQ-041 — Compatibility.** Linux and macOS. Each coding agent has recorded tested versions; an untested
   newer version warns and proceeds, and a version known to break is refused with the reason.
+  *Check:* each supported agent at a version listed as breaking is refused with that reason; at
+  an unlisted newer version the team starts and the warning is shown.
 - **REQ-042 — Upgrade.** State migrates forward automatically after a backup. Downgrade is not supported
-  and says so before migrating.
+  and says so before migrating. *Check:* state written by the previous release is migrated on
+  first start, a backup of it exists before the first write, and the notice about downgrade is
+  shown before migration begins.
 - **REQ-043 — Diagnosability.** One command reports the health of the daemon, each integration and each
   team, and exits non-zero when it finds a problem, each with its fix.
 - **REQ-044 — Installability.** One install step with no prerequisite beyond the coding agents themselves,
-  if the decision in D-001 allows it (Q-001).
+  if the language chosen in D-001 allows it.
 
 ## 9. Boundaries and Dependencies
 
@@ -362,18 +367,18 @@ live workers. They are to be confirmed or revised with reasons in the first desi
 - **Does NOT own:** a coding agent's loop, models, login, permission prompts or session files;
   merging and repository history; the content of a repository's own workflow rules; the quality
   of what an agent produces; the lifecycle of any agent Descant did not start or join.
-- **Relationship to prior art:** Descant reuses ideas demonstrated by Piggery and paseo-room, both
-  MIT-licensed. Whether any code is reused is a design decision recorded there with attribution.
+- **Code from other projects:** whether any is reused is a design decision; code that is reused
+  keeps its project's license notice.
 
 ## 10. Roadmap
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | Phase 0 Qualification | Decide D-001. Record from the real pi, Claude Code and Codex how each reports turn start, turn end, interruption and a pending permission. | D-001 is in force. For each agent a recorded turn-end signal exists that REQ-013 can rely on, or that agent is moved out of Phase 1 by a change to this PRD. |
-| Phase 1 MVP — Conversation | REQ-001 to REQ-008, REQ-010 to REQ-014, REQ-024 for mail and workers, REQ-027, REQ-028 for `none`, REQ-031. | "Start a first team", "Run a conversation-only team" and "Write a custom score" pass on a machine without Paseo with all three agents; the fault matrix shows G-003. |
+| Phase 1 MVP — Conversation | REQ-001 to REQ-008, REQ-010 to REQ-014, REQ-024 for mail and workers, REQ-027, REQ-028 for `none`, REQ-031. | "Start a first team", "Run a conversation-only team" and "Write a custom score" pass on a machine without Paseo with all three agents; the [fault matrix](#fault-matrix) shows G-003. |
 | Phase 2 MVP — Accountable work | REQ-009, REQ-015 to REQ-023, REQ-024 for assignments and leases, REQ-028 for `worktree`. | "Delegate, verify and accept" and "Run independent work in parallel" pass under `slp` **and** under one shipped score that is not Supervisor → Lead → Peer. If the second cannot pass without special-casing a team shape, stop and revise the design before Phase 3. |
 | Phase 3 MVP — Attention | REQ-025, REQ-026, REQ-034. | "Recover after an interruption" and "Decide what needs a person" pass; G-006 holds for every fault in the matrix. |
-| Phase 4 MVP — Isolation and surfaces | REQ-029, REQ-030, REQ-032 frozen at a first stable version, REQ-033, REQ-035. | G-007 holds; "Observe from another surface" and "Move from paseo-room" pass. |
+| Phase 4 MVP — Isolation and surfaces | REQ-029, REQ-030, REQ-032 frozen at a first stable version, REQ-033. | G-007 holds; "Observe from another surface" passes. |
 
 The Phase 2 exit is the test of the product's central claim, that typed work can ride an
 acknowledged mailbox under an arbitrary team shape. It is placed before the attention and
@@ -383,11 +388,8 @@ isolation work on purpose.
 
 | ID | Question | Owner | Status |
 |---|---|---|---|
-| Q-001 | Which language is the kernel written in? Rust is to be weighed against Go and TypeScript. | Repository owner, on [D-001](../decisions/D-001-kernel-implementation-language.md) | open — blocks Technical Design |
 | Q-002 | Is the name *Descant* free as a domain and clear of trademarks in this field? Only npm and GitHub were checked. | Repository owner | open |
 | Q-003 | Is Windows required before a 1.0 release? | Repository owner | deferred to Phase 4 planning |
 | Q-004 | Does the `sandbox` level confine only file writes, or also network access and reads of the Human's credentials? | Repository owner, with the Technical Design | open — must close before Phase 4 planning |
-| Q-005 | What becomes of paseo-room: maintained in parallel, frozen, or reduced to the Paseo surface of REQ-033? | Repository owner | open |
 | Q-006 | Which coding agents follow the first three, and in what order (opencode, omp, dsh)? | Repository owner | deferred to Phase 2 planning |
-| Q-007 | Should Descant read Piggery layout files as scores, to ease moving from Piggery? | Repository owner | deferred |
-| Q-008 | Does REQ-030 (separate role credentials) need to move from Phase 4 to Phase 2 for `slp` users coming from paseo-room, where it is a core guarantee? | Repository owner | open |
+| Q-008 | Does REQ-030 (separate role credentials) need to move from Phase 4 to Phase 2, because `slp` teams rely on roles not sharing credentials? | Repository owner | open |

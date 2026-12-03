@@ -10,18 +10,55 @@ summary: The one word Descant uses for each concept, and the words it avoids.
 One term per concept. Code, documents, work items and role text all use the term on the left.
 This file becomes `active` with the product PRD.
 
-Both prior products use *gate* for different things, so Descant does not use the word at all:
+The word *gate* means different things in different agent tools, so Descant does not use it at all:
 say *verification* for a repository's own check and *enforcement* for a permission check.
+
+`python3 tools/check_words.py .` reports every use of a word in the "Do not say" column. A
+qualified entry, one with a condition in brackets, needs judgement and is not checked.
+
+## Team
 
 | Term | Meaning | Do not say |
 |---|---|---|
 | Score | The file that declares a team's shape and rules |  |
+| Team | The participants running together under one score | room |
 | Role | A named position in a score with its permissions |  |
-| Participant | One seat in a running team: an agent session, a started worker, or the Human |  |
+| Participant | One seat in a running team: an attended session, a worker, or the Human |  |
+| Human | The one person who owns the machine and acts in a team as a participant |  |
+| Attended session | A coding-agent session a person is using, joined to a team |  |
+| Worker | A participant whose coding-agent process Descant started and supervises |  |
+| Coding agent | An agent product Descant supports: pi, Claude Code or Codex |  |
+| Work rules | The part of a score that governs assignments; a score without them is conversation-only |  |
+| Stall rule | What a score says happens, per role, when an item stops moving: whom to tell, how often to re-wake, when to escalate to the Human |  |
+| Enforcement | A permission check Descant itself performs against the score | gate |
+
+## Mail
+
+| Term | Meaning | Do not say |
+|---|---|---|
 | Mail | A durable message from one participant to another |  |
+| Turn | One round in which a coding agent takes its input and works until it reports it is done |  |
+| Delivery | Giving mail to a recipient as input to its next turn; it does not acknowledge the mail |  |
+| Acknowledge | Record that the recipient completed a turn on a mail; nothing else acknowledges mail |  |
+
+## Work
+
+| Term | Meaning | Do not say |
+|---|---|---|
 | Assignment | A typed piece of delegated work with a recorded lifecycle |  |
+| Handback | The transition in which a working participant returns an assignment with a candidate |  |
 | Candidate | The immutable commit a writer hands back |  |
 | Verification | The repository's own named check, run by Descant against a candidate | gate, check gate |
+| Acceptance | The explicit, recorded decision that a candidate is accepted; it changes nothing in the repository |  |
+| Override | A reasoned, recorded permission to accept a candidate that changed a path another writer holds or changed |  |
 | Lease | The right to write within a declared scope of one repository | lock |
+| Scope | The paths a lease allows its holder to change |  |
 | Isolation level | What separates a worker from the rest of the machine: `none`, `worktree`, `sandbox` | containment (for `none` and `worktree`) |
-| Enforcement | A permission check Descant itself performs against the score | gate |
+
+## Product parts
+
+| Term | Meaning | Do not say |
+|---|---|---|
+| Daemon | The one local Descant process that owns all team state; its code is the kernel |  |
+| Adapter | The thin code inside or beside a coding agent that connects it to the daemon |  |
+| Surface | A program that shows Descant's state to a person; it is never an authority |  |
