@@ -36,16 +36,16 @@ release package; check 4 in the pi package.
 
 ### WP-002 — Mail lifecycle in the domain
 
-- outcome: `domain` models mail and turns so that a mail is offered as a batch bound to one open turn, acknowledged only through a `CompletedTurn` of that turn, or returned to pending with the redelivered mark, and changes state only through `Transition`
-- acceptance: the lifecycle property tests; compile-fail tests showing `CompletedTurn` and `Transition` cannot be built outside `domain` while reading a `Transition` compiles (D-001 early check 2)
+- outcome: `domain` models mail and turns so that a mail is offered as a batch bound to one open turn, acknowledged only through a `CompletedTurn` of that turn, or returned to pending with the redelivered mark, and changes state only through a `Batch` that the store applies with its write rule
+- acceptance: the lifecycle property tests; property tests that run the write rule on a model store with forged restores; compile-fail tests showing `CompletedTurn`, a `Batch` and its changes cannot be built outside `domain` while reading a `Batch` compiles (D-001 early check 2)
 - reads: design.md#mail-lifecycle, design.md#the-turn-proof, design.md#participants-and-addressing
 - depends: WP-001
 - risk: contract
 
 ### WP-017 — The store
 
-- outcome: SQLite persists teams, participants, mail, turns and the record, writing mail state only from `Transition` values, with the first migration
-- acceptance: `cargo xtask check-deps` refuses `rusqlite` in any crate but `store`; every mail and turn transition is applied with compare-and-set on its previous state, and a transition from a forged or stale restored value is refused; AC-009's repeated send and reused identifier against the store; the offer and the bind each commit in one transaction, and a kill after the offer commit, after a failed write and after the bind each leaves a state from which the recovery rule ends the turn unfinished and marks the batch redelivered
+- outcome: SQLite persists teams, participants, mail, turns and the record, writing mail and turn state only from `Batch` values, with the first migration
+- acceptance: `cargo xtask check-deps` refuses `rusqlite` in any crate but `store`; each batch is applied by the design's write rule in one transaction (whole previous rows, one open turn per worker, no mail left offered in an ended turn), and the forgeries of `crates/domain/tests/properties.rs` are refused against SQLite; AC-009's repeated send and reused identifier against the store; the offer and the bind each commit in one transaction, and a kill after the offer commit, after a failed write and after the bind each leaves a state from which the recovery rule ends the turn unfinished and marks the batch redelivered
 - reads: design.md#data-model-and-migration, design.md#mail-lifecycle
 - depends: WP-002
 - risk: schema

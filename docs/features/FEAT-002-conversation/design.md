@@ -199,24 +199,30 @@ recipient and body returns the first mail's id; with anything different it is re
 
 The guard has three layers:
 
-- **Types, on the write path.** In `domain::turn`, `CompletedTurn` is a struct with private
-  fields and only `OpenTurn::settle(reported_end)` makes one, when the reported end says completed
-  and carries the open turn's id; every other end becomes `UnfinishedTurn`. `domain::mail`
-  changes state only by returning a `Transition`: a public struct whose one field is private, so
-  no code outside `domain` can build one, while the store reads it through public accessors
-  (`mail_id()`, `new_state()`, `turn_id()`, `redelivered()`). Turns change the same way, by a
-  `TurnTransition` with private fields that only `OpenTurn` returns. The acknowledged kind is produced only by
-  `Mail::acknowledge(&CompletedTurn)`, which also checks that the mail was offered in that turn.
-  The store writes mail state **only** from a `Transition`; it reads rows into plain values that
-  cannot be written back. Because those values can be restored with any content, every
-  transition also names the state it replaces (`previous_state()`, and `expected()` for a turn),
-  and the store applies it **only if the row still holds that state** (compare-and-set); a
-  transition built from a wrongly restored value is refused. An `OpenTurn` is not `Clone`, and
-  `settle` and `abandon` consume it, so one value cannot be ended twice. So no code outside `domain` can persist an acknowledged mail without a
-  `CompletedTurn` (proposed invariant 1). Inside `domain` the constructors are `pub(crate)`, so
-  the turn and mail modules can build them and nothing outside can. Compile-fail tests show both
-  that construction outside `domain` fails and that the store's use compiles. The turn-id comparisons inside `settle` and
-  `acknowledge` are runtime checks with tests.
+- **Types, on the write path.** Every change to mail or turns leaves `domain` as a
+  `domain::batch::Batch`: recording a mail; opening a turn together with the offer of the
+  worker's pending mail; binding the agent's turn id; ending a turn together with every mail
+  offered in it. `Batch` and the changes in it have private fields, so no code outside `domain`
+  can build one, and the store reads them through accessors. `CompletedTurn` has private fields
+  and only `OpenTurn::settle(reported_end)` makes one, when the end says completed and names the
+  open turn (its agent turn id when bound, none when not); any other matching end makes an
+  `UnfinishedTurn`, and an end that does not match is `Stray` and hands the turn back. The only
+  batch that acknowledges mail is `CompletedTurn::acknowledge(offered)`, which consumes the proof
+  and checks that each mail was offered in that turn. `OpenTurn` is not `Clone`, and `settle` and
+  `abandon` consume it.
+- **The store's write rule.** Mail and turns are read from the store into plain values, which
+  can be restored with any content, so the types alone do not stop a wrong value from being
+  passed in. Each change therefore names the whole row it replaces, and the store applies a
+  batch in **one transaction, all or nothing**, and only if: every row holds exactly the
+  previous values its change names (a turn's row also its participant); the worker has no other
+  open turn afterwards; and no mail is left offered in a turn that is no longer open. A batch
+  built from a value restored wrongly (a turn reopened after it ended, a binding dropped, a mail
+  claimed offered, a recipient or redelivered mark changed) is refused and changes nothing. With
+  the types, this is why no code outside `domain` can persist an acknowledged mail without a
+  genuine `CompletedTurn` for the turn the store holds open (proposed invariant 1). Compile-fail
+  tests show that building a proof, a batch or a change outside `domain`, or using a proof twice,
+  does not compile, and that the store's reading does; the property tests run the write rule
+  against a model store with forged restores.
 - **Exhaustiveness.** Mail and turn states are enums; `clippy::wildcard_enum_match_arm` is denied
   in `domain`, so adding a state forces a decision in every function that matches on it.
 - **One way to the database.** Only `store` depends on `rusqlite` (checked by
@@ -401,7 +407,8 @@ in one transaction.
   dependency-direction check; the pi extension's tests.
 - Property tests on the mail lifecycle: any sequence of turn ends leaves every mail either
   acknowledged by a completed turn of the turn it was offered in, or pending.
-- A compile-fail test: code outside `domain` cannot construct `CompletedTurn` or a `Transition`.
+- Compile-fail tests: code outside `domain` cannot construct `CompletedTurn`, a `Batch` or a
+  change in one, nor use a proof twice.
 - Crash tests: the daemon killed with SIGKILL after each step of send, offer and acknowledge.
 - Agent tests run against the real agents behind a flag, since they call model providers; unit
   tests run on recorded transcripts.
@@ -416,7 +423,7 @@ in one transaction.
   semantics, credentials, and how each agent runs as a worker.
 - `docs/invariants.md` is created with these invariants, numbered there:
   1. mail is acknowledged only by a completed turn of the turn it was offered in (the write path
-     takes only `Transition`; lifecycle property tests; transcript tests);
+     takes only a `Batch`, applied by the store's write rule; lifecycle property tests; transcript tests);
   2. every mail is committed before any delivery (scheduler reads committed rows only; crash tests);
   3. every control-channel method has an authorization decision (exhaustive match);
   4. crate dependencies point one way and `domain` has no I/O (`cargo xtask verify`);

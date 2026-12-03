@@ -1,0 +1,15 @@
+error[E0382]: use of moved value: `proof`
+  --> tests/ui/forge_reused_proof.rs:10:23
+   |
+ 8 |     if let Settlement::Completed(proof) = turn.settle(&end) {
+   |                                  ----- move occurs because `proof` has type `CompletedTurn`, which does not implement the `Copy` trait
+ 9 |         let _first = proof.acknowledge(&[]);
+   |                            ---------------- `proof` moved due to this method call
+10 |         let _second = proof.acknowledge(&[]);
+   |                       ^^^^^ value used here after move
+   |
+note: `descant_domain::turn::CompletedTurn::acknowledge` takes ownership of the receiver `self`, which moves `proof`
+  --> src/turn.rs
+   |
+   |     pub fn acknowledge(self, offered: &[Mail]) -> Result<Batch, MailError> {
+   |                        ^^^^

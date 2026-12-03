@@ -1,22 +1,24 @@
 //! Turns, and the proof that one completed.
 //!
-//! A [`CompletedTurn`] is the only thing that can acknowledge mail (see [`crate::mail`]). Its
-//! fields are private and its constructor is `pub(crate)`, so outside this crate the only way to
-//! get one is [`OpenTurn::settle`] with a [`ReportedEnd`] that says the turn completed and names
-//! that very turn. Rust checks this at compile time: code in another crate that writes
-//! `CompletedTurn { .. }` does not build.
+//! A [`CompletedTurn`] is the only thing that can acknowledge mail. Its fields are private and
+//! nothing outside this crate can build one; the only way to get one is [`OpenTurn::settle`]
+//! with a [`ReportedEnd`] that says the turn completed and names that very turn. Using it
+//! ([`CompletedTurn::acknowledge`]) consumes it, and yields one [`Batch`] holding the turn's
+//! change to completed together with every mail it acknowledges, which the store applies all or
+//! nothing (see [`crate::batch`]).
 //!
-//! An `OpenTurn` is not `Clone`, and settling or abandoning it consumes it, so one value
-//! cannot be ended twice. It can still be restored from the store with any content, so every
-//! [`TurnTransition`] names the state it expects to replace, and the store applies it only if
-//! the turn's row still holds that state (compare-and-set). A turn restored wrongly therefore
-//! produces a transition the store refuses.
+//! An `OpenTurn` is not `Clone`, and settling or abandoning it consumes it, so one value cannot
+//! be ended twice. A turn restored from the store with the wrong content produces a batch whose
+//! turn change names a previous row the store does not hold, so the store refuses the whole
+//! batch, mail included.
 //!
 //! What the types cannot check is whether a `ReportedEnd` is true; any crate can build one.
 //! Turning an agent's raw events into a `ReportedEnd` is each agent module's job, and is tested
 //! against recorded transcripts (FEAT-002 design, "The turn proof").
 
+use crate::batch::{Batch, MailChange, TurnChange, TurnRow};
 use crate::ids::{AgentTurnId, ParticipantId, TurnId};
+use crate::mail::{Mail, MailError};
 
 /// A turn that has been opened for a worker and has not ended.
 ///
@@ -70,18 +72,16 @@ pub enum UnfinishedReason {
     Abandoned(AbandonCause),
 }
 
-/// Proof that a turn completed. Only [`OpenTurn::settle`] makes one.
+/// Proof that a turn completed. Only [`OpenTurn::settle`] makes one; using it consumes it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CompletedTurn {
-    id: TurnId,
-    participant: ParticipantId,
+    turn: OpenTurn,
 }
 
-/// A turn that ended without completing: its batch goes back to pending, marked redelivered.
+/// A turn that ended without completing; its mail goes back to pending, marked redelivered.
 #[derive(Debug, PartialEq, Eq)]
 pub struct UnfinishedTurn {
-    id: TurnId,
-    participant: ParticipantId,
+    turn: OpenTurn,
     reason: UnfinishedReason,
 }
 
@@ -89,9 +89,9 @@ pub struct UnfinishedTurn {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Settlement {
     /// The turn completed.
-    Completed(CompletedTurn, TurnTransition),
+    Completed(CompletedTurn),
     /// The turn ended without completing.
-    Unfinished(UnfinishedTurn, TurnTransition),
+    Unfinished(UnfinishedTurn),
     /// The end names another turn (late, duplicated or for a turn already ended). It settles
     /// nothing; the turn is handed back, still open. The caller records it in the team's
     /// record.
@@ -105,67 +105,40 @@ pub enum TurnError {
     AlreadyOpen(TurnId),
     /// The turn already carries the agent's identifier.
     AlreadyBound,
-}
-
-/// A change to a turn for the store to write. Like [`crate::mail::Transition`], it can only be
-/// made inside `domain`, and is read through its accessors.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnTransition {
-    turn: TurnId,
-    participant: ParticipantId,
-    expected: Expected,
-    change: TurnChange,
-}
-
-/// The state of a turn's row that a [`TurnTransition`] replaces.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expected {
-    /// No row for this turn exists yet.
-    Absent,
-    /// The turn is open, bound to this agent identifier or to none.
-    Open(Option<AgentTurnId>),
-}
-
-/// The change a [`TurnTransition`] makes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TurnChange {
-    /// The turn was opened, with no agent identifier yet.
-    Opened,
-    /// The agent's identifier was stored on the turn.
-    Bound(AgentTurnId),
-    /// The turn completed.
-    Completed,
-    /// The turn ended without completing.
-    Unfinished(UnfinishedReason),
+    /// A mail could not be offered; nothing was opened.
+    Mail(MailError),
 }
 
 impl OpenTurn {
-    /// Opens a turn for `participant`. `already_open` is the participant's open turn, if any:
-    /// a worker has at most one.
+    /// Opens a turn for `participant` and offers it `pending`, the participant's recorded mail,
+    /// in one batch. `already_open` is the participant's open turn, if any: a worker has at
+    /// most one.
     ///
     /// # Errors
     ///
-    /// [`TurnError::AlreadyOpen`] when the participant has an open turn.
+    /// [`TurnError::AlreadyOpen`] when the participant has an open turn; [`TurnError::Mail`]
+    /// when any mail is not recorded or not for this participant.
     pub fn open(
         id: TurnId,
         participant: ParticipantId,
         already_open: Option<&OpenTurn>,
-    ) -> Result<(Self, TurnTransition), TurnError> {
+        pending: &[Mail],
+    ) -> Result<(Self, Batch), TurnError> {
         if let Some(open) = already_open {
             return Err(TurnError::AlreadyOpen(open.id));
         }
+        let offers = pending
+            .iter()
+            .map(|mail| mail.offer(id, participant))
+            .collect::<Result<Vec<MailChange>, MailError>>()
+            .map_err(TurnError::Mail)?;
         let turn = Self {
             id,
             participant,
             agent_turn: None,
         };
-        let transition = TurnTransition {
-            turn: id,
-            participant,
-            expected: Expected::Absent,
-            change: TurnChange::Opened,
-        };
-        Ok((turn, transition))
+        let change = TurnChange::new(id, participant, TurnRow::Absent, TurnRow::Open(None));
+        Ok((turn, Batch::new(Some(change), offers)))
     }
 
     /// Rebuilds an open turn from the store.
@@ -205,13 +178,14 @@ impl OpenTurn {
     /// # Errors
     ///
     /// [`TurnError::AlreadyBound`] when the turn already has one.
-    pub fn bind(&mut self, agent_turn: AgentTurnId) -> Result<TurnTransition, TurnError> {
+    pub fn bind(&mut self, agent_turn: AgentTurnId) -> Result<Batch, TurnError> {
         if self.agent_turn.is_some() {
             return Err(TurnError::AlreadyBound);
         }
-        let transition = self.transition(TurnChange::Bound(agent_turn.clone()));
+        let next = TurnRow::Open(Some(agent_turn.clone()));
+        let batch = Batch::new(Some(self.change(next)), Vec::new());
         self.agent_turn = Some(agent_turn);
-        Ok(transition)
+        Ok(batch)
     }
 
     /// Gives the agent's reported end to this turn.
@@ -225,48 +199,26 @@ impl OpenTurn {
             return Settlement::Stray(self);
         }
         match end.outcome {
-            Outcome::Completed => Settlement::Completed(
-                CompletedTurn {
-                    id: self.id,
-                    participant: self.participant,
-                },
-                self.transition(TurnChange::Completed),
-            ),
-            Outcome::Interrupted | Outcome::Failed => {
-                self.unfinished(UnfinishedReason::Reported(end.outcome))
-            }
+            Outcome::Completed => Settlement::Completed(CompletedTurn { turn: self }),
+            Outcome::Interrupted | Outcome::Failed => Settlement::Unfinished(UnfinishedTurn {
+                turn: self,
+                reason: UnfinishedReason::Reported(end.outcome),
+            }),
         }
     }
 
     /// Ends the turn unfinished for a reason Descant observed itself.
     #[must_use]
-    pub fn abandon(self, cause: AbandonCause) -> (UnfinishedTurn, TurnTransition) {
-        match self.unfinished(UnfinishedReason::Abandoned(cause)) {
-            Settlement::Unfinished(turn, transition) => (turn, transition),
-            Settlement::Completed(..) | Settlement::Stray(_) => {
-                unreachable!("unfinished() returns Settlement::Unfinished")
-            }
+    pub fn abandon(self, cause: AbandonCause) -> UnfinishedTurn {
+        UnfinishedTurn {
+            turn: self,
+            reason: UnfinishedReason::Abandoned(cause),
         }
     }
 
-    fn unfinished(&self, reason: UnfinishedReason) -> Settlement {
-        Settlement::Unfinished(
-            UnfinishedTurn {
-                id: self.id,
-                participant: self.participant,
-                reason,
-            },
-            self.transition(TurnChange::Unfinished(reason)),
-        )
-    }
-
-    fn transition(&self, change: TurnChange) -> TurnTransition {
-        TurnTransition {
-            turn: self.id,
-            participant: self.participant,
-            expected: Expected::Open(self.agent_turn.clone()),
-            change,
-        }
+    fn change(&self, next: TurnRow) -> TurnChange {
+        let previous = TurnRow::Open(self.agent_turn.clone());
+        TurnChange::new(self.id, self.participant, previous, next)
     }
 }
 
@@ -274,13 +226,26 @@ impl CompletedTurn {
     /// The turn that completed.
     #[must_use]
     pub fn id(&self) -> TurnId {
-        self.id
+        self.turn.id
     }
 
-    /// The worker whose turn it was.
-    #[must_use]
-    pub fn participant(&self) -> ParticipantId {
-        self.participant
+    /// Acknowledges `offered`, the mail offered in this turn, in one batch with the turn's
+    /// change to completed. Consumes the proof.
+    ///
+    /// # Errors
+    ///
+    /// [`MailError::NotOfferedInThisTurn`] when any mail was not offered in this turn; nothing
+    /// is acknowledged.
+    pub fn acknowledge(self, offered: &[Mail]) -> Result<Batch, MailError> {
+        let id = self.turn.id;
+        let mails = offered
+            .iter()
+            .map(|mail| mail.acknowledge(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Batch::new(
+            Some(self.turn.change(TurnRow::Completed)),
+            mails,
+        ))
     }
 }
 
@@ -288,13 +253,7 @@ impl UnfinishedTurn {
     /// The turn that ended.
     #[must_use]
     pub fn id(&self) -> TurnId {
-        self.id
-    }
-
-    /// The worker whose turn it was.
-    #[must_use]
-    pub fn participant(&self) -> ParticipantId {
-        self.participant
+        self.turn.id
     }
 
     /// Why it ended unfinished.
@@ -302,31 +261,21 @@ impl UnfinishedTurn {
     pub fn reason(&self) -> UnfinishedReason {
         self.reason
     }
-}
 
-impl TurnTransition {
-    /// The turn the change applies to.
-    #[must_use]
-    pub fn turn(&self) -> TurnId {
-        self.turn
-    }
-
-    /// The worker whose turn it is.
-    #[must_use]
-    pub fn participant(&self) -> ParticipantId {
-        self.participant
-    }
-
-    /// The state the turn's row must hold for the change to apply. The store applies the
-    /// change only if it does, and refuses it otherwise.
-    #[must_use]
-    pub fn expected(&self) -> &Expected {
-        &self.expected
-    }
-
-    /// What changes.
-    #[must_use]
-    pub fn change(&self) -> &TurnChange {
-        &self.change
+    /// Returns `offered`, the mail offered in this turn, to pending and marked redelivered, in
+    /// one batch with the turn's change to unfinished.
+    ///
+    /// # Errors
+    ///
+    /// [`MailError::NotOfferedInThisTurn`] when any mail was not offered in this turn; nothing
+    /// is returned.
+    pub fn return_batch(self, offered: &[Mail]) -> Result<Batch, MailError> {
+        let id = self.turn.id;
+        let mails = offered
+            .iter()
+            .map(|mail| mail.return_to_pending(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let next = TurnRow::Unfinished(self.reason);
+        Ok(Batch::new(Some(self.turn.change(next)), mails))
     }
 }

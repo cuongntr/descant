@@ -1,25 +1,27 @@
 //! Property tests on the mail lifecycle (FEAT-002 design, "Verification").
 //!
-//! Random sequences of operations, including ends that name the wrong turn, proofs replayed
-//! from earlier turns and mails restored with a forged state, are driven through `domain`'s
-//! public API. A model store applies each transition through its accessors only, with
-//! compare-and-set, as the real store must. After every step:
+//! Random sequences of operations go through `domain`'s public API into the model store of
+//! `common`, which applies batches with the store's write rule. The sequences include ends that
+//! name the wrong turn, turns restored as open after they ended or without their binding, and
+//! mail restored with a state, recipient or mark its row does not hold. After every step:
 //!
-//! 1. every acknowledged mail was offered in a turn whose agent reported it completed with the
-//!    turn's own identity, and was acknowledged in that very turn;
+//! 1. an acknowledged mail was offered in a turn that completed, and acknowledged in that turn;
+//!    a turn completes only on an end that says completed and names the turn;
 //! 2. no mail disappears, and mail to a participant with no turns (the Human) stays recorded;
 //! 3. a mail is marked redelivered exactly when a turn it was offered in ended unfinished;
-//! 4. an offered mail is offered in the one open turn;
-//! 5. when a turn opens, every recorded mail to the worker is offered and nothing else is;
-//! 6. a transition built from a mail restored with a state its row does not hold is refused.
+//! 4. an offered mail is offered in an open turn;
+//! 5. after a turn opens, no recorded mail to the worker is left behind;
+//! 6. a batch built from a wrongly restored value is refused and changes nothing.
+
+mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use common::Store;
+use descant_domain::batch::{MailRow, TurnRow};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
-use descant_domain::mail::{Mail, MailState, Transition};
-use descant_domain::turn::{
-    AbandonCause, CompletedTurn, OpenTurn, Outcome, ReportedEnd, Settlement,
-};
+use descant_domain::mail::{Mail, MailState};
+use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement};
 use proptest::prelude::*;
 
 const WORKER: ParticipantId = ParticipantId::new(1);
@@ -28,12 +30,11 @@ const HUMAN: ParticipantId = ParticipantId::new(2);
 #[derive(Debug, Clone)]
 enum Op {
     Record { to_worker: bool },
-    OpenAndOffer,
+    Open,
     Bind,
     Report { outcome: Outcome, id: IdChoice },
     Abandon(AbandonCause),
-    ReplayProof(usize),
-    ForgeOffered(usize),
+    Forge(Forgery),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +42,20 @@ enum IdChoice {
     Own,
     Other,
     Missing,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Forgery {
+    /// An ended turn restored as open, settled completed.
+    EndedTurnReopened,
+    /// The open, bound turn restored unbound, settled with no agent id.
+    BindingDropped,
+    /// A recorded mail restored as offered in the open turn, acknowledged with it.
+    MailClaimedOffered,
+    /// A mail to the Human restored as the worker's, offered when a turn opens.
+    RecipientChanged,
+    /// A redelivered mail restored without its mark, offered when a turn opens.
+    MarkDropped,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -60,124 +75,124 @@ fn op() -> impl Strategy<Value = Op> {
         Just(AbandonCause::WriteFailed),
         Just(AbandonCause::StartFailed)
     ];
+    let forgery = prop_oneof![
+        Just(Forgery::EndedTurnReopened),
+        Just(Forgery::BindingDropped),
+        Just(Forgery::MailClaimedOffered),
+        Just(Forgery::RecipientChanged),
+        Just(Forgery::MarkDropped)
+    ];
     prop_oneof![
         3 => any::<bool>().prop_map(|to_worker| Op::Record { to_worker }),
-        3 => Just(Op::OpenAndOffer),
-        1 => Just(Op::Bind),
+        3 => Just(Op::Open),
+        2 => Just(Op::Bind),
         4 => (outcome, id).prop_map(|(outcome, id)| Op::Report { outcome, id }),
         1 => cause.prop_map(Op::Abandon),
-        1 => (0usize..8).prop_map(Op::ReplayProof),
-        1 => (0usize..8).prop_map(Op::ForgeOffered),
+        2 => forgery.prop_map(Op::Forge),
     ]
 }
 
-/// The model store: mail rows written only from transitions, plus what the test knows happened.
+fn end(agent_turn: Option<AgentTurnId>, outcome: Outcome) -> ReportedEnd {
+    ReportedEnd {
+        agent_turn,
+        outcome,
+    }
+}
+
 #[derive(Default)]
 struct World {
-    rows: BTreeMap<MailId, (ParticipantId, MailState, bool)>,
+    store: Store,
     open: Option<OpenTurn>,
     next_mail: u64,
     next_turn: u64,
-    offered_in: BTreeMap<TurnId, BTreeSet<MailId>>,
-    completed: BTreeSet<TurnId>,
-    unfinished: BTreeSet<TurnId>,
-    proofs: Vec<CompletedTurn>,
+    /// Turns in which each mail was offered, as seen in applied batches.
+    offered_in: BTreeMap<MailId, BTreeSet<TurnId>>,
+    /// Turns the test gave a genuine completed end naming the turn.
+    truly_completed: BTreeSet<TurnId>,
+    /// Forged batches the store refused, by kind.
+    refused: BTreeMap<String, usize>,
 }
 
 impl World {
-    /// Compare-and-set: refused unless the row holds the transition's previous state.
-    fn try_write(&mut self, t: &Transition) -> Result<(), ()> {
-        let current = self.rows.get(&t.mail_id()).map(|(_, state, _)| *state);
-        if current != t.previous_state() {
-            return Err(());
+    fn apply(&mut self, batch: &descant_domain::batch::Batch) {
+        self.store
+            .apply(batch)
+            .expect("a batch built from the store's rows applies");
+        for change in batch.mails() {
+            if let MailState::Offered(turn) = change.next().state {
+                self.offered_in
+                    .entry(change.mail())
+                    .or_default()
+                    .insert(turn);
+            }
         }
-        let row = (t.recipient(), t.new_state(), t.redelivered());
-        self.rows.insert(t.mail_id(), row);
-        Ok(())
     }
 
-    fn write(&mut self, t: &Transition) {
-        self.try_write(t)
-            .expect("a transition from the current row applies");
-    }
-
-    fn mail(&self, id: MailId) -> Mail {
-        let (to, state, redelivered) = self.rows[&id];
-        Mail::restore(id, to, state, redelivered)
-    }
-
-    fn ids(&self) -> Vec<MailId> {
-        self.rows.keys().copied().collect()
-    }
-
-    fn offered_now(&self, turn: TurnId) -> Vec<MailId> {
-        self.rows
-            .iter()
-            .filter(|(_, (_, state, _))| *state == MailState::Offered(turn))
-            .map(|(id, _)| *id)
-            .collect()
+    /// A forged batch must be refused and change nothing.
+    fn refuse(&mut self, batch: &descant_domain::batch::Batch, what: Forgery) {
+        let before = self.store.clone();
+        assert!(
+            self.store.apply(batch).is_err(),
+            "the store applied a batch from {what:?}"
+        );
+        *self.refused.entry(format!("{what:?}")).or_default() += 1;
+        assert_eq!(
+            self.store, before,
+            "a refused batch from {what:?} changed the store"
+        );
     }
 
     fn step(&mut self, op: &Op) {
         match op {
-            Op::Record { to_worker } => self.record(*to_worker),
-            Op::OpenAndOffer => self.open_and_offer(),
+            Op::Record { to_worker } => {
+                self.next_mail += 1;
+                let to = if *to_worker { WORKER } else { HUMAN };
+                let (_, batch) = Mail::record(MailId::new(self.next_mail), to);
+                self.apply(&batch);
+            }
+            Op::Open => self.open_turn(&[]),
             Op::Bind => {
-                if let Some(turn) = self.open.as_mut() {
-                    let agent = AgentTurnId::new(format!("agent-{}", turn.id().get()));
-                    let _ = turn.bind(agent);
+                let Some(turn) = self.open.as_mut() else {
+                    return;
+                };
+                let agent = AgentTurnId::new(format!("agent-{}", turn.id().get()));
+                if let Ok(batch) = turn.bind(agent) {
+                    self.apply(&batch);
                 }
             }
             Op::Report { outcome, id } => self.report(*outcome, *id),
             Op::Abandon(cause) => {
                 let Some(turn) = self.open.take() else { return };
                 let turn_id = turn.id();
-                let (ended, _) = turn.abandon(*cause);
-                for id in self.offered_now(turn_id) {
-                    let t = self.mail(id).return_to_pending(&ended).expect("return");
-                    self.write(&t);
-                }
-                self.unfinished.insert(turn_id);
+                let ended = turn.abandon(*cause);
+                let batch = ended
+                    .return_batch(&self.store.offered_in(turn_id))
+                    .expect("return");
+                self.apply(&batch);
             }
-            Op::ReplayProof(i) => {
-                let Some(proof) = self.proofs.get(*i) else {
-                    return;
-                };
-                for id in self.ids() {
-                    let result = self.mail(id).acknowledge(proof);
-                    assert!(result.is_err(), "an old proof acknowledged mail {id:?}");
-                }
-            }
-            Op::ForgeOffered(i) => self.forge_offered(*i),
+            Op::Forge(what) => self.forge(*what),
         }
     }
 
-    fn record(&mut self, to_worker: bool) {
-        self.next_mail += 1;
-        let to = if to_worker { WORKER } else { HUMAN };
-        let (_, t) = Mail::record(MailId::new(self.next_mail), to);
-        self.write(&t);
-    }
-
-    fn open_and_offer(&mut self) {
+    fn open_turn(&mut self, extra: &[Mail]) {
         self.next_turn += 1;
-        let opened = OpenTurn::open(TurnId::new(self.next_turn), WORKER, self.open.as_ref());
-        let Ok((turn, _)) = opened else {
+        let mut pending = self.store.pending_for(WORKER);
+        pending.extend_from_slice(extra);
+        let opened = OpenTurn::open(
+            TurnId::new(self.next_turn),
+            WORKER,
+            self.open.as_ref(),
+            &pending,
+        );
+        let Ok((turn, batch)) = opened else {
             assert!(self.open.is_some(), "open refused with no open turn");
             return;
         };
-        for id in self.ids() {
-            let mail = self.mail(id);
-            let eligible = mail.state() == MailState::Recorded && mail.recipient() == WORKER;
-            match mail.offer(&turn) {
-                Ok(t) => {
-                    assert!(eligible, "{id:?} offered although not eligible");
-                    self.offered_in.entry(turn.id()).or_default().insert(id);
-                    self.write(&t);
-                }
-                Err(_) => assert!(!eligible, "{id:?} refused although eligible"),
-            }
-        }
+        self.apply(&batch);
+        assert!(
+            self.store.pending_for(WORKER).is_empty(),
+            "a worker's mail was left behind"
+        );
         self.open = Some(turn);
     }
 
@@ -190,26 +205,16 @@ impl World {
         };
         let applies = agent_turn.as_ref() == turn.agent_turn();
         let turn_id = turn.id();
-        match turn.settle(&ReportedEnd {
-            agent_turn,
-            outcome,
-        }) {
-            Settlement::Completed(proof, _) => {
+        let offered = self.store.offered_in(turn_id);
+        match turn.settle(&end(agent_turn, outcome)) {
+            Settlement::Completed(proof) => {
                 assert!(applies && outcome == Outcome::Completed);
-                for id in self.offered_now(turn_id) {
-                    let t = self.mail(id).acknowledge(&proof).expect("ack offered mail");
-                    self.write(&t);
-                }
-                self.completed.insert(turn_id);
-                self.proofs.push(proof);
+                self.truly_completed.insert(turn_id);
+                self.apply(&proof.acknowledge(&offered).expect("ack offered mail"));
             }
-            Settlement::Unfinished(ended, _) => {
+            Settlement::Unfinished(ended) => {
                 assert!(applies && outcome != Outcome::Completed);
-                for id in self.offered_now(turn_id) {
-                    let t = self.mail(id).return_to_pending(&ended).expect("return");
-                    self.write(&t);
-                }
-                self.unfinished.insert(turn_id);
+                self.apply(&ended.return_batch(&offered).expect("return"));
             }
             Settlement::Stray(turn) => {
                 assert!(!applies, "a matching end was called stray");
@@ -218,60 +223,147 @@ impl World {
         }
     }
 
-    /// A mail restored as offered in a completed turn while its row says recorded: `domain`
-    /// cannot tell, so the store's compare-and-set must refuse what it produces.
-    fn forge_offered(&mut self, i: usize) {
-        let Some(turn) = self.proofs.get(i).map(CompletedTurn::id) else {
-            return;
-        };
-        let recorded: Vec<MailId> = self
-            .rows
-            .iter()
-            .filter(|(_, (to, state, _))| *to == WORKER && *state == MailState::Recorded)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in recorded {
-            let forged = Mail::restore(id, WORKER, MailState::Offered(turn), false);
-            let t = forged
-                .acknowledge(&self.proofs[i])
-                .expect("domain accepts the forged value");
-            assert!(
-                self.try_write(&t).is_err(),
-                "the store applied a forged {id:?}"
-            );
+    fn forge(&mut self, what: Forgery) {
+        match what {
+            Forgery::EndedTurnReopened => {
+                let ended = self.store.turns.iter().find_map(|(id, (_, row))| {
+                    matches!(row, TurnRow::Completed | TurnRow::Unfinished(_)).then_some(*id)
+                });
+                let Some(turn) = ended else { return };
+                let ghost = OpenTurn::restore(turn, WORKER, None);
+                let Settlement::Completed(proof) = ghost.settle(&end(None, Outcome::Completed))
+                else {
+                    unreachable!("an unbound turn takes an end with no id")
+                };
+                self.refuse(&proof.acknowledge(&[]).expect("empty"), what);
+            }
+            Forgery::BindingDropped => {
+                let Some(open) = self.open.as_ref() else {
+                    return;
+                };
+                if open.agent_turn().is_none() {
+                    return;
+                }
+                let twin = OpenTurn::restore(open.id(), WORKER, None);
+                let offered = self.store.offered_in(open.id());
+                let Settlement::Completed(proof) = twin.settle(&end(None, Outcome::Completed))
+                else {
+                    unreachable!("an unbound turn takes an end with no id")
+                };
+                self.refuse(&proof.acknowledge(&offered).expect("offered"), what);
+            }
+            Forgery::MailClaimedOffered => {
+                let Some(open) = self.open.as_ref() else {
+                    return;
+                };
+                let Some(victim) = self.store.pending_for(WORKER).first().map(Mail::id) else {
+                    return;
+                };
+                let turn = open.id();
+                let row = self.store.mails[&victim];
+                let forged = Mail::restore(
+                    victim,
+                    MailRow {
+                        state: MailState::Offered(turn),
+                        ..row
+                    },
+                );
+                let mut offered = self.store.offered_in(turn);
+                offered.push(forged);
+                let twin = self.store.open_turn(turn);
+                let agent = twin.agent_turn().cloned();
+                let Settlement::Completed(proof) = twin.settle(&end(agent, Outcome::Completed))
+                else {
+                    unreachable!("its own id completes it")
+                };
+                self.refuse(
+                    &proof.acknowledge(&offered).expect("domain cannot tell"),
+                    what,
+                );
+            }
+            Forgery::RecipientChanged | Forgery::MarkDropped => {
+                if self.open.is_some() {
+                    return;
+                }
+                let victim = self.store.mails.iter().find_map(|(id, row)| {
+                    let fits = row.state == MailState::Recorded
+                        && match what {
+                            Forgery::RecipientChanged => row.recipient == HUMAN,
+                            _ => row.recipient == WORKER && row.redelivered,
+                        };
+                    fits.then_some((*id, *row))
+                });
+                let Some((id, row)) = victim else { return };
+                let forged = match what {
+                    Forgery::RecipientChanged => MailRow {
+                        recipient: WORKER,
+                        ..row
+                    },
+                    _ => MailRow {
+                        redelivered: false,
+                        ..row
+                    },
+                };
+                let mut pending: Vec<Mail> = self
+                    .store
+                    .pending_for(WORKER)
+                    .into_iter()
+                    .filter(|m| m.id() != id)
+                    .collect();
+                pending.push(Mail::restore(id, forged));
+                self.next_turn += 1;
+                let (_, batch) =
+                    OpenTurn::open(TurnId::new(self.next_turn), WORKER, None, &pending)
+                        .expect("domain cannot tell");
+                self.refuse(&batch, what);
+            }
         }
     }
 
     fn check(&self) {
-        let open = self.open.as_ref().map(OpenTurn::id);
-        for (id, (to, state, redelivered)) in &self.rows {
-            match state {
+        for (id, row) in &self.store.mails {
+            let turns = self.offered_in.get(id).cloned().unwrap_or_default();
+            match row.state {
                 MailState::Acknowledged(turn) => {
                     assert!(
-                        self.completed.contains(turn),
-                        "{id:?} acked by an incomplete turn"
+                        self.truly_completed.contains(&turn),
+                        "{id:?} acked by {turn:?}"
                     );
+                    assert_eq!(self.store.turns[&turn].1, TurnRow::Completed);
                     assert!(
-                        self.offered_in[turn].contains(id),
-                        "{id:?} acked in another turn"
+                        turns.contains(&turn),
+                        "{id:?} acked in a turn it was not offered in"
                     );
                 }
-                MailState::Offered(turn) => assert_eq!(Some(*turn), open, "{id:?} offered stale"),
+                MailState::Offered(turn) => {
+                    assert!(matches!(self.store.turns[&turn].1, TurnRow::Open(_)));
+                }
                 MailState::Recorded => {}
             }
-            if *to == HUMAN {
-                assert_eq!(*state, MailState::Recorded, "mail to the Human moved");
+            if row.recipient == HUMAN {
+                assert_eq!(row.state, MailState::Recorded, "mail to the Human moved");
             }
-            let in_unfinished = self
-                .offered_in
+            let unfinished = turns
                 .iter()
-                .any(|(turn, ids)| ids.contains(id) && self.unfinished.contains(turn));
+                .any(|t| matches!(self.store.turns[t].1, TurnRow::Unfinished(_)));
             assert_eq!(
-                *redelivered, in_unfinished,
+                row.redelivered, unfinished,
                 "{id:?} redelivered mark is wrong"
             );
         }
-        assert_eq!(self.rows.len() as u64, self.next_mail, "a mail disappeared");
+        for (turn, (_, row)) in &self.store.turns {
+            if *row == TurnRow::Completed {
+                assert!(
+                    self.truly_completed.contains(turn),
+                    "{turn:?} completed without an end"
+                );
+            }
+        }
+        assert_eq!(
+            self.store.mails.len() as u64,
+            self.next_mail,
+            "a mail disappeared"
+        );
     }
 }
 
@@ -286,4 +378,46 @@ proptest! {
             world.check();
         }
     }
+}
+
+/// The sequences above are not vacuous: across many runs every kind of step does its work.
+#[test]
+fn the_generated_sequences_reach_every_outcome() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    let mut runner = TestRunner::deterministic();
+    let (mut acked, mut redelivered, mut stray) = (0, 0, 0);
+    let mut refused: BTreeMap<String, usize> = BTreeMap::new();
+    for _ in 0..500 {
+        let ops = prop::collection::vec(op(), 1..60)
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        let mut world = World::default();
+        for op in &ops {
+            let before = world.store.clone();
+            world.step(op);
+            if matches!(op, Op::Report { .. }) && world.store == before && world.open.is_some() {
+                stray += 1;
+            }
+        }
+        let rows = world.store.mails.values();
+        acked += rows
+            .clone()
+            .filter(|r| matches!(r.state, MailState::Acknowledged(_)))
+            .count();
+        redelivered += rows.filter(|r| r.redelivered).count();
+        for (kind, n) in world.refused {
+            *refused.entry(kind).or_default() += n;
+        }
+    }
+    println!("acked {acked}, redelivered {redelivered}, stray {stray}, refused {refused:?}");
+    assert!(acked > 100 && redelivered > 100 && stray > 50);
+    assert_eq!(
+        refused.len(),
+        5,
+        "some forgery was never tried: {refused:?}"
+    );
+    assert!(refused.values().all(|n| *n >= 20), "{refused:?}");
 }

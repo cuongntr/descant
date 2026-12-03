@@ -1,0 +1,149 @@
+//! The one thing the store writes: a [`Batch`] of changes that `domain` decided together.
+//!
+//! Every change to mail or turns leaves `domain` inside a batch: recording a mail, opening a
+//! turn with the mail offered in it, binding the agent's turn id, and settling a turn with the
+//! mail it carried. The store applies a batch in **one transaction, all or nothing**, and applies
+//! each change only if the row still holds exactly the values the change names as its previous
+//! ones (compare-and-set). Values restored from the store can carry any content, so this is what
+//! stops a wrongly restored mail or turn from changing anything.
+//!
+//! No code outside `domain` can build a batch or any change in it: their fields are private.
+
+use crate::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
+use crate::mail::MailState;
+use crate::turn::UnfinishedReason;
+
+/// Changes to apply together, all or none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    turn: Option<TurnChange>,
+    mails: Vec<MailChange>,
+}
+
+/// A change to one turn's row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnChange {
+    turn: TurnId,
+    participant: ParticipantId,
+    previous: TurnRow,
+    next: TurnRow,
+}
+
+/// A turn's row as the store holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnRow {
+    /// No row exists for the turn.
+    Absent,
+    /// The turn is open, bound to this agent identifier or to none.
+    Open(Option<AgentTurnId>),
+    /// The turn completed. Final.
+    Completed,
+    /// The turn ended without completing. Final.
+    Unfinished(UnfinishedReason),
+}
+
+/// A change to one mail's row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailChange {
+    mail: MailId,
+    previous: Option<MailRow>,
+    next: MailRow,
+}
+
+/// A mail's row as the store holds it (sender and body aside, which never change).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailRow {
+    /// Who the mail is for.
+    pub recipient: ParticipantId,
+    /// Where it is in its lifecycle.
+    pub state: MailState,
+    /// Whether it was offered before in a turn that ended unfinished.
+    pub redelivered: bool,
+}
+
+impl Batch {
+    pub(crate) fn new(turn: Option<TurnChange>, mails: Vec<MailChange>) -> Self {
+        Self { turn, mails }
+    }
+
+    /// The change to a turn, if the batch has one.
+    #[must_use]
+    pub fn turn(&self) -> Option<&TurnChange> {
+        self.turn.as_ref()
+    }
+
+    /// The changes to mail, in no particular order.
+    #[must_use]
+    pub fn mails(&self) -> &[MailChange] {
+        &self.mails
+    }
+}
+
+impl TurnChange {
+    pub(crate) fn new(
+        turn: TurnId,
+        participant: ParticipantId,
+        previous: TurnRow,
+        next: TurnRow,
+    ) -> Self {
+        Self {
+            turn,
+            participant,
+            previous,
+            next,
+        }
+    }
+
+    /// The turn.
+    #[must_use]
+    pub fn turn(&self) -> TurnId {
+        self.turn
+    }
+
+    /// The worker whose turn it is.
+    #[must_use]
+    pub fn participant(&self) -> ParticipantId {
+        self.participant
+    }
+
+    /// What the row must hold for the change to apply.
+    #[must_use]
+    pub fn previous(&self) -> &TurnRow {
+        &self.previous
+    }
+
+    /// What the row holds afterwards.
+    #[must_use]
+    pub fn next(&self) -> &TurnRow {
+        &self.next
+    }
+}
+
+impl MailChange {
+    pub(crate) fn new(mail: MailId, previous: Option<MailRow>, next: MailRow) -> Self {
+        Self {
+            mail,
+            previous,
+            next,
+        }
+    }
+
+    /// The mail.
+    #[must_use]
+    pub fn mail(&self) -> MailId {
+        self.mail
+    }
+
+    /// What the row must hold for the change to apply; `None` when the change records a new
+    /// mail and no row may exist yet.
+    #[must_use]
+    pub fn previous(&self) -> Option<MailRow> {
+        self.previous
+    }
+
+    /// What the row holds afterwards.
+    #[must_use]
+    pub fn next(&self) -> MailRow {
+        self.next
+    }
+}

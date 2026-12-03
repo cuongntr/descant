@@ -6,19 +6,13 @@
 //!    +---- turn ended unfinished ------+   (redelivered = true)
 //! ```
 //!
-//! A mail changes state only by a [`Transition`] that a method of [`Mail`] returns. The store
-//! writes mail state from transitions alone. `Transition`'s field is private, so no other crate
-//! can make one, and the acknowledged kind comes only from [`Mail::acknowledge`], which needs a
-//! [`CompletedTurn`]. Together: nothing outside `domain` can persist an acknowledged mail
-//! without the proof that its turn completed (proposed invariant 1).
-//!
-//! A `Mail` can be restored from the store with any content, so every transition also names the
-//! state it replaces ([`Transition::previous_state`]), and the store applies it only if the
-//! mail's row still holds that state (compare-and-set). A mail restored as offered when its row
-//! says otherwise produces a transition the store refuses.
+//! A [`Mail`] is a plain value restored from the store. It cannot change itself: offering,
+//! acknowledging and returning mail happen only through [`crate::turn`], which puts each change
+//! in a [`Batch`] together with the turn change that justifies it. The acknowledged state is
+//! reached only through a [`crate::turn::CompletedTurn`] (proposed invariant 1).
 
+use crate::batch::{Batch, MailChange, MailRow};
 use crate::ids::{MailId, ParticipantId, TurnId};
-use crate::turn::{CompletedTurn, OpenTurn, UnfinishedTurn};
 
 /// Where a mail is in its lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,78 +27,40 @@ pub enum MailState {
 
 /// A mail as `domain` sees it: identity, recipient and lifecycle. Sender and body live in the
 /// store; no rule here depends on them.
-///
-/// Restored from the store as a plain value. Changing it means asking one of its methods for a
-/// [`Transition`] and writing that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mail {
     id: MailId,
-    recipient: ParticipantId,
-    state: MailState,
-    redelivered: bool,
+    row: MailRow,
 }
 
-/// A change to one mail, for the store to write.
-///
-/// Its one field is a private struct, so code outside `domain` can read a transition through
-/// the accessors but cannot build one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Transition(Change);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Change {
-    previous: Option<MailState>,
-    mail: MailId,
-    recipient: ParticipantId,
-    state: MailState,
-    redelivered: bool,
-}
-
-/// Why a mail could not change state.
+/// Why mail could not change state. The whole batch is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailError {
     /// Only a recorded mail can be offered; this one is in another state.
-    NotRecorded(MailState),
-    /// The turn belongs to another participant than the mail's recipient.
-    NotTheRecipient,
+    NotRecorded(MailId, MailState),
+    /// The mail is for another participant than the turn's worker.
+    NotTheRecipient(MailId),
     /// The mail was not offered in this turn.
-    NotOfferedInThisTurn(MailState),
+    NotOfferedInThisTurn(MailId, MailState),
 }
 
 impl Mail {
-    /// A new mail to `recipient`, with the id the store gave it.
+    /// A new mail to `recipient`, with the id the store gave it, and the batch that records it.
     #[must_use]
-    pub fn record(id: MailId, recipient: ParticipantId) -> (Self, Transition) {
-        let mail = Self {
-            id,
+    pub fn record(id: MailId, recipient: ParticipantId) -> (Self, Batch) {
+        let row = MailRow {
             recipient,
             state: MailState::Recorded,
             redelivered: false,
         };
-        let transition = Transition(Change {
-            previous: None,
-            mail: id,
-            recipient,
-            state: MailState::Recorded,
-            redelivered: false,
-        });
-        (mail, transition)
+        let batch = Batch::new(None, vec![MailChange::new(id, None, row)]);
+        (Self { id, row }, batch)
     }
 
     /// Rebuilds a mail from the store.
     #[must_use]
-    pub fn restore(
-        id: MailId,
-        recipient: ParticipantId,
-        state: MailState,
-        redelivered: bool,
-    ) -> Self {
-        Self {
-            id,
-            recipient,
-            state,
-            redelivered,
-        }
+    pub fn restore(id: MailId, row: MailRow) -> Self {
+        Self { id, row }
     }
 
     /// This mail's id.
@@ -113,132 +69,54 @@ impl Mail {
         self.id
     }
 
-    /// Who the mail is for.
+    /// The row this value was restored from or built as.
     #[must_use]
-    pub fn recipient(&self) -> ParticipantId {
-        self.recipient
+    pub fn row(&self) -> MailRow {
+        self.row
     }
 
-    /// Where it is in its lifecycle.
-    #[must_use]
-    pub fn state(&self) -> MailState {
-        self.state
-    }
-
-    /// Whether it has been offered before in a turn that ended unfinished.
-    #[must_use]
-    pub fn redelivered(&self) -> bool {
-        self.redelivered
-    }
-
-    /// Offers the mail in `turn`, as part of that turn's batch.
-    ///
-    /// # Errors
-    ///
-    /// [`MailError::NotRecorded`] unless the mail is recorded; [`MailError::NotTheRecipient`]
-    /// unless the turn is its recipient's.
-    pub fn offer(&self, turn: &OpenTurn) -> Result<Transition, MailError> {
-        match self.state {
+    pub(crate) fn offer(
+        &self,
+        turn: TurnId,
+        worker: ParticipantId,
+    ) -> Result<MailChange, MailError> {
+        match self.row.state {
             MailState::Recorded => {}
             MailState::Offered(_) | MailState::Acknowledged(_) => {
-                return Err(MailError::NotRecorded(self.state));
+                return Err(MailError::NotRecorded(self.id, self.row.state));
             }
         }
-        if turn.participant() != self.recipient {
-            return Err(MailError::NotTheRecipient);
+        if self.row.recipient != worker {
+            return Err(MailError::NotTheRecipient(self.id));
         }
-        Ok(self.to(MailState::Offered(turn.id()), self.redelivered))
+        Ok(self.change(MailState::Offered(turn), self.row.redelivered))
     }
 
-    /// Acknowledges the mail: the only way to the acknowledged state.
-    ///
-    /// # Errors
-    ///
-    /// [`MailError::NotOfferedInThisTurn`] unless the mail was offered in the completed turn.
-    pub fn acknowledge(&self, completed: &CompletedTurn) -> Result<Transition, MailError> {
-        self.offered_in(completed.id())?;
-        Ok(self.to(MailState::Acknowledged(completed.id()), self.redelivered))
+    pub(crate) fn acknowledge(&self, turn: TurnId) -> Result<MailChange, MailError> {
+        self.offered_in(turn)?;
+        Ok(self.change(MailState::Acknowledged(turn), self.row.redelivered))
     }
 
-    /// Returns the mail to pending after its turn ended unfinished, marked redelivered.
-    ///
-    /// # Errors
-    ///
-    /// [`MailError::NotOfferedInThisTurn`] unless the mail was offered in that turn.
-    pub fn return_to_pending(&self, unfinished: &UnfinishedTurn) -> Result<Transition, MailError> {
-        self.offered_in(unfinished.id())?;
-        Ok(self.to(MailState::Recorded, true))
+    pub(crate) fn return_to_pending(&self, turn: TurnId) -> Result<MailChange, MailError> {
+        self.offered_in(turn)?;
+        Ok(self.change(MailState::Recorded, true))
     }
 
     fn offered_in(&self, turn: TurnId) -> Result<(), MailError> {
-        match self.state {
+        match self.row.state {
             MailState::Offered(offered) if offered == turn => Ok(()),
             MailState::Offered(_) | MailState::Recorded | MailState::Acknowledged(_) => {
-                Err(MailError::NotOfferedInThisTurn(self.state))
+                Err(MailError::NotOfferedInThisTurn(self.id, self.row.state))
             }
         }
     }
 
-    fn to(&self, state: MailState, redelivered: bool) -> Transition {
-        Transition(Change {
-            previous: Some(self.state),
-            mail: self.id,
-            recipient: self.recipient,
+    fn change(&self, state: MailState, redelivered: bool) -> MailChange {
+        let next = MailRow {
+            recipient: self.row.recipient,
             state,
             redelivered,
-        })
-    }
-}
-
-impl Transition {
-    /// The mail the change applies to.
-    #[must_use]
-    pub fn mail_id(&self) -> MailId {
-        self.0.mail
-    }
-
-    /// The mail's recipient.
-    #[must_use]
-    pub fn recipient(&self) -> ParticipantId {
-        self.0.recipient
-    }
-
-    /// The state the mail's row must hold for the change to apply; `None` when the change
-    /// records a new mail and no row may exist yet. The store refuses the change otherwise.
-    #[must_use]
-    pub fn previous_state(&self) -> Option<MailState> {
-        self.0.previous
-    }
-
-    /// The state the mail moves to.
-    #[must_use]
-    pub fn new_state(&self) -> MailState {
-        self.0.state
-    }
-
-    /// The turn of the new state, if it has one.
-    #[must_use]
-    pub fn turn_id(&self) -> Option<TurnId> {
-        match self.0.state {
-            MailState::Recorded => None,
-            MailState::Offered(turn) | MailState::Acknowledged(turn) => Some(turn),
-        }
-    }
-
-    /// Whether the mail is marked redelivered after the change.
-    #[must_use]
-    pub fn redelivered(&self) -> bool {
-        self.0.redelivered
-    }
-
-    /// The mail as it is after the change, for the caller to keep working with.
-    #[must_use]
-    pub fn applied(&self) -> Mail {
-        Mail::restore(
-            self.0.mail,
-            self.0.recipient,
-            self.0.state,
-            self.0.redelivered,
-        )
+        };
+        MailChange::new(self.id, Some(self.row), next)
     }
 }

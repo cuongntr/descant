@@ -1,5 +1,5 @@
-error[E0451]: fields `id` and `participant` of struct `CompletedTurn` are private
- --> tests/ui/forge_completed_turn.rs:6:34
+error[E0451]: field `turn` of struct `CompletedTurn` is private
+ --> tests/ui/forge_completed_turn.rs:7:34
   |
-6 |     let _proof = CompletedTurn { id: TurnId::new(1), participant: ParticipantId::new(1) };
-  |                                  ^^ private field    ^^^^^^^^^^^ private field
+7 |     let _proof = CompletedTurn { turn };
+  |                                  ^^^^ private field
