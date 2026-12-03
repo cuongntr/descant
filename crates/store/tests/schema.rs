@@ -119,6 +119,14 @@ fn a_newer_file_with_its_wal_is_refused_and_both_left_as_they_were() {
         wal_before,
         "the WAL changed or was removed"
     );
+    let mut names: Vec<String> = std::fs::read_dir(copy.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    // The shared-memory index is the one file SQLite may add (design, "Data model and migration").
+    names.retain(|n| n != "descant.db-shm");
+    assert_eq!(names, ["descant.db", "descant.db-wal"]);
 }
 
 #[test]

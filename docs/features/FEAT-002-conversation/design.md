@@ -382,7 +382,10 @@ client identifier, which a send looks up.
 
 The first migration creates version 1. Every later binary embeds all migrations; on start it
 refuses a newer database, otherwise backs up the file, shows the downgrade notice and migrates
-in one transaction.
+in one transaction. The newer-database check reads the version on a read-only connection
+before the file is opened for writing, so the database and its WAL are left exactly as they
+were; SQLite may create or update its shared-memory index (`-shm`) beside them, which holds no
+data and which any later connection rebuilds.
 
 ## Security
 
