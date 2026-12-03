@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 181c4b5be4065fb6e6f7f15403c1e78a83e610febb9eca0e512706119d0ad120 # shrinks to ops = [OpenAndOffer, Report { outcome: Completed, id: Other }]
 cc 8e61313b997cee9226e99a19f32cce1a05c2888a30598a6112c4f4a78e86ebd2 # shrinks to ops = [OpenAndOffer, Report { outcome: Completed, id: Own }, OpenAndOffer, Report { outcome: Completed, id: Own }, Record { to_worker: true }, OpenAndOffer, ReplayProof(0)]
+cc a65183f480358a3d1913ebadd44452222928030be1281f29c8067b0500fb22c4 # shrinks to ops = [OpenAndOffer, Record { to_worker: true }, Report { outcome: Completed, id: Own }, OpenAndOffer, ReplayProof(0)]

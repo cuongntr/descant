@@ -6,6 +6,12 @@
 //! that very turn. Rust checks this at compile time: code in another crate that writes
 //! `CompletedTurn { .. }` does not build.
 //!
+//! An `OpenTurn` is not `Clone`, and settling or abandoning it consumes it, so one value
+//! cannot be ended twice. It can still be restored from the store with any content, so every
+//! [`TurnTransition`] names the state it expects to replace, and the store applies it only if
+//! the turn's row still holds that state (compare-and-set). A turn restored wrongly therefore
+//! produces a transition the store refuses.
+//!
 //! What the types cannot check is whether a `ReportedEnd` is true; any crate can build one.
 //! Turning an agent's raw events into a `ReportedEnd` is each agent module's job, and is tested
 //! against recorded transcripts (FEAT-002 design, "The turn proof").
@@ -15,7 +21,7 @@ use crate::ids::{AgentTurnId, ParticipantId, TurnId};
 /// A turn that has been opened for a worker and has not ended.
 ///
 /// It is restored from the store as a plain value; restoring one grants nothing by itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct OpenTurn {
     id: TurnId,
     participant: ParticipantId,
@@ -87,8 +93,9 @@ pub enum Settlement {
     /// The turn ended without completing.
     Unfinished(UnfinishedTurn, TurnTransition),
     /// The end names another turn (late, duplicated or for a turn already ended). It settles
-    /// nothing; the turn stays open. The caller records it in the team's record.
-    Stray,
+    /// nothing; the turn is handed back, still open. The caller records it in the team's
+    /// record.
+    Stray(OpenTurn),
 }
 
 /// Why a turn could not be opened or bound.
@@ -106,7 +113,17 @@ pub enum TurnError {
 pub struct TurnTransition {
     turn: TurnId,
     participant: ParticipantId,
+    expected: Expected,
     change: TurnChange,
+}
+
+/// The state of a turn's row that a [`TurnTransition`] replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expected {
+    /// No row for this turn exists yet.
+    Absent,
+    /// The turn is open, bound to this agent identifier or to none.
+    Open(Option<AgentTurnId>),
 }
 
 /// The change a [`TurnTransition`] makes.
@@ -145,6 +162,7 @@ impl OpenTurn {
         let transition = TurnTransition {
             turn: id,
             participant,
+            expected: Expected::Absent,
             change: TurnChange::Opened,
         };
         Ok((turn, transition))
@@ -191,8 +209,9 @@ impl OpenTurn {
         if self.agent_turn.is_some() {
             return Err(TurnError::AlreadyBound);
         }
-        self.agent_turn = Some(agent_turn.clone());
-        Ok(self.transition(TurnChange::Bound(agent_turn)))
+        let transition = self.transition(TurnChange::Bound(agent_turn.clone()));
+        self.agent_turn = Some(agent_turn);
+        Ok(transition)
     }
 
     /// Gives the agent's reported end to this turn.
@@ -201,9 +220,9 @@ impl OpenTurn {
     /// bound, and none when it is not (Claude Code and pi, whose one open turn is the only one
     /// an end can belong to). Anything else is [`Settlement::Stray`].
     #[must_use]
-    pub fn settle(&self, end: &ReportedEnd) -> Settlement {
+    pub fn settle(self, end: &ReportedEnd) -> Settlement {
         if end.agent_turn != self.agent_turn {
-            return Settlement::Stray;
+            return Settlement::Stray(self);
         }
         match end.outcome {
             Outcome::Completed => Settlement::Completed(
@@ -221,10 +240,10 @@ impl OpenTurn {
 
     /// Ends the turn unfinished for a reason Descant observed itself.
     #[must_use]
-    pub fn abandon(&self, cause: AbandonCause) -> (UnfinishedTurn, TurnTransition) {
+    pub fn abandon(self, cause: AbandonCause) -> (UnfinishedTurn, TurnTransition) {
         match self.unfinished(UnfinishedReason::Abandoned(cause)) {
             Settlement::Unfinished(turn, transition) => (turn, transition),
-            Settlement::Completed(..) | Settlement::Stray => {
+            Settlement::Completed(..) | Settlement::Stray(_) => {
                 unreachable!("unfinished() returns Settlement::Unfinished")
             }
         }
@@ -245,6 +264,7 @@ impl OpenTurn {
         TurnTransition {
             turn: self.id,
             participant: self.participant,
+            expected: Expected::Open(self.agent_turn.clone()),
             change,
         }
     }
@@ -295,6 +315,13 @@ impl TurnTransition {
     #[must_use]
     pub fn participant(&self) -> ParticipantId {
         self.participant
+    }
+
+    /// The state the turn's row must hold for the change to apply. The store applies the
+    /// change only if it does, and refuses it otherwise.
+    #[must_use]
+    pub fn expected(&self) -> &Expected {
+        &self.expected
     }
 
     /// What changes.

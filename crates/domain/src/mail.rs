@@ -11,6 +11,11 @@
 //! can make one, and the acknowledged kind comes only from [`Mail::acknowledge`], which needs a
 //! [`CompletedTurn`]. Together: nothing outside `domain` can persist an acknowledged mail
 //! without the proof that its turn completed (proposed invariant 1).
+//!
+//! A `Mail` can be restored from the store with any content, so every transition also names the
+//! state it replaces ([`Transition::previous_state`]), and the store applies it only if the
+//! mail's row still holds that state (compare-and-set). A mail restored as offered when its row
+//! says otherwise produces a transition the store refuses.
 
 use crate::ids::{MailId, ParticipantId, TurnId};
 use crate::turn::{CompletedTurn, OpenTurn, UnfinishedTurn};
@@ -48,6 +53,7 @@ pub struct Transition(Change);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Change {
+    previous: Option<MailState>,
     mail: MailId,
     recipient: ParticipantId,
     state: MailState,
@@ -75,7 +81,13 @@ impl Mail {
             state: MailState::Recorded,
             redelivered: false,
         };
-        let transition = mail.to(MailState::Recorded, false);
+        let transition = Transition(Change {
+            previous: None,
+            mail: id,
+            recipient,
+            state: MailState::Recorded,
+            redelivered: false,
+        });
         (mail, transition)
     }
 
@@ -169,6 +181,7 @@ impl Mail {
 
     fn to(&self, state: MailState, redelivered: bool) -> Transition {
         Transition(Change {
+            previous: Some(self.state),
             mail: self.id,
             recipient: self.recipient,
             state,
@@ -188,6 +201,13 @@ impl Transition {
     #[must_use]
     pub fn recipient(&self) -> ParticipantId {
         self.0.recipient
+    }
+
+    /// The state the mail's row must hold for the change to apply; `None` when the change
+    /// records a new mail and no row may exist yet. The store refuses the change otherwise.
+    #[must_use]
+    pub fn previous_state(&self) -> Option<MailState> {
+        self.0.previous
     }
 
     /// The state the mail moves to.

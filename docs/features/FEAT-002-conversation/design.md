@@ -208,7 +208,11 @@ The guard has three layers:
   `TurnTransition` with private fields that only `OpenTurn` returns. The acknowledged kind is produced only by
   `Mail::acknowledge(&CompletedTurn)`, which also checks that the mail was offered in that turn.
   The store writes mail state **only** from a `Transition`; it reads rows into plain values that
-  cannot be written back. So no code outside `domain` can persist an acknowledged mail without a
+  cannot be written back. Because those values can be restored with any content, every
+  transition also names the state it replaces (`previous_state()`, and `expected()` for a turn),
+  and the store applies it **only if the row still holds that state** (compare-and-set); a
+  transition built from a wrongly restored value is refused. An `OpenTurn` is not `Clone`, and
+  `settle` and `abandon` consume it, so one value cannot be ended twice. So no code outside `domain` can persist an acknowledged mail without a
   `CompletedTurn` (proposed invariant 1). Inside `domain` the constructors are `pub(crate)`, so
   the turn and mail modules can build them and nothing outside can. Compile-fail tests show both
   that construction outside `domain` fails and that the store's use compiles. The turn-id comparisons inside `settle` and

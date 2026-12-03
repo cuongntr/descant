@@ -1,11 +1,13 @@
-error[E0451]: fields `turn`, `participant` and `change` of struct `TurnTransition` are private
- --> tests/ui/forge_turn_transition.rs:7:9
+error: cannot construct `TurnTransition` with struct literal syntax due to private fields
+ --> tests/ui/forge_turn_transition.rs:6:14
   |
 6 |     let _t = TurnTransition {
-  |              -------------- in this type
+  |              ^^^^^^^^^^^^^^
 7 |         turn: TurnId::new(1),
-  |         ^^^^ private field
+  |         -------------------- private field
 8 |         participant: ParticipantId::new(1),
-  |         ^^^^^^^^^^^ private field
+  |         ---------------------------------- private field
 9 |         change: TurnChange::Completed,
-  |         ^^^^^^ private field
+  |         ----------------------------- private field
+  |
+  = note: ...and other private field `expected` that was not provided

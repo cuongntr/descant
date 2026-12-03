@@ -3,7 +3,7 @@
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
 use descant_domain::mail::{Mail, MailError, MailState};
 use descant_domain::turn::{
-    AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement, TurnChange, TurnError,
+    AbandonCause, Expected, OpenTurn, Outcome, ReportedEnd, Settlement, TurnChange, TurnError,
 };
 
 const WORKER: ParticipantId = ParticipantId::new(1);
@@ -83,14 +83,12 @@ fn a_bound_turn_takes_only_an_end_with_its_own_agent_id() {
         Err(TurnError::AlreadyBound)
     );
 
-    assert_eq!(
-        turn.settle(&end(Outcome::Completed, Some("codex-b"))),
-        Settlement::Stray
-    );
-    assert_eq!(
-        turn.settle(&end(Outcome::Completed, None)),
-        Settlement::Stray
-    );
+    let Settlement::Stray(turn) = turn.settle(&end(Outcome::Completed, Some("codex-b"))) else {
+        panic!("another agent id must be stray");
+    };
+    let Settlement::Stray(turn) = turn.settle(&end(Outcome::Completed, None)) else {
+        panic!("a missing agent id must be stray once bound");
+    };
     assert!(matches!(
         turn.settle(&end(Outcome::Completed, Some("codex-a"))),
         Settlement::Completed(..)
@@ -100,10 +98,10 @@ fn a_bound_turn_takes_only_an_end_with_its_own_agent_id() {
 #[test]
 fn an_unbound_turn_refuses_an_end_that_names_some_agent_turn() {
     let (turn, _) = OpenTurn::open(TurnId::new(10), WORKER, None).unwrap();
-    assert_eq!(
+    assert!(matches!(
         turn.settle(&end(Outcome::Completed, Some("x"))),
-        Settlement::Stray
-    );
+        Settlement::Stray(_)
+    ));
 }
 
 #[test]
@@ -168,4 +166,29 @@ fn the_redelivered_mark_survives_a_later_completion() {
     };
     let ack = mail.acknowledge(&proof).unwrap();
     assert!(ack.redelivered());
+}
+
+#[test]
+fn every_transition_names_the_state_it_replaces() {
+    let (mail, recorded) = Mail::record(MailId::new(1), WORKER);
+    assert_eq!(recorded.previous_state(), None);
+    let (mut turn, opened) = OpenTurn::open(TurnId::new(10), WORKER, None).unwrap();
+    assert_eq!(opened.expected(), &Expected::Absent);
+    let offer = mail.offer(&turn).unwrap();
+    assert_eq!(offer.previous_state(), Some(MailState::Recorded));
+    let bound = turn.bind(AgentTurnId::new("a")).unwrap();
+    assert_eq!(bound.expected(), &Expected::Open(None));
+    let Settlement::Completed(proof, done) = turn.settle(&end(Outcome::Completed, Some("a")))
+    else {
+        panic!("expected completed");
+    };
+    assert_eq!(
+        done.expected(),
+        &Expected::Open(Some(AgentTurnId::new("a")))
+    );
+    let ack = offer.applied().acknowledge(&proof).unwrap();
+    assert_eq!(
+        ack.previous_state(),
+        Some(MailState::Offered(TurnId::new(10)))
+    );
 }
