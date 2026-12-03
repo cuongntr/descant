@@ -214,8 +214,10 @@ The guard has three layers:
   can be restored with any content, so the types alone do not stop a wrong value from being
   passed in. Each change therefore names the whole row it replaces, and the store applies a
   batch in **one transaction, all or nothing**, and only if: every row holds exactly the
-  previous values its change names (a turn's row also its participant); the worker has no other
-  open turn afterwards; and no mail is left offered in a turn that is no longer open. A batch
+  previous values its change names (a turn's row also its participant); a turn is opened only
+  for a worker (the Human has none) and with every mail then pending for that worker offered in
+  it; the worker has no other open turn afterwards; and no mail is left offered in a turn that
+  is no longer open. A batch
   built from a value restored wrongly (a turn reopened after it ended, a binding dropped, a mail
   claimed offered, a recipient or redelivered mark changed) is refused and changes nothing. With
   the types, this is why no code outside `domain` can persist an acknowledged mail without a

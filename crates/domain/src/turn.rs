@@ -110,7 +110,7 @@ pub enum TurnError {
 }
 
 impl OpenTurn {
-    /// Opens a turn for `participant` and offers it `pending`, the participant's recorded mail,
+    /// Opens a turn for `participant`, a worker, and offers it `pending`: all of the worker's recorded mail,
     /// in one batch. `already_open` is the participant's open turn, if any: a worker has at
     /// most one.
     ///

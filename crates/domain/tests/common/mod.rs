@@ -1,20 +1,34 @@
 //! A model of the store's write rule, used by the tests: a batch applies all or nothing, each
 //! row must hold exactly the values its change names as previous, a worker has at most one open
-//! turn, and a turn may not end while a mail is still offered in it.
+//! turn, a turn may not end while a mail is still offered in it, only a worker has turns, and a
+//! turn opens with every mail pending for its worker offered in it.
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use descant_domain::batch::{Batch, MailRow, TurnRow};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
 use descant_domain::mail::{Mail, MailState};
 use descant_domain::turn::OpenTurn;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Store {
     pub mails: BTreeMap<MailId, MailRow>,
     pub turns: BTreeMap<TurnId, (ParticipantId, TurnRow)>,
+    /// Participants that are workers; any other (the Human) has no turns.
+    pub workers: BTreeSet<ParticipantId>,
+}
+
+/// Participants 1 and 3 are workers; 2 is the Human.
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            mails: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            workers: [ParticipantId::new(1), ParticipantId::new(3)].into(),
+        }
+    }
 }
 
 /// Why the model store refused a batch.
@@ -24,6 +38,8 @@ pub enum Refused {
     MailRow(MailId),
     SecondOpenTurn(ParticipantId),
     MailLeftOffered(MailId),
+    NotAWorker(ParticipantId),
+    PendingLeftBehind(MailId),
 }
 
 impl Store {
@@ -41,11 +57,27 @@ impl Store {
             next.turns
                 .insert(change.turn(), (change.participant(), change.next().clone()));
         }
+        let opened = batch
+            .turn()
+            .filter(|change| *change.previous() == TurnRow::Absent)
+            .map(descant_domain::batch::TurnChange::participant);
         for change in batch.mails() {
             if self.mails.get(&change.mail()).copied() != change.previous() {
                 return Err(Refused::MailRow(change.mail()));
             }
             next.mails.insert(change.mail(), change.next());
+        }
+        if let Some(worker) = opened {
+            if !self.workers.contains(&worker) {
+                return Err(Refused::NotAWorker(worker));
+            }
+            let left = next
+                .mails
+                .iter()
+                .find(|(_, row)| row.recipient == worker && row.state == MailState::Recorded);
+            if let Some((id, _)) = left {
+                return Err(Refused::PendingLeftBehind(*id));
+            }
         }
         for (participant, open) in next.open_counts() {
             if open > 1 {

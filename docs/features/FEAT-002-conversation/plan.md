@@ -45,7 +45,7 @@ release package; check 4 in the pi package.
 ### WP-017 — The store
 
 - outcome: SQLite persists teams, participants, mail, turns and the record, writing mail and turn state only from `Batch` values, with the first migration
-- acceptance: `cargo xtask check-deps` refuses `rusqlite` in any crate but `store`; each batch is applied by the design's write rule in one transaction (whole previous rows, one open turn per worker, no mail left offered in an ended turn), and the forgeries of `crates/domain/tests/properties.rs` are refused against SQLite; AC-009's repeated send and reused identifier against the store; the offer and the bind each commit in one transaction, and a kill after the offer commit, after a failed write and after the bind each leaves a state from which the recovery rule ends the turn unfinished and marks the batch redelivered
+- acceptance: `cargo xtask check-deps` refuses `rusqlite` in any crate but `store`; each batch is applied by the design's write rule in one transaction (whole previous rows, turns only for workers and opened with all their pending mail, one open turn per worker, no mail left offered in an ended turn), and the forgeries of `crates/domain/tests/properties.rs` are refused against SQLite; AC-009's repeated send and reused identifier against the store; the offer and the bind each commit in one transaction, and a kill after the offer commit, after a failed write and after the bind each leaves a state from which the recovery rule ends the turn unfinished and marks the batch redelivered
 - reads: design.md#data-model-and-migration, design.md#mail-lifecycle
 - depends: WP-002
 - risk: schema

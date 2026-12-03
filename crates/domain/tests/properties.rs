@@ -11,7 +11,8 @@
 //! 3. a mail is marked redelivered exactly when a turn it was offered in ended unfinished;
 //! 4. an offered mail is offered in an open turn;
 //! 5. after a turn opens, no recorded mail to the worker is left behind;
-//! 6. a batch built from a wrongly restored value is refused and changes nothing.
+//! 6. a batch built from a wrongly restored value, or that opens a turn for the Human or without
+//!    all of the worker's pending mail, is refused and changes nothing.
 
 mod common;
 
@@ -56,6 +57,10 @@ enum Forgery {
     RecipientChanged,
     /// A redelivered mail restored without its mark, offered when a turn opens.
     MarkDropped,
+    /// A turn opened for the Human with the Human's pending mail.
+    HumanTurn,
+    /// A turn opened without one of the worker's pending mails.
+    PendingOmitted,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -80,7 +85,9 @@ fn op() -> impl Strategy<Value = Op> {
         Just(Forgery::BindingDropped),
         Just(Forgery::MailClaimedOffered),
         Just(Forgery::RecipientChanged),
-        Just(Forgery::MarkDropped)
+        Just(Forgery::MarkDropped),
+        Just(Forgery::HumanTurn),
+        Just(Forgery::PendingOmitted)
     ];
     prop_oneof![
         3 => any::<bool>().prop_map(|to_worker| Op::Record { to_worker }),
@@ -225,6 +232,19 @@ impl World {
 
     fn forge(&mut self, what: Forgery) {
         match what {
+            Forgery::EndedTurnReopened | Forgery::BindingDropped | Forgery::MailClaimedOffered => {
+                self.forge_settlement(what);
+            }
+            Forgery::HumanTurn
+            | Forgery::PendingOmitted
+            | Forgery::RecipientChanged
+            | Forgery::MarkDropped => self.forge_opening(what),
+        }
+    }
+
+    /// Settlements built from a turn or mail restored wrongly.
+    fn forge_settlement(&mut self, what: Forgery) {
+        match what {
             Forgery::EndedTurnReopened => {
                 let ended = self.store.turns.iter().find_map(|(id, (_, row))| {
                     matches!(row, TurnRow::Completed | TurnRow::Unfinished(_)).then_some(*id)
@@ -280,6 +300,40 @@ impl World {
                     &proof.acknowledge(&offered).expect("domain cannot tell"),
                     what,
                 );
+            }
+            Forgery::HumanTurn
+            | Forgery::PendingOmitted
+            | Forgery::RecipientChanged
+            | Forgery::MarkDropped => unreachable!("an opening forgery"),
+        }
+    }
+
+    /// Turn openings for the wrong participant, with mail left out, or with mail restored wrongly.
+    fn forge_opening(&mut self, what: Forgery) {
+        match what {
+            Forgery::EndedTurnReopened | Forgery::BindingDropped | Forgery::MailClaimedOffered => {
+                unreachable!("a settlement forgery")
+            }
+            Forgery::HumanTurn => {
+                let pending = self.store.pending_for(HUMAN);
+                if pending.is_empty() {
+                    return;
+                }
+                self.next_turn += 1;
+                let (_, batch) = OpenTurn::open(TurnId::new(self.next_turn), HUMAN, None, &pending)
+                    .expect("domain cannot tell");
+                self.refuse(&batch, what);
+            }
+            Forgery::PendingOmitted => {
+                let mut pending = self.store.pending_for(WORKER);
+                if self.open.is_some() || pending.pop().is_none() {
+                    return;
+                }
+                self.next_turn += 1;
+                let (_, batch) =
+                    OpenTurn::open(TurnId::new(self.next_turn), WORKER, None, &pending)
+                        .expect("domain cannot tell");
+                self.refuse(&batch, what);
             }
             Forgery::RecipientChanged | Forgery::MarkDropped => {
                 if self.open.is_some() {
@@ -416,7 +470,7 @@ fn the_generated_sequences_reach_every_outcome() {
     assert!(acked > 100 && redelivered > 100 && stray > 50);
     assert_eq!(
         refused.len(),
-        5,
+        7,
         "some forgery was never tried: {refused:?}"
     );
     assert!(refused.values().all(|n| *n >= 20), "{refused:?}");

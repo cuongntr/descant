@@ -175,6 +175,45 @@ fn ending_a_turn_while_mail_is_still_offered_in_it_is_refused() {
 }
 
 #[test]
+fn the_human_has_no_turns() {
+    let mut store = Store::default();
+    store.apply(&Mail::record(MailId::new(1), HUMAN).1).unwrap();
+    let pending = store.pending_for(HUMAN);
+    let (_, batch) = OpenTurn::open(T10, HUMAN, None, &pending).unwrap();
+    assert_eq!(store.apply(&batch), Err(Refused::NotAWorker(HUMAN)));
+    assert_eq!(store.mails[&MailId::new(1)].state, MailState::Recorded);
+}
+
+#[test]
+fn a_turn_opens_with_all_of_its_workers_pending_mail() {
+    let mut store = Store::default();
+    for id in [1, 2] {
+        store
+            .apply(&Mail::record(MailId::new(id), WORKER).1)
+            .unwrap();
+    }
+    let only_one = vec![store.mail(MailId::new(1))];
+    let (_, batch) = OpenTurn::open(T10, WORKER, None, &only_one).unwrap();
+    assert_eq!(
+        store.apply(&batch),
+        Err(Refused::PendingLeftBehind(MailId::new(2)))
+    );
+    let (_, empty) = OpenTurn::open(T10, WORKER, None, &[]).unwrap();
+    assert_eq!(
+        store.apply(&empty),
+        Err(Refused::PendingLeftBehind(MailId::new(1)))
+    );
+
+    // Mail recorded after the turn opened waits for the next turn.
+    let (_, batch) = OpenTurn::open(T10, WORKER, None, &store.pending_for(WORKER)).unwrap();
+    store.apply(&batch).unwrap();
+    store
+        .apply(&Mail::record(MailId::new(3), WORKER).1)
+        .unwrap();
+    assert_eq!(store.mails[&MailId::new(3)].state, MailState::Recorded);
+}
+
+#[test]
 fn only_recorded_mail_for_the_turns_worker_is_offered() {
     let mut store = Store::default();
     store.apply(&Mail::record(MailId::new(1), HUMAN).1).unwrap();
