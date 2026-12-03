@@ -15,12 +15,12 @@ decision changes; git keeps the old one.
 
 ## In force
 
-None yet.
+| ID | Decision | Reason | Detail |
+|---|---|---|---|
+| D-001 | Rust for the kernel, TypeScript for the in-agent adapters, one wire schema from which both sides' types are generated | compiler-checked state machines and an in-process sandbox, the two things Descant must do better than existing tools; the owner chooses Rust for the long term | [long form](decisions/D-001-kernel-implementation-language.md) |
 
 ## Proposed
 
 Awaiting the owner. Work must not rely on these.
 
-| ID | Proposal | Waiting on | Detail |
-|---|---|---|---|
-| D-001 | Rust for the kernel, TypeScript for the in-agent adapters, one wire schema from which both sides' types are generated | the validation spike, FEAT-001/WP-001 | [long form](decisions/D-001-kernel-implementation-language.md) |
+None.

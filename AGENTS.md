@@ -8,7 +8,8 @@ No code exists yet; the project is in documentation.
 
 ## Commands
 
-No stack, build or test commands exist until D-001 is in force; do not assume one.
+The stack is set by D-001: Rust for the kernel, TypeScript for the in-agent adapters. No build or
+test commands exist until the first code lands; do not assume one.
 
 | To | Run |
 |---|---|
@@ -28,8 +29,9 @@ No tracker yet: status is in `work-items.md` beside each plan and changes only t
 | do anything for the first time here | [docs/product/prd.md](docs/product/prd.md) §1–4 and [docs/product/glossary.md](docs/product/glossary.md) |
 | propose or rely on a structural choice | [docs/decisions.md](docs/decisions.md) |
 | find out what is settled | each document's `status`; `draft` is not a basis for work, and each draft opens with the decisions it needs from the owner |
-| work on a feature | that feature's folder under `docs/features/`; Phase 0 is `FEAT-001-qualification` |
-| rely on a spike or review result | `docs/research/`: dated evidence, not rules |
+| work on a feature | that feature's folder under `docs/features/`; `archived` ones are history |
+| work on adapters, turns or acknowledgement | `docs/research/turn-events-*.md`: what each coding agent actually signals |
+| rely on any other research result | `docs/research/`: dated evidence, not rules |
 
 ## Rules
 

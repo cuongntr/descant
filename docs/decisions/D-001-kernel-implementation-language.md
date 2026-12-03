@@ -1,17 +1,14 @@
 ---
 type: decision
-status: draft
+status: active
 owner: Repository owner
-summary: Which language Descant's kernel is written in; Rust is proposed, with TypeScript adapters, to be confirmed or reversed by a five-day spike.
+summary: Descant's kernel is written in Rust, its in-agent adapters in TypeScript, with one wire schema generating both sides' types.
 ---
 
 # D-001 — Kernel implementation language
 
 Decides the kernel language that the [product PRD](../product/prd.md) leaves open (Phase 0,
 REQ-044). Supersedes nothing.
-
-The owner has settled how it is confirmed: the spike runs before any Technical Design is
-written (FEAT-001), within five working days.
 
 ## Context
 
@@ -95,11 +92,10 @@ Three facts bound the choice whatever is picked:
 | 8 speed of change | fast | fast | slow |
 | 9 maintainer fluency | high | high | new |
 
-## Proposed decision
+## Decision
 
 **Rust for the kernel, TypeScript for the in-agent adapters, with the wire format defined once as
-a schema from which both sides' types are generated.** This is proposed, not decided; the spike
-below confirms or reverses it.
+a schema from which both sides' types are generated.**
 
 Reasoning:
 
@@ -117,12 +113,12 @@ Reasoning:
   slower to review at first. The compiler helps agents write Rust that builds; it does not help a
   person judge a design they read slowly. That cost is limited by keeping the riskiest logic
   (the acknowledgement and assignment state machines) in the form where Rust's checks do the
-  most work, by existing Go daemons of the same shape remaining readable references, and by the
-  reversal rule below.
+  most work, and by existing Go daemons of the same shape remaining readable references.
 
-## Validation spike
+## Early checks
 
-Timebox: five working days. Throwaway code.
+The owner accepted this decision without the validation spike first proposed. What the spike was
+to prove, the first Phase 1 design proves in its earliest work packages, on real code:
 
 | # | Proves | Pass condition |
 |---|---|---|
@@ -132,16 +128,7 @@ Timebox: five working days. Throwaway code.
 | 4 | driver 7 | A pi extension calls the daemon over the local channel using types generated from the schema. |
 | 5 | driver 5 | A child process started by the daemon cannot write outside one directory on Linux. macOS is recorded as supported, partial or unsupported. |
 
-**Reversal rule:** if check 1 or check 2 is not passing by the end of the timebox, the owner
-either extends the timebox once or the decision becomes Go and this file is amended before
-acceptance; the spike note records which. At the end of the spike
-the owner also records whether the spike code could be reviewed with confidence; if not, the
-owner decides between Go and continuing in Rust with an independent reviewer for kernel code.
-Check 5 failing on macOS does not reverse the decision; it feeds PRD Q-004.
-
 ## Consequences
-
-If accepted as proposed:
 
 - The repository holds two toolchains: Rust for the kernel and Node for adapters and their tests.
 - The wire schema between kernel and adapters becomes a versioned artifact with its own

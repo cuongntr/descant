@@ -12,11 +12,9 @@ summary: Descant is a standalone local product that coordinates coding agents as
 
 ## Decisions needed from the owner
 
-1. **Kernel language.** Accept or reverse the proposal in
-   [D-001](../decisions/D-001-kernel-implementation-language.md); it blocks the first design.
-2. **Role credentials (Q-008).** Whether REQ-030 moves from Phase 4 to Phase 2. It changes the
+1. **Role credentials (Q-008).** Whether REQ-030 moves from Phase 4 to Phase 2. It changes the
    scope of Phase 2.
-3. **The name (Q-002).** It does not block Phase 1.
+2. **The name (Q-002).** It does not block Phase 1.
 
 ## 1. Context
 
@@ -342,8 +340,7 @@ of that phase's exit.
   shown before migration begins.
 - **REQ-043 — Diagnosability.** One command reports the health of the daemon, each integration and each
   team, and exits non-zero when it finds a problem, each with its fix.
-- **REQ-044 — Installability.** One install step with no prerequisite beyond the coding agents themselves,
-  if the language chosen in D-001 allows it.
+- **REQ-044 — Installability.** One install step with no prerequisite beyond the coding agents themselves.
 
 ## 9. Boundaries and Dependencies
 

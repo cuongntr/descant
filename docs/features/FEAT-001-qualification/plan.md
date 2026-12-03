@@ -1,31 +1,24 @@
 ---
 type: plan
-status: active
+status: archived
 owner: Repository owner
-summary: Phase 0 in four independent work packages - the kernel-language spike, and the turn-event qualification of pi, Claude Code and Codex.
+summary: Phase 0 in three independent work packages - the turn-event qualification of pi, Claude Code and Codex.
 feature: FEAT-001
 ---
 
 # FEAT-001 — Qualification — Plan
 
-[Brief](brief.md). The four packages are independent and may run in parallel.
+[Brief](brief.md). The three packages are independent and may run in parallel. WP-001, the
+kernel-language spike, was dropped by [CHG-001](changes/CHG-001-accept-rust-without-spike.md).
 
 ## Scope locked
 
-**Delivers:** REQ-101 to REQ-104; Phase 0's exit criteria in the product PRD.
+**Delivers:** REQ-102 to REQ-104; Phase 0's exit criteria in the product PRD.
 
 **Does not deliver:** any design, adapter or kept code; any change to the product PRD (results
 that call for one are reported to the owner).
 
 ## Work packages
-
-### WP-001 — Run the kernel-language spike
-
-- outcome: each of D-001's five spike checks is recorded as met, not met or not reached in `docs/research/spike-kernel-language.md`, with what the reversal rule gives
-- acceptance: AC-001
-- reads: ../../decisions/D-001-kernel-implementation-language.md#validation-spike, ../../product/prd.md#fault-matrix
-- depends: none
-- risk: none
 
 ### WP-002 — Record how pi reports turn events
 

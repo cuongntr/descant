@@ -36,7 +36,7 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Term | Meaning | Do not say |
 |---|---|---|
 | Mail | A durable message from one participant to another |  |
-| Turn | One round in which a coding agent takes its input and works until it reports it is done |  |
+| Turn | One round in which a coding agent takes its input and works until it reports it is done; pi calls this a *run* and uses *turn* for one model response inside it |  |
 | Delivery | Giving mail to a recipient as input to its next turn; it does not acknowledge the mail |  |
 | Acknowledge | Record that the recipient completed a turn on a mail; nothing else acknowledges mail |  |
 
