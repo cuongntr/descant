@@ -12,7 +12,11 @@ No stack, build or test commands exist until D-001 is in force; do not assume on
 
 | To | Run |
 |---|---|
-| check the docs | `python3 ~/.agents/skills/shaping-work/scripts/docs_lint.py .` |
+| check the docs | `python3 tools/docs_lint.py .` (copied from the `shaping-work` skill; copy again when the skill changes) |
+
+## Work items
+
+No tracker yet: status is in `work-items.md` beside each plan. Change this line when a tracker is chosen.
 
 ## What to read
 
