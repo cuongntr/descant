@@ -11,9 +11,10 @@ use descant_domain::batch::{Batch, Refused, TurnRow};
 use descant_domain::ids::{
     AgentTurnId, ClientId, MailId, ParticipantId, ParticipantKind, TeamId, TurnId,
 };
+use descant_domain::mail::MailState;
 use descant_domain::mail::{Body, Mail};
 use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement};
-use descant_store::{NewMail, Sent, Store, StoreError};
+use descant_store::{Delivery, DeliveryOutcome, NewMail, Sent, Store, StoreError};
 use proptest::prelude::*;
 
 #[derive(Debug, Clone)]
@@ -135,6 +136,9 @@ struct Pair {
     team: TeamId,
     /// `(sender, client id)` -> `(recipient, body, mail)`, to predict sends.
     sends: BTreeMap<(u64, u8), (u64, u8, MailId)>,
+    /// Every offer of each mail and how it ended, worked out from the model's rows before and
+    /// after each accepted batch, not from the batches.
+    deliveries: BTreeMap<MailId, Vec<Delivery>>,
     /// How often each refusal was seen, for the coverage test.
     refused: BTreeMap<String, usize>,
 }
@@ -161,6 +165,7 @@ impl Pair {
             model: model::Store::default(),
             team,
             sends: BTreeMap::new(),
+            deliveries: BTreeMap::new(),
             refused: BTreeMap::new(),
         }
     }
@@ -175,7 +180,11 @@ impl Pair {
 
     /// Gives the batch to both stores; they must agree.
     fn both(&mut self, batch: &Batch) {
+        let before = self.model.mails.clone();
         let model = self.model.apply(batch);
+        if model.is_ok() {
+            self.expect_deliveries(&before);
+        }
         let sqlite = match self.sqlite.apply(batch) {
             Ok(()) => Ok(()),
             Err(StoreError::Refused(why)) => Err(why),
@@ -348,6 +357,30 @@ impl Pair {
         }
     }
 
+    fn expect_deliveries(&mut self, before: &BTreeMap<MailId, descant_domain::batch::MailRow>) {
+        for (id, after) in &self.model.mails {
+            let was = before.get(id).map(|row| row.state);
+            if was == Some(after.state) {
+                continue;
+            }
+            let list = self.deliveries.entry(*id).or_default();
+            if let Some(MailState::Offered(turn)) = was {
+                let open = list.last_mut().expect("an offer was recorded");
+                assert_eq!(open.turn, turn);
+                open.outcome = Some(match after.state {
+                    MailState::Acknowledged(_) => DeliveryOutcome::Acknowledged,
+                    MailState::Recorded | MailState::Offered(_) => DeliveryOutcome::Returned,
+                });
+            }
+            if let MailState::Offered(turn) = after.state {
+                list.push(Delivery {
+                    turn,
+                    outcome: None,
+                });
+            }
+        }
+    }
+
     /// Both stores hold the same rows.
     fn same(&self, sqlite: &Store) {
         for (id, row) in &self.model.mails {
@@ -355,6 +388,12 @@ impl Pair {
                 sqlite.mail(*id).unwrap().map(|m| m.row()),
                 Some(*row),
                 "{id:?}"
+            );
+            let expected = self.deliveries.get(id).cloned().unwrap_or_default();
+            assert_eq!(
+                sqlite.deliveries(*id).unwrap(),
+                expected,
+                "deliveries of {id:?}"
             );
         }
         let next_mail = MailId::new(self.model.mails.len() as u64 + 1);

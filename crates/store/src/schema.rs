@@ -1,7 +1,9 @@
 //! Embedded, forward-only migrations (D-003). WP-003 adds the backup and the notice before an
 //! upgrade.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::StoreError;
 
@@ -38,9 +40,19 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Refuses a file written by a newer Descant, reading only.
-pub(crate) fn refuse_newer(conn: &Connection) -> Result<(), StoreError> {
-    let found = version(conn)?;
+/// Refuses a file written by a newer Descant before the store opens it for writing. The check
+/// uses its own read-only connection: a read-write one could recover or checkpoint the file's
+/// WAL, and the last one to close deletes it. A read-only connection does neither; it reads the
+/// WAL, and may create the shared-memory index beside it, which holds no data.
+pub(crate) fn refuse_newer(path: &Path) -> Result<(), StoreError> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let found = version(&conn)?;
     if found > VERSION {
         return Err(StoreError::NewerDatabase {
             found,

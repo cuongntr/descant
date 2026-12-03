@@ -69,6 +69,58 @@ fn a_newer_file_is_refused_and_left_as_it_was() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
+/// The newer version is committed in the WAL only, as when a newer Descant was killed before a
+/// checkpoint: the files are copied while the writer still holds them, so no checkpoint runs.
+#[test]
+fn a_newer_file_with_its_wal_is_refused_and_both_left_as_they_were() {
+    let (_dir, path) = fresh();
+    let copy = tempfile::tempdir().unwrap();
+    let copied = copy.path().join("descant.db");
+    {
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("PRAGMA wal_autocheckpoint = 0")
+            .unwrap();
+        writer
+            .execute("UPDATE meta SET value = 2 WHERE key = 'schema_version'", [])
+            .unwrap();
+        std::fs::copy(&path, &copied).unwrap();
+        std::fs::copy(
+            path.with_extension("db-wal"),
+            copied.with_extension("db-wal"),
+        )
+        .unwrap();
+    }
+    let wal = copied.with_extension("db-wal");
+    let (db_before, wal_before) = (
+        std::fs::read(&copied).unwrap(),
+        std::fs::read(&wal).unwrap(),
+    );
+    assert!(
+        !wal_before.is_empty(),
+        "the WAL must hold the newer version"
+    );
+
+    let refused = Store::open(&copied);
+    assert!(matches!(
+        refused,
+        Err(StoreError::NewerDatabase {
+            found: 2,
+            supported: 1
+        })
+    ));
+    assert_eq!(
+        std::fs::read(&copied).unwrap(),
+        db_before,
+        "the database changed"
+    );
+    assert_eq!(
+        std::fs::read(&wal).unwrap(),
+        wal_before,
+        "the WAL changed or was removed"
+    );
+}
+
 #[test]
 fn constraints_hold_against_direct_sql() {
     let (_dir, path) = fresh();

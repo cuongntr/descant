@@ -25,7 +25,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
-pub use read::RecordEntry;
+pub use read::{Delivery, DeliveryOutcome, RecordEntry};
 pub use schema::VERSION;
 
 /// The state database.
@@ -84,9 +84,9 @@ impl Store {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        // Before the file is opened for writing: a newer file stays exactly as it was.
+        schema::refuse_newer(path)?;
         let mut conn = Connection::open_with_flags(path, flags)?;
-        // Before anything is set or written: a newer file stays exactly as it was.
-        schema::refuse_newer(&conn)?;
         // FULL: a committed offer survives a power loss as well as a killed process, so no
         // batch is ever written to a worker without its turn on disk.
         conn.execute_batch(

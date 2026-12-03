@@ -22,6 +22,24 @@ pub struct RecordEntry {
     pub at: i64,
 }
 
+/// How an offer of a mail in a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryOutcome {
+    /// The turn completed and acknowledged the mail.
+    Acknowledged,
+    /// The turn ended unfinished and the mail went back to pending, marked redelivered.
+    Returned,
+}
+
+/// One offer of a mail in a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delivery {
+    /// The turn it was offered in.
+    pub turn: TurnId,
+    /// How that turn ended for it; `None` while the turn is open.
+    pub outcome: Option<DeliveryOutcome>,
+}
+
 const MAIL_COLUMNS: &str = "id, recipient, state, turn, redelivered";
 
 fn mail(row: &Row<'_>) -> Result<Mail, StoreError> {
@@ -229,6 +247,35 @@ impl Store {
         participant: ParticipantId,
     ) -> Result<Option<(TeamId, ParticipantKind)>, StoreError> {
         participant_of(&self.conn, participant)
+    }
+
+    /// Every offer of a mail, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn deliveries(&self, mail: MailId) -> Result<Vec<Delivery>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT turn, outcome FROM delivery WHERE mail = ?1 ORDER BY turn")?;
+        let mut rows = stmt.query([sql(mail.get())?])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let outcome: Option<String> = row.get(1)?;
+            let outcome = match outcome.as_deref() {
+                None => None,
+                Some("acknowledged") => Some(DeliveryOutcome::Acknowledged),
+                Some("returned") => Some(DeliveryOutcome::Returned),
+                Some(other) => {
+                    return Err(StoreError::Corrupt(format!("delivery outcome {other:?}")));
+                }
+            };
+            out.push(Delivery {
+                turn: TurnId::new(codec::id(row.get(0)?)?),
+                outcome,
+            });
+        }
+        Ok(out)
     }
 
     /// A team's record, oldest first.
