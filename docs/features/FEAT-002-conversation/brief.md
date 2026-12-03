@@ -14,8 +14,10 @@ Decided by the owner on 2026-12-03.
 
 1. **A started worker's permission prompts are refused by default**, recorded, and the agent
    carries on; a role in a score may choose `allow` instead. Claude Code and Codex deny only what
-   would have prompted. pi never asks, so Descant's pi extension blocks `bash`, `write` and
-   `edit`, which makes a pi worker read-only unless its role chooses `allow`. Answering prompts
+   would have prompted. pi never asks, so a refusing pi worker is started with pi's own
+   read-only tool set (`--tools read,grep,find,ls` plus Descant's tools) and no other extension,
+   which pi documents as allowing no file modification; it stays read-only unless its role
+   chooses `allow`. Answering prompts
    from the terminal stays in Phase 3 (REQ-026).
 2. **The design's proposals D-002 to D-008 are in force**, with two changes to D-001: the wire
    schema is generated from the Rust types (D-007), and D-001's fifth early check, the
@@ -73,25 +75,28 @@ Each criterion proves a product requirement in a named scenario. The fault matri
 |---|---|---|
 | AC-001 | REQ-002, REQ-037 | The daemon is killed with SIGKILL after each step of send, offer and acknowledge. After restart: every send whose reply reached the sender exists; a send killed before its reply either exists or does not, and if it exists it is pending; a mail is acknowledged only if its completed turn was recorded before the kill; every turn open at the kill is ended unfinished and its batch is marked redelivered; teams and participants are as before; the daemon answers within 10 seconds. |
 | AC-002 | REQ-003 | One team with a pi, a Claude Code and a Codex worker exchanges mail in both directions between every pair; each worker's mail to the Human is shown by `descant inbox`. |
-| AC-003 | REQ-005 | The tool list each agent reports for its worker contains no sub-agent tool of the agent's own; when one is present (forced in a test), `health` names the agent, exits non-zero and prints the fix. |
+| AC-003 | REQ-005 | For each agent, a worker asked to start a sub-agent by the agent's own means starts none (no sub-agent event in its stream), and its reported tool list has no sub-agent tool; when one is present (forced in a test), `health` names the agent, exits non-zero and prints the fix. |
 | AC-004 | REQ-043 | `health` names the daemon's state, each agent with its version and whether it is tested, untested or breaking, and each team; it exits non-zero and prints a fix when any of them is broken. |
 | AC-005 | REQ-006 | For the same score and role, the Descant tools each agent reports have the same names after the agent's own prefix, the same parameters, and return the same refusal codes. |
 | AC-006 | REQ-007, REQ-011 | A four-role score that ships in no release founds a team; a message and a start outside its routes are refused with the same code from the CLI and from a worker of each agent, and each refusal appears in the team's record. |
-| AC-007 | REQ-008 | `slp`, `lead-peer`, `council` and `advisor` each found a team with one command; for each, one route and one start it allows succeed, one route and one start it forbids are refused, and a start beyond a limit it sets is refused with `limit_reached`. |
+| AC-007 | REQ-008 | `slp`, `lead-peer`, `council` and `advisor` each found a team with one command; for each, every ordered pair of roles is tried for messaging and for starting, each outcome matches the score, and a start beyond each limit it sets is refused with `limit_reached`. |
 | AC-008 | REQ-010 | A score with an undefined role in a route, an unknown key and an unreachable role yields three findings, each with its line and the valid alternatives; a score with a work-rules key yields a finding naming it. |
 | AC-009 | REQ-012 | Mail sent to a stopped worker is delivered when it is started again; a send repeated five times with one client identifier yields one mail; the same identifier with another body or recipient is refused. |
-| AC-010 | REQ-013, G-003 | For each agent's worker, a turn ended by an interrupt before any output, during output, during a tool call, by the process being killed, and by the daemon being killed leaves its batch unacknowledged and marked redelivered at the next offer; across the fault matrix no mail is acknowledged without its completed turn and none disappears. |
-| AC-011 | REQ-014, REQ-036 | With a worker that has stopped reading its input, a send returns within 100 ms at the 95th percentile over 1,000 sends. |
+| AC-010 | REQ-013, G-003 | For each agent's worker, a turn ended by an interrupt before any output, during output, during a tool call, by the process being killed, and by the daemon being killed leaves its batch unacknowledged and marked redelivered at the next offer, as does a turn the agent reports failed or cancelled; across the fault matrix no mail is acknowledged without its completed turn and none disappears. |
+| AC-011 | REQ-014, REQ-036 | In the operating envelope (10 open teams, 30 live workers), with a worker that has stopped reading its input, a send returns within 100 ms at the 95th percentile over 1,000 sends. |
 | AC-012 | REQ-024 | For each fault in the matrix as it applies to workers, the waiting view names the mail or worker, the reason and the party who must act within 60 seconds. |
 | AC-013 | REQ-027, REQ-040 | With no network available to the daemon's process tree, AC-001, AC-006 and AC-007 from the CLI, AC-008, AC-009's repeated send, AC-016 and AC-018 complete. |
 | AC-014 | REQ-028 | `start`, `status` and the terminal view show each worker's isolation level, and `start` states in plain words that level `none` does not prevent writes anywhere the Human can write. |
-| AC-015 | REQ-031 | During AC-002 and AC-006 the terminal view shows, without any other command: each team; each participant with role, agent, isolation level and state; each mail with sender, recipient, state (recorded, offered, acknowledged) and the redelivered mark; each refusal with its code. |
+| AC-015 | REQ-031 | During AC-002 and AC-006 the terminal view shows, without any other command: each team; each participant with role, agent, isolation level and state; each open mail and the latest 50 per team, with sender, recipient, state (recorded, offered, acknowledged) and the redelivered mark, and older mail by paging; each refusal with its code. |
 | AC-016 | REQ-039 | The state directory, database, socket and every credential file are readable by the owning user only; no credential appears in any process's arguments; no worker is given the Human's credential; no mail body or credential appears in any log after the whole suite runs. |
 | AC-017 | REQ-042 | State written at schema version 1 migrates on first start after a backup to a test-only version 2; the downgrade notice is shown before migrating; a database newer than the binary is refused. No earlier release exists, so this proves the mechanism, not a real upgrade. |
 | AC-018 | REQ-038 | With the daemon stopped, a send from the CLI is refused as unreachable and a worker's tool call returns `daemon_unreachable`; after restart no such mail exists. |
 | AC-019 | REQ-041 | For each agent, a version listed as breaking is refused at worker start with the reason, and an untested newer version starts with a warning. |
 | AC-020 | REQ-044 | On a clean Linux x64, Linux arm64 and macOS arm64 machine with no Rust toolchain and no Node, one command installs Descant. |
-| AC-021 | REQ-036 | With 100,000 recorded mails and the open items of AC-012, `status` and the waiting view render within 500 ms. |
+| AC-021 | REQ-036, REQ-037 | In the operating envelope, with 100,000 recorded mails and the open items of AC-012, `status` and the waiting view render within 500 ms, and a restarted daemon answers within 10 seconds. |
+
+| AC-022 | REQ-008, REQ-009 | "Run a conversation-only team" with workers only: the Human founds a `council` team from the CLI with a chair and three members on three different agents, sends the decision to the chair, the chair gathers each member's view and their answers to each other's conflicts, and replies; no tool, view or message mentions assignments, leases or working copies. |
+| AC-023 | REQ-010 | "Write a custom score", as far as Phase 1 reaches: the Human copies a shipped score and adds a `reviewer` role that may receive mail from the writing roles and may not message the outside; `score check` names a route to an undefined role with its line; after the fix the team founds and runs with no change to Descant. The journey's candidates and acceptance are work rules and wait for Phase 2. |
 
 ## What must keep working
 

@@ -32,7 +32,8 @@ the first claim of goal G-001 is unmet.
 **In:** REQ-001; REQ-004; REQ-003, REQ-013, REQ-024 and REQ-038 for attended sessions of pi,
 Claude Code and Codex; waking an idle attended session; registering an attended session as a
 participant, as the [spike](../../research/spike-attended-sessions.md) showed it can be done for
-each agent; setup and removal of the hooks, MCP entry, extension and registration key.
+each agent; founding a team from an attended session, through a tool FEAT-002's tool set does
+not have yet; setup and removal of the hooks, MCP entry, extension and registration key.
 
 **Out:** everything FEAT-002 delivers; everything in its Out list.
 
@@ -41,6 +42,7 @@ each agent; setup and removal of the hooks, MCP entry, extension and registratio
 | ID | Proves | Check |
 |---|---|---|
 | AC-001 | REQ-001, G-001 | On a machine with no Paseo, a person typing in an attended Claude Code session completes "Start a first team" with the `lead-peer` score, including a worker's reply waking that session while it is idle; no command mentions a missing product. |
+| AC-010 | REQ-008, REQ-009 | "Run a conversation-only team" with the Human's attended session as the `council` chair and members on the three agents. |
 | AC-002 | REQ-003 | An attended session of each agent, typed into through a terminal, exchanges mail with a worker of each other agent in both directions, and is woken by mail while idle. |
 | AC-003 | REQ-004 | For each agent, setup without confirmation changes no file; setup then removal leaves each touched file equal to its backup, apart from keys the agent itself rewrote, which removal lists. |
 | AC-004 | REQ-013 | For each agent, an attended turn interrupted by the person (Escape, or for Claude Code the next prompt), and the session closed mid-turn, leave the mail offered in that turn unacknowledged and redelivered with the mark. |

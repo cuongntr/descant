@@ -69,6 +69,9 @@ remains. The earlier notes ([pi](turn-events-pi.md), [Claude Code](turn-events-c
   mcp_servers.<name>.env.<KEY>=…` reached the MCP server, whose parent was the worker process.
   No sub-agent tool was listed with or without `--disable multi_agent`, so the flag's effect was
   not shown. The worker was offered the account's ChatGPT app tools (`mcp__codex_apps__*`).
+- **The Human's own MCP servers.** With a second server added to `config.toml`, a worker started
+  it; with `-c mcp_servers.<name>.enabled=false` for that name, it did not start (a follow-up run
+  the same day).
 - **Hook trust.** Hooks in `$CODEX_HOME/hooks.json` (the user level, not a project) also need
   review: the interactive session showed "6 hooks are new or changed" and ran none until they
   were trusted. Trusting wrote one `[hooks.state."<file>:<event>:0:0"] trusted_hash =

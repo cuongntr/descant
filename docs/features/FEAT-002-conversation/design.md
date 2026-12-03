@@ -157,12 +157,17 @@ end. Delivering a batch is three steps, each committed before the next starts:
    offered in it.
 2. **Write.** The batch is written to the worker's input, within the bounded wait.
 3. **Bind.** The agent's own turn id, when it gives one, is stored on the turn: Codex's
-   `turn.id` from the `turn/start` response; for pi the run id Descant's extension attaches.
-   Claude Code gives none; its one open turn is ended by the next `result`.
+   `turn.id` from the `turn/start` response. Claude Code and pi give none.
 
-A completed signal settles the open turn only if it carries the bound id (Codex, pi) or, for
-Claude Code, is a `result` with `subtype: success` and `is_error: false`; any other `result`
-ends it unfinished. Whatever step a crash interrupts, the daemon kills the worker's process group
+A completed signal settles the open turn only if it carries the bound id (Codex) or, for
+Claude Code and pi, is the completion of the one open turn: a `result` with `subtype: success`
+and `is_error: false`, or an `agent_settled` with `aborted: false`; any other ends it
+unfinished. Phase 0 observed one `result` and one `agent_settled` per prompt, and workers never
+receive a prompt while a turn is open, so the pairing holds without an id.
+
+Each worker's events are handled in order by one task, which commits the bind before it reads
+the worker's next event, so a completion cannot be handled before its bind. A write that fails
+(the pipe closed, or only part written) is treated like one that timed out. Whatever step a crash interrupts, the daemon kills the worker's process group
 on restart (it is an orphan) and ends the open turn unfinished, so no later signal can be paired
 with a stale batch. A turn ends:
 
@@ -197,25 +202,31 @@ The guard has three layers:
   `Mail::acknowledge(&CompletedTurn)`, which also checks that the mail was offered in that turn.
   The store writes mail state **only** from a `Transition`; it reads rows into plain values that
   cannot be written back. So no code outside `domain` can persist an acknowledged mail without a
-  `CompletedTurn` (proposed invariant 1). Compile-fail tests show both that construction outside
-  `domain` fails and that the store's use compiles. The turn-id comparisons inside `settle` and
+  `CompletedTurn` (proposed invariant 1). Inside `domain` the constructors are `pub(crate)`, so
+  the turn and mail modules can build them and nothing outside can. Compile-fail tests show both
+  that construction outside `domain` fails and that the store's use compiles. The turn-id comparisons inside `settle` and
   `acknowledge` are runtime checks with tests.
 - **Exhaustiveness.** Mail and turn states are enums; `clippy::wildcard_enum_match_arm` is denied
   in `domain`, so adding a state forces a decision in every function that matches on it.
-- **Recorded transcripts, in `agents`.** Any crate can build a `ReportedEnd`, so the mapping from
-  each agent's raw events to a `ReportedEnd` is what decides correctness. It is tested against
-  transcripts recorded from the real agent, as its research note describes, kept as fixtures.
+- **Recorded transcripts, in `agents`.** The types guarantee acknowledgement *given a correct
+  `ReportedEnd`*; any crate can build one, so the trusted boundary is each agent module's mapping
+  from raw events to a `ReportedEnd`. Only the daemon's per-worker task calls `settle`, with the
+  mapping's output. The mapping is tested against transcripts recorded from the real agent and
+  against forged and mismatched events (a completion with another turn id, a `result` with an
+  error subtype, a duplicate completion), kept as fixtures.
 
 ### Workers
 
 `supervisor` starts each worker in its own process group with the arguments `agents` gives,
 writes to its input only through a bounded queue with a timeout, records its pid with the
-process start time, and kills the group only after checking that pair still matches. The start
-time comes from `/proc/<pid>/stat` on Linux and `proc_pidinfo` on macOS. If the leader has
-exited, the group is signalled by its id only while a recorded member is still found in it;
-a process group id is not reused while the group has members, so this cannot hit an unrelated
-group. The residual case, a group that empties and whose id is reused between the check and the
-signal, is accepted and noted in the code. On daemon
+process start time, and gives every process of the worker an environment variable
+`DESCANT_WORKER=<worker id>`, which its descendants inherit. Stopping a worker signals its process
+group while its leader runs. Finding what is left, after a stop or a daemon crash, never relies
+on the leader: `supervisor` lists every process of the user whose environment carries a recorded
+worker id (`/proc/<pid>/environ` on Linux, `sysctl(KERN_PROCARGS2)` on macOS) and kills each one
+individually. On Linux it holds a `pidfd` from before reading the environment to the signal, so
+a reused pid cannot be hit; on macOS it re-checks the process start time just before the signal,
+and the remaining window is accepted and noted in the code. On daemon
 start, a recorded worker whose pid and start time still match is an orphan from a killed daemon:
 it is killed and its open turn ends unfinished. Phase 1 restarts nothing by itself; the waiting
 view shows the worker stopped and who may start it again.
@@ -229,11 +240,11 @@ How each agent runs as a worker, as observed:
 | | Claude Code | Codex | pi |
 |---|---|---|---|
 | Process | `claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence` | `codex app-server` on stdio, thread started `ephemeral` | `pi --mode rpc --no-session` |
-| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config` (observed) | `--disable hooks` (observed); the Human's own MCP servers in `config.toml` are **not shown excluded**: the Codex package checks first, disables each listed server with `-c mcp_servers.<name>.enabled=false` if that works, and otherwise reports them in `health` | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
+| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config` (observed) | `--disable hooks`; each MCP server named in the Human's `config.toml` disabled with `-c mcp_servers.<name>.enabled=false` (both observed); the worker's reported tools are checked at start and a worker with any MCP server other than Descant's is stopped (fails closed) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
 | Descant's tools | `--mcp-config <file>` naming `descant mcp`, allowed with `--allowedTools` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
 | Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `--disable multi_agent`; whether a sub-agent tool exists without it was not shown, so the tool list is checked and `health` reports one if present | pi has none of its own |
 | A batch is given as | a user message on stdin | `turn/start` | `prompt` |
-| The turn ends with | `result` with `subtype: success` and `is_error: false`, for the one open turn | `turn/completed` with `status: completed`, matched by `turn.id` | `agent_settled` with `aborted: false`, carrying the run id Descant's extension attaches (not yet observed: the pi package records it in a transcript first) |
+| The turn ends with | `result` with `subtype: success` and `is_error: false`, for the one open turn | `turn/completed` with `status: completed`, matched by `turn.id` | `agent_settled` with `aborted: false`, for the one open turn |
 
 A Codex worker is also offered the account's ChatGPT app tools (`mcp__codex_apps__*`); they are
 reported by `health` and not closed in Phase 1.
@@ -244,7 +255,7 @@ reported by `health` and not closed in Phase 1.
 |---|---|---|
 | Claude Code | `--permission-prompts none`: whatever would prompt is denied at once and listed in the result | `--permission-mode bypassPermissions` |
 | Codex | the daemon answers each `requestApproval` with `decline` | `approvalPolicy: never` with the `danger-full-access` sandbox |
-| pi | Descant's extension blocks `bash`, `write` and `edit` in `tool_call` | the extension blocks nothing |
+| pi | `--tools read,grep,find,ls` plus Descant's tools: pi's documented read-only set | pi's default tools |
 
 Each refusal is written to the team record. Isolation level `none` is recorded and shown for
 every worker (REQ-028).
@@ -258,8 +269,14 @@ arguments or environment, which other users or processes can read more easily th
 
 | Participant | Credential file | Read by |
 |---|---|---|
-| the Human | `human.credential`, written at `team found` or `daemon start` | the CLI and the view |
+| the Human | `human.credential`, written at the first `daemon start` | the CLI and the view |
 | a worker | `workers/<id>.credential`, written when it starts, deleted when it stops | `descant mcp --credential-file <path>` (Claude Code, Codex); Descant's pi extension, given the path in `DESCANT_CREDENTIAL_FILE` |
+
+The Human is **one principal** and a participant in every team it founds, with a separate
+participant id in each. A CLI call names its team (`--team`, which may be left out when exactly
+one team is open); the daemon authorizes the pair (principal, team), and a call naming a team the
+Human is not in is refused with `not_a_member`. A worker's credential belongs to one participant
+of one team, so its calls carry no team.
 
 ### Agent tools
 
