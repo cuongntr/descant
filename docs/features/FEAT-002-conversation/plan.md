@@ -2,14 +2,14 @@
 type: plan
 status: draft
 owner: Repository owner
-summary: Phase 1 core in sixteen work packages, ordered so a Claude Code worker answers the Human's mail end to end by the eleventh, with release artifacts built early.
+summary: Phase 1 core in seventeen work packages, ordered so a Claude Code worker answers the Human's mail end to end by the eleventh, with release artifacts built early.
 feature: FEAT-002
 ---
 
 # FEAT-002 — Conversation — Plan
 
-[Brief](brief.md) · [Design](design.md). No package starts before the owner accepts the design's
-proposals D-002 to D-008. WP-001 to WP-011 build the thinnest slice that runs end to end: the
+[Brief](brief.md) · [Design](design.md). No package starts before the owner has decided the brief's
+three decisions, which include the design's proposals and the changes to D-001. WP-001 to WP-011 build the thinnest slice that runs end to end: the
 Human sends mail to a started Claude Code worker, which answers through its tools, and each mail
 is acknowledged only by its completed turn. Release artifacts are built in WP-005, early, so
 cross-platform build problems surface before the agent work.
@@ -32,12 +32,20 @@ release package; check 4 in the pi package.
 - depends: none
 - risk: none
 
-### WP-002 — Mail lifecycle and its store
+### WP-002 — Mail lifecycle in the domain
 
-- outcome: mail is recorded, offered as a batch bound to an open turn, acknowledged only through a completed turn of that turn, or returned to pending with the redelivered mark, and persisted in SQLite through `Transition` values only
-- acceptance: the lifecycle property tests; the compile-fail test for `CompletedTurn` and `Transition`; AC-009's repeated send and reused identifier against the store; a transaction interrupted at each step leaves the previous state (D-001 early check 2)
-- reads: design.md#mail-lifecycle, design.md#the-turn-proof, design.md#participants-and-addressing, design.md#data-model-and-migration
+- outcome: `domain` models mail and turns so that a mail is offered as a batch bound to one open turn, acknowledged only through a `CompletedTurn` of that turn, or returned to pending with the redelivered mark, and changes state only through `Transition`
+- acceptance: the lifecycle property tests; compile-fail tests showing `CompletedTurn` and `Transition` cannot be built outside `domain` while reading a `Transition` compiles (D-001 early check 2)
+- reads: design.md#mail-lifecycle, design.md#the-turn-proof, design.md#participants-and-addressing
 - depends: WP-001
+- risk: contract
+
+### WP-017 — The store
+
+- outcome: SQLite persists teams, participants, mail, turns and the record, writing mail state only from `Transition` values, with the first migration
+- acceptance: AC-009's repeated send and reused identifier against the store; the three delivery steps each in its own transaction, with a kill between any two leaving the previous state
+- reads: design.md#data-model-and-migration, design.md#mail-lifecycle
+- depends: WP-002
 - risk: schema
 
 ### WP-003 — State upgrade safety
@@ -45,16 +53,16 @@ release package; check 4 in the pi package.
 - outcome: a binary that meets an older database backs it up, shows the downgrade notice and migrates in one transaction, and refuses a newer database before opening it
 - acceptance: AC-017, on a fixture database at version 1 and a test-only version 2 migration
 - reads: design.md#data-model-and-migration
-- depends: WP-002
+- depends: WP-017
 - risk: data
 
 ### WP-004 — Daemon, control channel and client
 
 - outcome: the daemon serves the control channel on its socket and is started only by the Human; `client` connects with a version check and a credential; one daemon per user; the state directory, database and socket refuse wider permissions
-- acceptance: AC-001; AC-018's CLI part; the generated-schema check; a client with another protocol version is refused with `version_mismatch`; a second daemon refuses to start; wider permissions make it refuse to start
+- acceptance: AC-018's CLI part; the generated-schema check; a client with another protocol version is refused with `version_mismatch`; a second daemon refuses to start; wider permissions make it refuse to start; a kill and restart keeps what the store holds
 - reads: design.md#one-binary-several-roles, design.md#contracts, design.md#security
-- depends: WP-002
-- risk: contract
+- depends: WP-017
+- risk: auth
 
 ### WP-005 — Release artifacts and installer
 
@@ -75,7 +83,7 @@ release package; check 4 in the pi package.
 ### WP-007 — Credentials and enforcement
 
 - outcome: every control call is resolved to a participant from its credential file and decided by `domain::authorize`; the Human founds a team from a score and receives the Human credential; refusals carry stable codes and are written to the team record with the reply
-- acceptance: AC-006 and AC-007 from the CLI; a call with a missing or wrong credential gets `not_registered`; a protocol method without an `Action` does not compile; AC-016's file modes for the Human credential
+- acceptance: AC-006's and AC-007's routes and refusals from the CLI, start refusals included (allowed starts wait for the worker packages); a call with a missing or wrong credential gets `not_registered`; a protocol method without an `Action` does not compile; AC-016's file modes for the Human credential
 - reads: design.md#credentials, design.md#enforcement, design.md#participants-and-addressing, design.md#what-a-credential-protects-in-phase-1
 - depends: WP-004, WP-006
 - risk: auth
@@ -99,7 +107,7 @@ release package; check 4 in the pi package.
 ### WP-010 — Claude Code worker
 
 - outcome: the daemon starts a Claude Code worker for a role, with the agent and model from the Human's configuration, the launch arguments and permission behaviour of the design, delivers pending mail as one batch, and settles the batch on the turn's end; a worker that stops reading is killed and its batch redelivered
-- acceptance: AC-010 and AC-011 for Claude Code; AC-009's delivery after restart; AC-003 and AC-019 for Claude Code, with its `health` row; the transcript tests for Claude Code
+- acceptance: AC-001; AC-010 and AC-011 for Claude Code; AC-009's delivery after restart; AC-007's allowed starts; AC-003 and AC-019 for Claude Code, with its `health` row; the transcript tests for Claude Code
 - reads: design.md#workers, design.md#mail-lifecycle, design.md#credentials, ../../research/turn-events-claude-code.md, ../../research/spike-attended-sessions.md
 - depends: WP-007, WP-008, WP-009
 - risk: integration
@@ -115,7 +123,7 @@ release package; check 4 in the pi package.
 ### WP-012 — Codex worker
 
 - outcome: Codex takes part as a worker over `app-server`, with the design's launch arguments, approval answers and Descant's tools over MCP, and its mail settled only by its completed turn
-- acceptance: AC-010 and AC-011 for Codex; AC-003, AC-019 and its `health` row for Codex; the Codex part of AC-002, AC-005 and AC-006; D-001 early check 1 with two agents supervised
+- acceptance: AC-010 and AC-011 for Codex; AC-003, AC-019 and its `health` row for Codex; Codex and Claude Code workers exchanging mail both ways; the Codex part of AC-005 and AC-006; D-001 early check 1 with two agents supervised
 - reads: design.md#workers, design.md#agent-tools, ../../research/turn-events-codex.md, ../../research/spike-attended-sessions.md
 - depends: WP-011
 - risk: integration
@@ -123,7 +131,7 @@ release package; check 4 in the pi package.
 ### WP-013 — pi worker and its extension
 
 - outcome: pi takes part as a worker through Descant's TypeScript extension, built on types generated from the committed schema, which registers the agent tools, attaches a run id so `agent_settled` settles exactly the batch that run carried, and applies the role's permission behaviour; the release embeds it
-- acceptance: AC-010 and AC-011 for pi; AC-003, AC-019 and its `health` row for pi; the pi part of AC-002, AC-005 and AC-006; the extension fails to build when the schema changes without regenerating its types (D-001 early check 4); the release archive of WP-005 now contains the extension
+- acceptance: AC-010 and AC-011 for pi; AC-003, AC-019 and its `health` row for pi; pi and Claude Code workers exchanging mail both ways; the pi part of AC-005 and AC-006; the extension fails to build when the schema changes without regenerating its types (D-001 early check 4); the release archive of WP-005 now contains the extension
 - reads: design.md#workers, design.md#agent-tools, design.md#contracts, ../../research/turn-events-pi.md, ../../research/spike-attended-sessions.md
 - depends: WP-011, WP-005
 - risk: contract
@@ -131,7 +139,7 @@ release package; check 4 in the pi package.
 ### WP-014 — Waiting view and terminal view
 
 - outcome: `descant status` and `descant view` show teams, participants with their isolation level, mail with its state and redelivered mark, refusals, and every waiting item with its reason and acting party
-- acceptance: AC-012; AC-014; AC-015; AC-021
+- acceptance: AC-002 with all three agents in one team; AC-012; AC-014; AC-015; AC-021
 - reads: design.md#waiting-view, design.md#one-binary-several-roles
 - depends: WP-012, WP-013
 - risk: none

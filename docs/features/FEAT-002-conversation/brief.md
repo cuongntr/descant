@@ -23,8 +23,20 @@ feature: FEAT-002
    Descant's pi extension must decide what to block; it blocks `bash`, `write` and `edit`, which
    makes a pi worker read-only. Recommended: **(a) by default, with a role in a score able to
    choose (b)**; a score that wants pi workers to change files sets (b) for those roles.
-2. **Accept the design's proposals D-002 to D-008** and the changes to D-001 they imply, listed
-   in [design.md](design.md#decisions-needed-from-the-owner).
+2. **Accept the design's proposals D-002 to D-008, and two changes to D-001, which is in
+   force:** the wire-schema sentence read as D-007 states it, and D-001's fifth early check (the
+   in-process sandbox) moved from the earliest work packages to Phase 4 planning. Both are in
+   [design.md](design.md#changes-to-d-001-which-is-in-force).
+3. **What a credential protects in Phase 1.** Every worker runs as the Human's user, so a worker
+   that uses its shell to read another participant's credential file can act as that participant
+   through Descant. Scores are then enforced against what agents do through their tools, not
+   against a worker deliberately working around them. That is the product's non-goal for level
+   `none`; the remedies are the `sandbox` level (REQ-029) and separate credentials
+   (REQ-030, the product's question Q-008), both Phase 4. Recommended: **accept for Phase 1**, state it where workers are started,
+   and keep Q-008 open. The alternative is to pull separate credentials into Phase 1, which
+   needs a change to the product PRD.
+
+No work package starts before these three are decided.
 
 ## Problem
 
@@ -32,6 +44,10 @@ The product's first claim is that agents on different coding agents can work as 
 shape is a file, without any mail silently lost. Nothing exists yet. This feature delivers the
 core every later phase builds on: the daemon, the store, scores, mail, the started workers of
 all three agents, their tools, and the terminal view. It serves G-001, G-002, G-003 and G-008.
+
+The breadth is the requirement's: REQ-003 needs all three agents in one team, so delivering
+one agent would not meet Phase 1. The plan still reaches one agent end to end first and adds the
+other two after it.
 
 Phase 1 is this feature plus [FEAT-003](../FEAT-003-attended-sessions/brief.md), which brings the
 Human's own coding-agent sessions into a team and the setup that makes that possible. Phase 1's
@@ -65,13 +81,13 @@ Each criterion proves a product requirement in a named scenario. The fault matri
 
 | ID | Proves | Check |
 |---|---|---|
-| AC-001 | REQ-002, REQ-037 | The daemon is killed with SIGKILL after each step of send, offer and acknowledge; after restart, teams, participants and mail are reported as before, no mail is newly acknowledged, and the daemon answers within 10 seconds. |
-| AC-002 | REQ-003 | One team with a pi, a Claude Code and a Codex worker exchanges mail in both directions between every pair, and with the Human. |
-| AC-003 | REQ-005 | The tool list each agent reports for its worker contains no sub-agent tool of the agent's own, or `health` names that agent as not closed. |
+| AC-001 | REQ-002, REQ-037 | The daemon is killed with SIGKILL after each step of send, offer and acknowledge. After restart: every send whose reply reached the sender exists; a send killed before its reply either exists or does not, and if it exists it is pending; a mail is acknowledged only if its completed turn was recorded before the kill; every turn open at the kill is ended unfinished and its batch is marked redelivered; teams and participants are as before; the daemon answers within 10 seconds. |
+| AC-002 | REQ-003 | One team with a pi, a Claude Code and a Codex worker exchanges mail in both directions between every pair; each worker's mail to the Human is shown by `descant inbox`. |
+| AC-003 | REQ-005 | The tool list each agent reports for its worker contains no sub-agent tool of the agent's own; when one is present (forced in a test), `health` names the agent, exits non-zero and prints the fix. |
 | AC-004 | REQ-043 | `health` names the daemon's state, each agent with its version and whether it is tested, untested or breaking, and each team; it exits non-zero and prints a fix when any of them is broken. |
 | AC-005 | REQ-006 | For the same score and role, the Descant tools each agent reports have the same names after the agent's own prefix, the same parameters, and return the same refusal codes. |
 | AC-006 | REQ-007, REQ-011 | A four-role score that ships in no release founds a team; a message and a start outside its routes are refused with the same code from the CLI and from a worker of each agent, and each refusal appears in the team's record. |
-| AC-007 | REQ-008 | `slp`, `lead-peer`, `council` and `advisor` each found a team with one command, and a route and a start each score forbids are refused. |
+| AC-007 | REQ-008 | `slp`, `lead-peer`, `council` and `advisor` each found a team with one command; for each, one route and one start it allows succeed, one route and one start it forbids are refused, and a start beyond a limit it sets is refused with `limit_reached`. |
 | AC-008 | REQ-010 | A score with an undefined role in a route, an unknown key and an unreachable role yields three findings, each with its line and the valid alternatives; a score with a work-rules key yields a finding naming it. |
 | AC-009 | REQ-012 | Mail sent to a stopped worker is delivered when it is started again; a send repeated five times with one client identifier yields one mail; the same identifier with another body or recipient is refused. |
 | AC-010 | REQ-013, G-003 | For each agent's worker, a turn ended by an interrupt before any output, during output, during a tool call, by the process being killed, and by the daemon being killed leaves its batch unacknowledged and marked redelivered at the next offer; across the fault matrix no mail is acknowledged without its completed turn and none disappears. |

@@ -43,13 +43,10 @@ Accepting this design also changes two sentences of
 
 ### What a credential protects in Phase 1
 
-At isolation level `none` every worker runs as the Human's operating-system user, so it can read
-any file the Human can, including other participants' credential files. A credential therefore
-*identifies* who makes a call, so scores are enforced against what agents do through Descant
-(REQ-011), but it does not *contain* a worker that reads files with its shell. This is the
-product's stated non-goal for levels `none` and `worktree`; separation comes with `sandbox`
-(REQ-029) and separate credentials (REQ-030, Q-008). Recommended: accept, and say so in the text
-`start` prints.
+The owner decides this in the [brief](brief.md#decisions-needed-from-the-owner), decision 3. At
+level `none` a credential identifies the caller of an ordinary tool call; it does not stop a
+worker that reads another participant's credential file with its shell from acting as that
+participant. The design below assumes the recommended answer: accept for Phase 1.
 
 ## Boundaries
 
@@ -137,9 +134,12 @@ identity that outlives its process: stopping and starting it again keeps its id,
 its pending mail, and gives it a new process, a new credential and a fresh agent session.
 
 A mail is addressed to a participant id, or to a role name, which resolves to that role's one
-running or stopped instance and is refused as `ambiguous_recipient` when there are several. The
-Human reads mail with `descant inbox`, which shows the Human's pending mail and acknowledges what
-it showed; the view shows mail but acknowledges nothing.
+running or stopped instance and is refused as `ambiguous_recipient` when there are several.
+
+**Mail to the Human is never acknowledged in this feature.** Only a completed turn acknowledges
+mail (glossary, *Acknowledge*), and the Human has no turns until an attended session joins in
+FEAT-003. `descant inbox` and the view show the Human's mail and change nothing; it stays
+pending, and the waiting view lists it as waiting on the Human.
 
 ### Mail lifecycle
 
@@ -152,7 +152,21 @@ recorded --offer(batch, turn)--> offered --turn completed--> acknowledged
 ```
 
 All pending mail for a worker is offered as **one batch bound to one open turn**; the turn's end
-settles the whole batch. A turn ends:
+settles the whole batch. A worker has **at most one open turn**; the next batch waits for it to
+end. Delivering a batch is three steps, each committed before the next starts:
+
+1. **Offer.** One transaction opens a turn row (agent turn id still empty) and marks the batch
+   offered in it.
+2. **Write.** The batch is written to the worker's input, within the bounded wait.
+3. **Bind.** The agent's own turn id, when it gives one, is stored on the turn: Codex's
+   `turn.id` from the `turn/start` response; for pi the run id Descant's extension attaches.
+   Claude Code gives none; its one open turn is ended by the next `result`.
+
+A completed signal settles the open turn only if it carries the bound id (Codex, pi) or, for
+Claude Code, is a `result` with `subtype: success` and `is_error: false`; any other `result`
+ends it unfinished. Whatever step a crash interrupts, the daemon kills the worker's process group
+on restart (it is an orphan) and ends the open turn unfinished, so no later signal can be paired
+with a stale batch. A turn ends:
 
 | The open turn … | Ends as |
 |---|---|
@@ -176,15 +190,18 @@ recipient and body returns the first mail's id; with anything different it is re
 
 The guard has three layers:
 
-- **Types, on the write path.** In `domain::turn`, `CompletedTurn` has private fields and only
-  `OpenTurn::settle(reported_end)` makes one, when the reported end says completed and carries
-  the open turn's id; every other end becomes `UnfinishedTurn`. `domain::mail` changes state only
-  by returning a `Transition`, whose constructors are private to `domain`;
-  `Transition::Acknowledged` is returned only by `Mail::acknowledge(&CompletedTurn)`, which also
-  checks that the mail was offered in that turn. The store writes mail state **only** from a
-  `Transition`; it reads rows into plain values that cannot be written back. So no code outside
-  `domain` can persist an acknowledged mail without a `CompletedTurn` (proposed invariant 1). The
-  turn-id comparisons inside `settle` and `acknowledge` are runtime checks with tests.
+- **Types, on the write path.** In `domain::turn`, `CompletedTurn` is a struct with private
+  fields and only `OpenTurn::settle(reported_end)` makes one, when the reported end says completed
+  and carries the open turn's id; every other end becomes `UnfinishedTurn`. `domain::mail`
+  changes state only by returning a `Transition`: a public struct whose one field is a private
+  enum, so no code outside `domain` can build one, while the store reads it through public
+  accessors (`mail_id()`, `new_state()`, `turn_id()`). The acknowledged kind is produced only by
+  `Mail::acknowledge(&CompletedTurn)`, which also checks that the mail was offered in that turn.
+  The store writes mail state **only** from a `Transition`; it reads rows into plain values that
+  cannot be written back. So no code outside `domain` can persist an acknowledged mail without a
+  `CompletedTurn` (proposed invariant 1). Compile-fail tests show both that construction outside
+  `domain` fails and that the store's use compiles. The turn-id comparisons inside `settle` and
+  `acknowledge` are runtime checks with tests.
 - **Exhaustiveness.** Mail and turn states are enums; `clippy::wildcard_enum_match_arm` is denied
   in `domain`, so adding a state forces a decision in every function that matches on it.
 - **Recorded transcripts, in `agents`.** Any crate can build a `ReportedEnd`, so the mapping from
@@ -195,7 +212,12 @@ The guard has three layers:
 
 `supervisor` starts each worker in its own process group with the arguments `agents` gives,
 writes to its input only through a bounded queue with a timeout, records its pid with the
-process start time, and kills the group only after checking that pair still matches. On daemon
+process start time, and kills the group only after checking that pair still matches. The start
+time comes from `/proc/<pid>/stat` on Linux and `proc_pidinfo` on macOS. If the leader has
+exited, the group is signalled by its id only while a recorded member is still found in it;
+a process group id is not reused while the group has members, so this cannot hit an unrelated
+group. The residual case, a group that empties and whose id is reused between the check and the
+signal, is accepted and noted in the code. On daemon
 start, a recorded worker whose pid and start time still match is an orphan from a killed daemon:
 it is killed and its open turn ends unfinished. Phase 1 restarts nothing by itself; the waiting
 view shows the worker stopped and who may start it again.
@@ -209,11 +231,11 @@ How each agent runs as a worker, as observed:
 | | Claude Code | Codex | pi |
 |---|---|---|---|
 | Process | `claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence` | `codex app-server` on stdio, thread started `ephemeral` | `pi --mode rpc --no-session` |
-| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config` | `--disable hooks`; only the `descant` MCP entry given with `-c` | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension |
+| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config` (observed) | `--disable hooks` (observed); the Human's own MCP servers in `config.toml` are **not shown excluded**: the Codex package checks first, disables each listed server with `-c mcp_servers.<name>.enabled=false` if that works, and otherwise reports them in `health` | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
 | Descant's tools | `--mcp-config <file>` naming `descant mcp`, allowed with `--allowedTools` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
 | Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `--disable multi_agent`; whether a sub-agent tool exists without it was not shown, so the tool list is checked and `health` reports one if present | pi has none of its own |
 | A batch is given as | a user message on stdin | `turn/start` | `prompt` |
-| The turn ends with | `result`, matched by order of `result` messages | `turn/completed`, matched by `turn.id` | `agent_settled`, with a run id Descant's extension attaches |
+| The turn ends with | `result` with `subtype: success` and `is_error: false`, for the one open turn | `turn/completed` with `status: completed`, matched by `turn.id` | `agent_settled` with `aborted: false`, carrying the run id Descant's extension attaches (not yet observed: the pi package records it in a transcript first) |
 
 A Codex worker is also offered the account's ChatGPT app tools (`mcp__codex_apps__*`); they are
 reported by `health` and not closed in Phase 1.

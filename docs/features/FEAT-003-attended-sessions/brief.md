@@ -47,6 +47,8 @@ each agent; setup and removal of the hooks, MCP entry, extension and registratio
 | AC-005 | REQ-038 | With the daemon stopped, an attended session of each agent starts and completes a turn as if Descant were absent; its tool call reports the team unreachable. |
 | AC-006 | REQ-024 | A permission prompt open in an attended session is shown in the waiting view as waiting on the Human within 60 seconds. |
 | AC-007 | REQ-011, REQ-039 | A session without the registration key cannot register; one registered session cannot act as another through the tools. |
+| AC-008 | REQ-028, REQ-039 | Setup's text states in plain words that Descant runs as the Human's user, that level `none` prevents nothing, which code setup installs into each agent and where, and what a credential does not protect. |
+| AC-009 | REQ-013 | Mail to the Human that FEAT-002 left pending is taken by the Human's attended session in a turn and acknowledged only when that turn completes. |
 
 ## Route
 
