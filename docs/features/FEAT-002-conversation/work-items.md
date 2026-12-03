@@ -10,7 +10,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 
 | WP | Status | Evidence |
 |---|---|---|
-| WP-001 | doing |  |
+| WP-001 | done | commit e608231, tree 118a620e; cargo xtask verify passed on that tree (format, clippy pedantic -D warnings, 6 tests, check-deps); backwards fixture workspace refused by test; probes on the real workspace: domain->store refused by check-deps, wildcard arm in domain refused by clippy; independent check: optional for risk none, not run |
 | WP-002 | todo |  |
 | WP-017 | todo |  |
 | WP-003 | todo |  |
