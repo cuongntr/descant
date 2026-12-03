@@ -1,33 +1,39 @@
-# Descant — PRD
+---
+type: product
+status: draft
+owner: Repository owner
+summary: Descant is a standalone local product that coordinates coding agents as teams whose shape is a score file, with an acknowledged mailbox and a typed work ledger.
+---
 
-| Field | Value |
-|---|---|
-| Status | Review |
-| Owner | Repository owner |
-| Created | 2026-12-03 |
-| Related product PRDs | None in this repository. Prior art: [paseo-room v0.19.0](https://github.com/cuongntr/paseo-room/tree/v0.19.0), [Piggery v0.13.0](https://github.com/sting8k/piggery/tree/v0.13.0) |
-| Related decisions | [ADR-001 — Kernel implementation language](../adr/ADR-001-kernel-implementation-language.md) (Draft) |
-| Routing decision | See [Routing Decision](#routing-decision) below; this PRD is its canonical owner |
+# Descant — Product PRD
 
 > **Name.** *Descant* is a free melody sung above a fixed line. The fixed line is the contract the
 > product enforces in code; the descant is what each agent is free to do inside it. `bytes-flow` is
 > the working directory name only.
 
-## Routing Decision
+Prior art: [paseo-room v0.19.0](https://github.com/cuongntr/paseo-room/tree/v0.19.0) and
+[Piggery v0.13.0](https://github.com/sting8k/piggery/tree/v0.13.0).
 
-- **Variant preset:** greenfield.
-- **Triggered risks:** materially new product outcomes and actors; new architecture and
-  dependencies; a public tool and file contract (agent tools, score files, read API); an
-  authorization and isolation boundary between agents; persistent local state with forward
-  migration; a real prerequisite graph with phased rollout and multi-session handoff.
-- **Required artifacts/gates:** PRD (`prd-ready`), ADR-001 for the kernel language, Technical
-  Design (`design-ready`), Implementation Plan (`plan-ready-for-beads`), standard feature closure
-  (`feature-done`).
-- **Execution path:** plan → converter, one plan per roadmap phase, after this PRD is Accepted and
-  the design is Active.
-- **Exceptions:** none.
-- **Decided:** proposed 2026-12-03 by Bytes; awaiting acceptance by the repository owner.
-- **Supersedes:** none.
+## Decisions needed from the owner
+
+1. **Accept this PRD**, including the route below. Nothing may be designed against it while it
+   is `draft`.
+2. **Kernel language (Q-001).** Decided on
+   [D-001](../decisions/D-001-kernel-implementation-language.md); it blocks the first design.
+3. **Role credentials (Q-008).** Whether REQ-030 moves from Phase 4 to Phase 2. It changes the
+   scope of Phase 2.
+4. **The fate of paseo-room (Q-005)** and **the name (Q-002).** Neither blocks Phase 1.
+
+## Route
+
+- Triggers: materially new product outcomes and actors; new architecture and dependencies; a
+  public tool and file contract (agent tools, score files, read API); an authorization and
+  isolation boundary between agents; persistent local state with forward migration; a real
+  prerequisite graph with phased rollout and multi-session handoff.
+- Documents: this product PRD; D-001 for the kernel language, confirmed by a spike; then one
+  feature per roadmap phase under `docs/features/`, each with a design and a plan, each
+  independently reviewed before the owner accepts it.
+- Skipped: none.
 
 ## 1. Context
 
@@ -89,19 +95,8 @@ pays only for what it uses.
 
 ### Vocabulary
 
-Both prior products use *gate* for different things. Descant avoids the word.
-
-| Term | Meaning |
-|---|---|
-| Score | The file that declares a team's shape and rules |
-| Role | A named position in a score with its permissions |
-| Participant | One seat in a running team: an agent session, a started worker, or the Human |
-| Mail | A durable message from one participant to another |
-| Assignment | A typed piece of delegated work with a recorded lifecycle |
-| Candidate | The immutable commit a writer hands back |
-| Verification | The repository's own named check, run by Descant against a candidate |
-| Lease | The right to write within a declared scope of one repository |
-| Isolation level | What separates a worker from the rest of the machine: `none`, `worktree`, `sandbox` |
+The terms this product uses, and the words it avoids, are in the
+[glossary](glossary.md).
 
 ## 3. Goals and Success Evidence
 
@@ -329,34 +324,34 @@ Priority: **P1** is required for the phase that owns the requirement; **P2** may
 | REQ-034 | A team's assignment history can be exported for review, with verification output excluded unless asked for and known secret forms masked. | P2 | The export of a finished team contains every transition and decision and no credential in a recognised form. |
 | REQ-035 | A guide takes a paseo-room user to the `slp` score, and states what does not carry over. | P2 | "Move from paseo-room" passes by following the guide alone. |
 
-## 8. Non-Functional Requirements
+## 8. Quality Requirements
 
 Targets below are for the operating envelope: one user, one machine, up to 10 open teams and 30
-live workers. They are to be confirmed or revised with reasons in the Technical Design.
+live workers. They are to be confirmed or revised with reasons in the first design.
 
-- **Performance.** A send returns within 100 ms at the 95th percentile, independent of the
+- **REQ-036 — Performance.** A send returns within 100 ms at the 95th percentile, independent of the
   recipient (REQ-014). The waiting-items view and a team's status render within 500 ms with
   100,000 recorded mails and 5,000 assignments; cost must not grow with total history on each
   call.
-- **Reliability.** No acknowledged-but-unprocessed mail and no lost unacknowledged mail across the
+- **REQ-037 — Reliability.** No acknowledged-but-unprocessed mail and no lost unacknowledged mail across the
   fault matrix. State is consistent after a kill at any instant. After a restart the daemon
   serves requests within 10 seconds in the envelope.
-- **Availability.** A single local process with no redundancy. When it is down, the Human's own
+- **REQ-038 — Availability.** A single local process with no redundancy. When it is down, the Human's own
   agent sessions keep working as ordinary sessions and report plainly that the team is
   unreachable; mail sent meanwhile is refused, not dropped.
-- **Security.** Local only. State, the control channel and credentials are readable by the owning
+- **REQ-039 — Security.** Local only. State, the control channel and credentials are readable by the owning
   user alone. A worker holds a credential for its own participant and never the Human's. Mail
   bodies and credentials never appear in logs. Descant states at setup that it is trusted code
   running as the user and that workers below `sandbox` have that user's full rights.
-- **Privacy.** No telemetry. Nothing is sent off the machine by Descant.
-- **Compatibility.** Linux and macOS. Each coding agent has recorded tested versions; an untested
+- **REQ-040 — Privacy.** No telemetry. Nothing is sent off the machine by Descant.
+- **REQ-041 — Compatibility.** Linux and macOS. Each coding agent has recorded tested versions; an untested
   newer version warns and proceeds, and a version known to break is refused with the reason.
-- **Upgrade.** State migrates forward automatically after a backup. Downgrade is not supported
+- **REQ-042 — Upgrade.** State migrates forward automatically after a backup. Downgrade is not supported
   and says so before migrating.
-- **Diagnosability.** One command reports the health of the daemon, each integration and each
+- **REQ-043 — Diagnosability.** One command reports the health of the daemon, each integration and each
   team, and exits non-zero when it finds a problem, each with its fix.
-- **Installability.** One install step with no prerequisite beyond the coding agents themselves,
-  if the decision in ADR-001 allows it (Q-001).
+- **REQ-044 — Installability.** One install step with no prerequisite beyond the coding agents themselves,
+  if the decision in D-001 allows it (Q-001).
 
 ## 9. Boundaries and Dependencies
 
@@ -374,7 +369,7 @@ live workers. They are to be confirmed or revised with reasons in the Technical 
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| Phase 0 Qualification | Decide ADR-001. Record from the real pi, Claude Code and Codex how each reports turn start, turn end, interruption and a pending permission. | ADR-001 is Accepted. For each agent a recorded turn-end signal exists that REQ-013 can rely on, or that agent is moved out of Phase 1 by a change to this PRD. |
+| Phase 0 Qualification | Decide D-001. Record from the real pi, Claude Code and Codex how each reports turn start, turn end, interruption and a pending permission. | D-001 is in force. For each agent a recorded turn-end signal exists that REQ-013 can rely on, or that agent is moved out of Phase 1 by a change to this PRD. |
 | Phase 1 MVP — Conversation | REQ-001 to REQ-008, REQ-010 to REQ-014, REQ-024 for mail and workers, REQ-027, REQ-028 for `none`, REQ-031. | "Start a first team", "Run a conversation-only team" and "Write a custom score" pass on a machine without Paseo with all three agents; the fault matrix shows G-003. |
 | Phase 2 MVP — Accountable work | REQ-009, REQ-015 to REQ-023, REQ-024 for assignments and leases, REQ-028 for `worktree`. | "Delegate, verify and accept" and "Run independent work in parallel" pass under `slp` **and** under one shipped score that is not Supervisor → Lead → Peer. If the second cannot pass without special-casing a team shape, stop and revise the design before Phase 3. |
 | Phase 3 MVP — Attention | REQ-025, REQ-026, REQ-034. | "Recover after an interruption" and "Decide what needs a person" pass; G-006 holds for every fault in the matrix. |
@@ -388,7 +383,7 @@ isolation work on purpose.
 
 | ID | Question | Owner | Status |
 |---|---|---|---|
-| Q-001 | Which language is the kernel written in? Rust is to be weighed against Go and TypeScript. | Repository owner, on [ADR-001](../adr/ADR-001-kernel-implementation-language.md) | open — blocks Technical Design |
+| Q-001 | Which language is the kernel written in? Rust is to be weighed against Go and TypeScript. | Repository owner, on [D-001](../decisions/D-001-kernel-implementation-language.md) | open — blocks Technical Design |
 | Q-002 | Is the name *Descant* free as a domain and clear of trademarks in this field? Only npm and GitHub were checked. | Repository owner | open |
 | Q-003 | Is Windows required before a 1.0 release? | Repository owner | deferred to Phase 4 planning |
 | Q-004 | Does the `sandbox` level confine only file writes, or also network access and reads of the Human's credentials? | Repository owner, with the Technical Design | open — must close before Phase 4 planning |
@@ -396,9 +391,3 @@ isolation work on purpose.
 | Q-006 | Which coding agents follow the first three, and in what order (opencode, omp, dsh)? | Repository owner | deferred to Phase 2 planning |
 | Q-007 | Should Descant read Piggery layout files as scores, to ease moving from Piggery? | Repository owner | deferred |
 | Q-008 | Does REQ-030 (separate role credentials) need to move from Phase 4 to Phase 2 for `slp` users coming from paseo-room, where it is a core guarantee? | Repository owner | open |
-
-## 12. Revision History
-
-| Date | Author | Change |
-|---|---|---|
-| 2026-12-03 | Bytes | Created Draft from the comparison of Piggery v0.13.0 and paseo-room v0.19.0; self-evaluated `prd-ready` and moved to Review. |

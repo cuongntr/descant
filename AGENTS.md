@@ -6,28 +6,30 @@ Descant: a standalone local product that coordinates coding agents (pi, Claude C
 teams whose shape is a *score* file, with an acknowledged mailbox and a typed work ledger.
 `bytes-flow` is only the directory name. No code exists yet; the project is in documentation.
 
-Read [docs/product/descant-prd.md](docs/product/descant-prd.md) first. It owns the Routing
-Decision, the vocabulary, the requirements and the phase roadmap.
+## Commands
 
-## Documentation
+No stack, build or test commands exist until D-001 is in force; do not assume one.
 
-- Written in English.
-- Layout: `docs/product/` (PRDs), `docs/adr/` (`ADR-NNN-<topic>.md`), `docs/design/` (technical
-  designs), `docs/plans/` (implementation plans and `<feature>-change-NNN-<short>.md` deltas).
-- Status lifecycle: Draft → Review → Accepted → Active → Superseded → Archived. Only the
-  repository owner moves a PRD or ADR to Accepted.
-- An approved plan is never edited in place; record a delta-change beside it.
-- A PRD says what, why and for whom. Schemas, signatures and technology choices belong in a
-  design or an ADR.
+| To | Run |
+|---|---|
+| check the docs | `python3 ~/.agents/skills/shaping-work/scripts/docs_lint.py .` |
 
-## Current state
+## What to read
 
-- PRD: Review, awaiting the owner's acceptance.
-- [ADR-001](docs/adr/ADR-001-kernel-implementation-language.md) (kernel language): Draft. No
-  stack, build or test commands exist until it is Accepted; do not assume one.
-- Technical Design and Implementation Plan: not started; blocked on the two items above.
+| When you are about to | Open |
+|---|---|
+| do anything for the first time here | [docs/product/prd.md](docs/product/prd.md) §1–4 and [docs/product/glossary.md](docs/product/glossary.md) |
+| propose or rely on a structural choice | [docs/decisions.md](docs/decisions.md) |
+| find out what is settled | each document's `status`; `draft` is not a basis for work, and each draft opens with the decisions it needs from the owner |
+| work on a feature | that feature's folder under `docs/features/` |
 
-## Vocabulary rule
+## Rules
 
-Do not use the word *gate*. Piggery and paseo-room use it for different things. Say
-*verification* for a repository's check and *enforcement* for a permission check.
+- Documents are written in English and follow the conventions of the `product-stewardship`,
+  `shaping-work` and `delivering-work` skills (`references/conventions.md` in each): frontmatter
+  on every file under `docs/`, the three statuses, the registered identifiers, one home per fact.
+- Only the repository owner makes the product PRD or a decision `active`.
+- The product PRD says what, why and for whom. Schemas, signatures and technology choices
+  belong in a design or a decision.
+- Do not use the word *gate*; see the glossary for what to say instead.
+- When a document and the code disagree, stop and report it; do not guess which is right.
