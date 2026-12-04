@@ -25,10 +25,15 @@ pub(crate) struct Prepared {
 const OTHERS: u32 = 0o077;
 
 pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
+    // Checked before anything is created under it, and again once the directory exists.
+    let check = || {
+        state
+            .check_private()
+            .map_err(|e| DaemonError::Unsafe(e.to_string()))
+    };
+    check()?;
     private_dir(state.root())?;
-    state
-        .check_private()
-        .map_err(|e| DaemonError::Unsafe(e.to_string()))?;
+    check()?;
     let lock = lock(&state.lock())?;
     let database = state.database();
     for path in [

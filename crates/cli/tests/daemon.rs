@@ -177,7 +177,9 @@ fn wider_permissions_make_it_refuse_to_start() {
         let path = home.state.join(name);
         chmod(&path, private | 0o044);
         let said = home.refused(&["daemon", "run"]);
-        assert!(said.contains("open to other users"), "{name}: {said}");
+        let wider =
+            said.contains("open to other users") || said.contains("not a private directory");
+        assert!(wider, "{name}: {said}");
         assert!(said.contains("chmod go-rwx"), "{name}: {said}");
         chmod(&path, private);
     }
@@ -385,15 +387,25 @@ fn a_state_directory_under_a_directory_others_can_change_is_refused() {
     let mut home = home;
     home.state = state;
     let run = |args: &[&str]| home.descant(args);
-    for args in [&["daemon", "run"][..], &["daemon", "status"][..]] {
-        let out = run(args);
-        assert!(!out.status.success(), "{args:?} succeeded");
-        let said = stderr(&out);
-        assert!(
-            said.contains("can be changed by another user"),
-            "{args:?}: {said}"
-        );
-    }
+    let out = run(&["daemon", "run"]);
+    assert!(!out.status.success(), "daemon run succeeded");
+    assert!(
+        stderr(&out).contains("can be changed by another user"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        !home.state.exists(),
+        "the daemon created the state directory first"
+    );
+    // A client checks too, once there is a socket to talk to.
+    std::fs::create_dir(&home.state).unwrap();
+    chmod(&home.state, 0o700);
+    drop(UnixListener::bind(home.state.join("daemon.sock")).unwrap());
+    chmod(&home.state.join("daemon.sock"), 0o600);
+    let said = home.refused(&["daemon", "status"]);
+    assert!(said.contains("can be changed by another user"), "{said}");
+    std::fs::remove_file(home.state.join("daemon.sock")).unwrap();
     // Sticky, like /tmp: others cannot rename what is in it.
     chmod(&shared, 0o1777);
     let out = run(&["daemon", "start"]);
@@ -430,4 +442,32 @@ fn a_link_or_a_relative_path_does_not_hide_a_directory_others_can_change() {
         "{}",
         stderr(&out)
     );
+}
+
+#[test]
+fn lines_that_are_not_hello_do_not_extend_the_time_to_say_it() {
+    let home = Home::new();
+    home.ok(&["daemon", "start"]);
+    let mut raw = home.raw();
+    let began = Instant::now();
+    let mut closed = false;
+    while began.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_secs(1));
+        let bad = raw.writer.write_all(b"{\"jsonrpc\": \"2.0\", \"id\": 1}\n");
+        let mut answer = String::new();
+        if bad.is_err() || raw.reader.read_line(&mut answer).map_or(true, |n| n == 0) {
+            closed = true;
+            break;
+        }
+    }
+    assert!(closed, "the connection was kept past the hello deadline");
+    assert!(began.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn the_client_does_not_connect_where_the_state_directory_is_missing() {
+    let home = Home::new();
+    let said = home.refused(&["daemon", "status"]);
+    assert!(said.contains("daemon_unreachable"), "{said}");
+    assert!(!home.state.exists());
 }

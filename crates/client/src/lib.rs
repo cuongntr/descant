@@ -119,8 +119,13 @@ impl Client {
     /// it speaks another protocol version; [`ClientError::Unsafe`] when the state directory or
     /// the socket is open to other users.
     pub fn connect(state: &StateDir, client: &str) -> Result<Self, ClientError> {
-        check_private(state)?;
         let socket = state.socket();
+        // Only a socket that exists and was checked, in a directory no one else can change, is
+        // connected to: nothing missing at the check can appear in its place afterwards.
+        if let Err(e) = std::fs::symlink_metadata(&socket) {
+            return Err(unreachable(&socket, &e));
+        }
+        check_private(state)?;
         let stream = UnixStream::connect(&socket).map_err(|e| unreachable(&socket, &e))?;
         stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
         let mut this = Self {

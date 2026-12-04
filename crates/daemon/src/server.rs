@@ -133,6 +133,8 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let mut greeted = false;
+    // One deadline for the whole time before hello, however many lines come first.
+    let hello_by = tokio::time::Instant::now() + HELLO_TIMEOUT;
     loop {
         let mut line = String::new();
         let mut limited = (&mut reader).take(MAX_LINE + 1);
@@ -140,7 +142,7 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
         let read = if greeted {
             reading.await
         } else {
-            match tokio::time::timeout(HELLO_TIMEOUT, reading).await {
+            match tokio::time::timeout_at(hello_by, reading).await {
                 Ok(read) => read,
                 Err(_) => return,
             }
