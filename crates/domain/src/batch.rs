@@ -1,4 +1,5 @@
-//! The one thing the store writes: a [`Batch`] of changes that `domain` decided together.
+//! What the store writes after a mail is recorded: a [`Batch`] of changes that `domain` decided
+//! together.
 //!
 //! Every change to existing mail or turns leaves `domain` inside a batch: opening a turn with
 //! the mail offered in it, binding the agent's turn id, and settling a turn with the mail it

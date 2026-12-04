@@ -1,9 +1,10 @@
 //! The SQLite store: schema, migrations, transactions; rows to and from domain types.
 //!
-//! One file per user, in WAL mode, written by one writer (D-003). Mail and turn state are
-//! written only by [`Store::apply`] and [`Store::send`], from a [`Batch`] that `domain` built,
-//! under the write rule of the FEAT-002 design ("The turn proof"): a batch is applied in one
-//! transaction, all or nothing, and only if no [`Refused`] case holds. Everything read comes
+//! One file per user, in WAL mode, written by one writer (D-003). A new mail is written only by
+//! [`Store::send`], with the first row `domain` gives it (`MailRow::recorded`). Every later
+//! change to mail or turns is written only by [`Store::apply`], from a [`Batch`] that `domain`
+//! built, under the write rule of the FEAT-002 design ("The turn proof"): a batch is applied in
+//! one transaction, all or nothing, and only if no [`Refused`] case holds. Everything read comes
 //! back as plain `domain` values, which cannot be written back.
 //!
 //! Only this crate depends on `rusqlite` (`cargo xtask check-deps`), so no other crate can
