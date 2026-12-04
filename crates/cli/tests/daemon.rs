@@ -181,7 +181,7 @@ fn wider_permissions_make_it_refuse_to_start() {
     chmod(&socket, 0o666);
     let said = home.refused(&["daemon", "run"]);
     assert!(
-        said.contains("daemon.sock is open to other users"),
+        said.contains("daemon.sock is not a private socket"),
         "{said}"
     );
     chmod(&socket, 0o600);
@@ -367,4 +367,30 @@ fn a_connection_that_never_says_hello_gives_its_slot_back() {
     let began = Instant::now();
     assert!(silent.closed());
     assert!(began.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn a_state_directory_under_a_directory_others_can_change_is_refused() {
+    let home = Home::new();
+    let shared = home.state.parent().unwrap().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    chmod(&shared, 0o777);
+    let state = shared.join("state");
+    let mut home = home;
+    home.state = state;
+    let run = |args: &[&str]| home.descant(args);
+    for args in [&["daemon", "run"][..], &["daemon", "status"][..]] {
+        let out = run(args);
+        assert!(!out.status.success(), "{args:?} succeeded");
+        let said = stderr(&out);
+        assert!(
+            said.contains("can be changed by another user"),
+            "{args:?}: {said}"
+        );
+    }
+    // Sticky, like /tmp: others cannot rename what is in it.
+    chmod(&shared, 0o1777);
+    let out = run(&["daemon", "start"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(run(&["daemon", "stop"]).status.success());
 }

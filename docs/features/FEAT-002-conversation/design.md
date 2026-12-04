@@ -75,7 +75,12 @@ Everything in Rust ships as one binary, `descant` (REQ-044). Its subcommands pla
 other subcommand starts it. When it is down, a tool call returns `daemon_unreachable` and every
 CLI command that needs it refuses with the same reason. Nothing is queued anywhere but the store,
 so mail sent while the daemon is down is refused, never dropped (REQ-038). An exclusive `flock`
-on a file in the state directory keeps one daemon per user.
+on a file in the state directory keeps one daemon per user: a user has one state directory
+(`$XDG_STATE_HOME/descant`, else `~/.local/state/descant`). `DESCANT_STATE_DIR` selects another
+one, which is another Descant with its own database and daemon; it exists for tests and
+development. The state directory and every directory above it must be changeable by this user
+or root alone (sticky directories such as `/tmp` excepted), or the daemon and every client
+refuse it, so no other user can put a socket where a client will send a credential.
 
 ### Functional core, imperative shell
 

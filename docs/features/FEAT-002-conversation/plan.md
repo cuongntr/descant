@@ -60,7 +60,7 @@ release package; check 4 in the pi package.
 
 ### WP-004 — Daemon, control channel and client
 
-- outcome: the daemon serves the control channel on its socket and is started only by the Human; `client` connects with a version check and a credential; one daemon per user; the state directory, database and socket refuse wider permissions
+- outcome: the daemon serves the control channel on its socket and is started only by the Human; `client` connects with a version check and a credential; one daemon per user (per state directory, which `DESCANT_STATE_DIR` selects for tests); the state directory, database and socket refuse wider permissions
 - acceptance: AC-018's CLI part; the generated-schema check; a client with another protocol version is refused with `version_mismatch`; a second daemon refuses to start; wider permissions make it refuse to start; a kill and restart keeps what the store holds
 - reads: design.md#one-binary-several-roles, design.md#contracts, design.md#security
 - depends: WP-017

@@ -1,4 +1,4 @@
-//! The state directory: private permissions, one daemon per user, the store and the Human's
+//! The state directory: private permissions, one daemon per state directory (so per user), the store and the Human's
 //! credential, all settled before the socket is bound.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -26,6 +26,9 @@ const OTHERS: u32 = 0o077;
 
 pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     private_dir(state.root())?;
+    state
+        .check_private()
+        .map_err(|e| DaemonError::Unsafe(e.to_string()))?;
     let lock = lock(&state.lock())?;
     let database = state.database();
     for path in [
@@ -61,7 +64,7 @@ fn private_dir(root: &Path) -> Result<(), DaemonError> {
     }
 }
 
-/// Takes the exclusive lock that keeps one daemon per user, and writes this process's id into
+/// Takes the exclusive lock that keeps one daemon per state directory, and writes this process's id into
 /// the lock file for whoever looks.
 fn lock(path: &Path) -> Result<File, DaemonError> {
     refuse_wider(path)?;

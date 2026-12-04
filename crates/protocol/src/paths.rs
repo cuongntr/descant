@@ -4,6 +4,8 @@
 //! `$HOME/.local/state/descant`, on Linux and macOS alike.
 
 use std::fmt;
+use std::fs;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// The state directory and the files in it.
@@ -23,6 +25,18 @@ impl fmt::Display for StateDirError {
 }
 
 impl std::error::Error for StateDirError {}
+
+/// The state directory, its socket, or a directory above it could be changed by another user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsafeState(pub String);
+
+impl fmt::Display for UnsafeState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnsafeState {}
 
 impl StateDir {
     /// The state directory from the environment.
@@ -55,13 +69,67 @@ impl StateDir {
         &self.root
     }
 
+    /// Checks that no other user can have placed or replaced anything here, as OpenSSH's
+    /// `StrictModes` does: every directory above the state directory belongs to this user or
+    /// to root and only they can write it, unless it is sticky (like `/tmp`, where no one can
+    /// rename another's entries); the state directory is a directory of this user's, 0700 or
+    /// narrower; the socket, if there is one, is a socket of this user's, 0600 or narrower.
+    /// With that, nothing checked can be swapped between the check and its use. Parts that do
+    /// not exist yet pass.
+    ///
+    /// # Errors
+    ///
+    /// [`UnsafeState`] naming the path and what is wrong with it.
+    pub fn check_private(&self) -> Result<(), UnsafeState> {
+        let me = rustix::process::geteuid().as_raw();
+        let existing = self.root.ancestors().skip(1).find(|dir| dir.is_dir());
+        if let Some(existing) = existing {
+            let real = fs::canonicalize(existing).map_err(|e| unsafe_io(existing, &e))?;
+            for dir in real.ancestors() {
+                let meta = fs::metadata(dir).map_err(|e| unsafe_io(dir, &e))?;
+                let others_write = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
+                if (meta.uid() != me && meta.uid() != 0) || others_write {
+                    return Err(UnsafeState(format!(
+                        "{} above the state directory can be changed by another user (owner \
+                         {}, mode {:o}); keep Descant's state under a directory only you can \
+                         change, or set DESCANT_STATE_DIR",
+                        dir.display(),
+                        meta.uid(),
+                        meta.mode() & 0o7777
+                    )));
+                }
+            }
+        }
+        for (path, what) in [(self.root.clone(), "directory"), (self.socket(), "socket")] {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let kind = if what == "directory" {
+                meta.file_type().is_dir()
+            } else {
+                meta.file_type().is_socket()
+            };
+            if !kind || meta.uid() != me || meta.mode() & 0o077 != 0 {
+                return Err(UnsafeState(format!(
+                    "{} is not a private {what} of yours (owner {}, mode {:o}); if it is yours, \
+                     run `chmod go-rwx {}`",
+                    path.display(),
+                    meta.uid(),
+                    meta.mode() & 0o777,
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// The control channel's socket.
     #[must_use]
     pub fn socket(&self) -> PathBuf {
         self.root.join("daemon.sock")
     }
 
-    /// The file whose lock keeps one daemon per user.
+    /// The file whose lock keeps one daemon per state directory, and so per user.
     #[must_use]
     pub fn lock(&self) -> PathBuf {
         self.root.join("daemon.lock")
@@ -84,4 +152,8 @@ impl StateDir {
     pub fn human_credential(&self) -> PathBuf {
         self.root.join("human.credential")
     }
+}
+
+fn unsafe_io(path: &Path, e: &std::io::Error) -> UnsafeState {
+    UnsafeState(format!("cannot check {}: {e}", path.display()))
 }

@@ -15,7 +15,7 @@ mod secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use paths::{StateDir, StateDirError};
+pub use paths::{StateDir, StateDirError, UnsafeState};
 pub use secret::{Credential, MailText};
 
 /// The protocol version this build speaks. Client and daemon must be equal in Phase 1.

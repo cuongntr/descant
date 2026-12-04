@@ -26,6 +26,8 @@ pub enum DaemonError {
         /// Its permission bits.
         mode: u32,
     },
+    /// The state directory or a directory above it could be changed by another user.
+    Unsafe(String),
     /// Another daemon of this user holds the lock.
     AlreadyRunning,
     /// The store refused to open or failed.
@@ -56,6 +58,7 @@ impl fmt::Display for DaemonError {
                 path.display(),
                 path.display()
             ),
+            Self::Unsafe(what) => write!(f, "refusing to start: {what}"),
             Self::AlreadyRunning => f.write_str(
                 "a Descant daemon is already running for this user; stop it with \
                  `descant daemon stop`",

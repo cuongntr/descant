@@ -6,7 +6,6 @@
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -232,34 +231,16 @@ impl Client {
     }
 }
 
-/// Checks that only the user can have put anything in the state directory: it is a real
-/// directory and, like the socket, open to no other user. A missing one passes; `connect`
-/// then reports the daemon unreachable.
+/// Checks the state directory before anything is sent to whatever answers on its socket
+/// ([`StateDir::check_private`]).
 ///
 /// # Errors
 ///
 /// [`ClientError::Unsafe`] naming the path and the fix.
 pub fn check_private(state: &StateDir) -> Result<(), ClientError> {
-    for (path, want_dir) in [(state.root(), true), (state.socket().as_path(), false)] {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return Ok(());
-        };
-        let mode = meta.permissions().mode() & 0o777;
-        let kind_ok = if want_dir {
-            meta.file_type().is_dir()
-        } else {
-            meta.file_type().is_socket()
-        };
-        if !kind_ok || mode & 0o077 != 0 {
-            return Err(ClientError::Unsafe(format!(
-                "{} is not a private {} (mode {mode:o}); run `chmod go-rwx {}` if it is yours",
-                path.display(),
-                if want_dir { "directory" } else { "socket" },
-                path.display()
-            )));
-        }
-    }
-    Ok(())
+    state
+        .check_private()
+        .map_err(|e| ClientError::Unsafe(e.to_string()))
 }
 
 fn authenticated<T>(credential: &Credential, args: T) -> Authenticated<T> {
