@@ -111,7 +111,7 @@ impl StateDir {
             here.join(&self.root)
         };
         if let Some(parent) = absolute.parent() {
-            walk_checked(parent, me)?;
+            walk_checked(parent, me, must_exist == MustExist::Nothing)?;
         }
         let parts = [
             (
@@ -185,8 +185,9 @@ const MAX_LINKS: u32 = 40;
 /// link it follows, wherever it is found, which must be this user's or root's (in a sticky
 /// directory a link's owner can still replace it). With all of these unchangeable by others,
 /// the lookup cannot be redirected between the check and its use. A part that does not exist
-/// yet ends the walk.
-fn walk_checked(path: &Path, me: u32) -> Result<(), UnsafeState> {
+/// ends the walk when `may_be_missing`, and is refused otherwise: a part created after the
+/// walk would not have been checked.
+fn walk_checked(path: &Path, me: u32, may_be_missing: bool) -> Result<(), UnsafeState> {
     // Each entry is one component, owned, so a link's target can be spliced in.
     let mut pending: VecDeque<PathBuf> = path
         .components()
@@ -217,7 +218,10 @@ fn walk_checked(path: &Path, me: u32) -> Result<(), UnsafeState> {
         let next = here.join(name);
         let meta = match fs::symlink_metadata(&next) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && may_be_missing => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(UnsafeState::Missing(next));
+            }
             Err(e) => return Err(unsafe_io(&next, &e)),
         };
         if meta.file_type().is_symlink() {
@@ -335,6 +339,17 @@ mod tests {
         assert_eq!(
             state.check_private(MustExist::Socket),
             Err(super::UnsafeState::Missing(state.socket()))
+        );
+    }
+
+    #[test]
+    fn a_missing_directory_above_fails_what_must_exist() {
+        let (_top, private, _open) = dirs();
+        let state = StateDir::at(private.join("not_yet").join("state"));
+        assert!(state.check_private(MustExist::Nothing).is_ok());
+        assert_eq!(
+            state.check_private(MustExist::Socket),
+            Err(super::UnsafeState::Missing(private.join("not_yet")))
         );
     }
 }
