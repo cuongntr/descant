@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use descant_client::{Client, ClientError, read_credential};
+use descant_client::{Client, ClientError, check_private, read_credential};
 use descant_protocol::{Refusal, StateDir};
 
 /// How long `start` and `stop` wait for the daemon to answer or to go.
@@ -34,7 +34,16 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
         }
         _ => {}
     }
+    // Nothing is written there before the directory is known to be the user's alone; then a
+    // log that is not a plain file (a link placed earlier) is refused, not followed.
+    check_private(state).map_err(|e| e.to_string())?;
     let log_path = state.log();
+    if fs::symlink_metadata(&log_path).is_ok_and(|meta| !meta.file_type().is_file()) {
+        return Err(format!(
+            "{} is not a plain file; remove it and start again",
+            log_path.display()
+        ));
+    }
     let mut log = OpenOptions::new()
         .append(true)
         .create(true)

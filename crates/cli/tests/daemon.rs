@@ -306,3 +306,65 @@ fn the_human_credential_is_in_no_argument_environment_or_log() {
         );
     }
 }
+
+#[test]
+fn the_client_sends_no_credential_to_a_daemon_of_another_version() {
+    let home = Home::new();
+    std::fs::create_dir(&home.state).unwrap();
+    chmod(&home.state, 0o700);
+    std::fs::write(home.state.join("human.credential"), "secret\n").unwrap();
+    let fake = UnixListener::bind(home.state.join("daemon.sock")).unwrap();
+    chmod(&home.state.join("daemon.sock"), 0o600);
+    let server = std::thread::spawn(move || {
+        let (stream, _) = fake.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut hello = String::new();
+        reader.read_line(&mut hello).unwrap();
+        let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocol": 2, "daemon": "9"}});
+        writer.write_all(format!("{answer}\n").as_bytes()).unwrap();
+        let mut next = String::new();
+        let _ = reader.read_line(&mut next);
+        next
+    });
+    let said = home.refused(&["daemon", "status"]);
+    assert!(said.contains("version_mismatch"), "{said}");
+    let after_hello = server.join().unwrap();
+    assert!(
+        !after_hello.contains("secret"),
+        "the credential was sent: {after_hello}"
+    );
+}
+
+#[test]
+fn start_writes_no_log_into_a_directory_others_can_reach() {
+    let home = Home::new();
+    std::fs::create_dir(&home.state).unwrap();
+    chmod(&home.state, 0o755);
+    let said = home.refused(&["daemon", "start"]);
+    assert!(said.contains("not a private directory"), "{said}");
+    assert!(!home.state.join("daemon.log").exists());
+
+    chmod(&home.state, 0o700);
+    let elsewhere = home.state.parent().unwrap().join("elsewhere");
+    std::fs::write(&elsewhere, "").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, home.state.join("daemon.log")).unwrap();
+    let said = home.refused(&["daemon", "start"]);
+    assert!(said.contains("not a plain file"), "{said}");
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "");
+}
+
+#[test]
+fn a_connection_that_never_says_hello_gives_its_slot_back() {
+    let home = Home::new();
+    home.ok(&["daemon", "start"]);
+    let mut silent = home.raw();
+    silent
+        .reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let began = Instant::now();
+    assert!(silent.closed());
+    assert!(began.elapsed() < Duration::from_secs(15));
+}

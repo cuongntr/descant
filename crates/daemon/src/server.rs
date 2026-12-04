@@ -31,6 +31,10 @@ const MAX_LINE: u64 = 1024 * 1024;
 /// 0700 directory); the bound keeps a runaway client of theirs from exhausting descriptors.
 const MAX_CONNECTIONS: usize = 128;
 
+/// How long a new connection may take to say `hello`; a connection that says nothing gives
+/// its slot back.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long a response may wait for a client that does not read.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -131,7 +135,16 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     let mut greeted = false;
     loop {
         let mut line = String::new();
-        let read = (&mut reader).take(MAX_LINE + 1).read_line(&mut line).await;
+        let mut limited = (&mut reader).take(MAX_LINE + 1);
+        let reading = limited.read_line(&mut line);
+        let read = if greeted {
+            reading.await
+        } else {
+            match tokio::time::timeout(HELLO_TIMEOUT, reading).await {
+                Ok(read) => read,
+                Err(_) => return,
+            }
+        };
         let (response, after) = match read {
             Ok(0) | Err(_) => return,
             Ok(_) if !line.ends_with('\n') => (

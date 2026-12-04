@@ -120,8 +120,8 @@ impl Client {
     /// it speaks another protocol version; [`ClientError::Unsafe`] when the state directory or
     /// the socket is open to other users.
     pub fn connect(state: &StateDir, client: &str) -> Result<Self, ClientError> {
+        check_private(state)?;
         let socket = state.socket();
-        check_private(state.root(), &socket)?;
         let stream = UnixStream::connect(&socket).map_err(|e| unreachable(&socket, &e))?;
         stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
         let mut this = Self {
@@ -135,6 +135,16 @@ impl Client {
             client: format!("descant {} ({client})", env!("CARGO_PKG_VERSION")),
         };
         let answer: HelloResult = this.call(Call::Hello(hello))?;
+        if answer.protocol != PROTOCOL_VERSION {
+            return Err(ClientError::refused(
+                Refusal::VersionMismatch,
+                format!(
+                    "the daemon speaks protocol {} and this client {PROTOCOL_VERSION}; use the \
+                     same Descant version for both (restart the daemon after an upgrade)",
+                    answer.protocol
+                ),
+            ));
+        }
         this.daemon = answer.daemon;
         Ok(this)
     }
@@ -222,10 +232,15 @@ impl Client {
     }
 }
 
-/// Only the user can have put the socket there: the state directory is a real directory and,
-/// like the socket, open to no other user. A missing one is left to `connect` to report.
-fn check_private(root: &Path, socket: &Path) -> Result<(), ClientError> {
-    for (path, want_dir) in [(root, true), (socket, false)] {
+/// Checks that only the user can have put anything in the state directory: it is a real
+/// directory and, like the socket, open to no other user. A missing one passes; `connect`
+/// then reports the daemon unreachable.
+///
+/// # Errors
+///
+/// [`ClientError::Unsafe`] naming the path and the fix.
+pub fn check_private(state: &StateDir) -> Result<(), ClientError> {
+    for (path, want_dir) in [(state.root(), true), (state.socket().as_path(), false)] {
         let Ok(meta) = std::fs::symlink_metadata(path) else {
             return Ok(());
         };
