@@ -24,7 +24,13 @@ impl Home {
     /// Runs `descant`, and fails the test if it has not exited within 30 seconds (a `daemon
     /// run` that should have refused would otherwise run on).
     fn descant(&self, args: &[&str]) -> Output {
+        self.descant_in(Path::new("."), args)
+    }
+
+    /// [`Home::descant`] with `dir` as the working directory.
+    fn descant_in(&self, dir: &Path, args: &[&str]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_descant"))
+            .current_dir(dir)
             .args(args)
             .env("DESCANT_STATE_DIR", &self.state)
             .stdout(Stdio::piped())
@@ -393,4 +399,35 @@ fn a_state_directory_under_a_directory_others_can_change_is_refused() {
     let out = run(&["daemon", "start"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(run(&["daemon", "stop"]).status.success());
+}
+
+#[test]
+fn a_link_or_a_relative_path_does_not_hide_a_directory_others_can_change() {
+    let home = Home::new();
+    let top = home.state.parent().unwrap().to_owned();
+    let private = top.join("private");
+    std::fs::create_dir(&private).unwrap();
+    let open = top.join("open");
+    std::fs::create_dir(&open).unwrap();
+    chmod(&open, 0o777);
+    // A link in a directory others can change, pointing at a private one.
+    std::os::unix::fs::symlink(&private, open.join("link")).unwrap();
+
+    let mut through_link = Home::new();
+    through_link.state = open.join("link").join("state");
+    let said = through_link.refused(&["daemon", "run"]);
+    assert!(said.contains("can be changed by another user"), "{said}");
+
+    let mut relative = Home::new();
+    relative.state = PathBuf::from("state");
+    let out = relative.descant_in(&open, &["daemon", "run"]);
+    assert!(
+        !out.status.success(),
+        "a relative path under {open:?} was accepted"
+    );
+    assert!(
+        stderr(&out).contains("can be changed by another user"),
+        "{}",
+        stderr(&out)
+    );
 }

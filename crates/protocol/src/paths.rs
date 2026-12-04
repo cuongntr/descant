@@ -82,21 +82,22 @@ impl StateDir {
     /// [`UnsafeState`] naming the path and what is wrong with it.
     pub fn check_private(&self) -> Result<(), UnsafeState> {
         let me = rustix::process::geteuid().as_raw();
-        let existing = self.root.ancestors().skip(1).find(|dir| dir.is_dir());
-        if let Some(existing) = existing {
-            let real = fs::canonicalize(existing).map_err(|e| unsafe_io(existing, &e))?;
+        // Every directory a lookup of the root passes through: each directory of its absolute
+        // path as written, resolved, with every directory above where it resolves to. A link is
+        // checked through the directory it sits in, which is itself on the written path.
+        // Whoever can change any of them could redirect the lookup.
+        let absolute = if self.root.is_absolute() {
+            self.root.clone()
+        } else {
+            let here = std::env::current_dir().map_err(|e| unsafe_io(Path::new("."), &e))?;
+            here.join(&self.root)
+        };
+        let mut checked = std::collections::BTreeSet::new();
+        for written in absolute.ancestors().skip(1).filter(|dir| dir.is_dir()) {
+            let real = fs::canonicalize(written).map_err(|e| unsafe_io(written, &e))?;
             for dir in real.ancestors() {
-                let meta = fs::metadata(dir).map_err(|e| unsafe_io(dir, &e))?;
-                let others_write = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
-                if (meta.uid() != me && meta.uid() != 0) || others_write {
-                    return Err(UnsafeState(format!(
-                        "{} above the state directory can be changed by another user (owner \
-                         {}, mode {:o}); keep Descant's state under a directory only you can \
-                         change, or set DESCANT_STATE_DIR",
-                        dir.display(),
-                        meta.uid(),
-                        meta.mode() & 0o7777
-                    )));
+                if checked.insert(dir.to_owned()) {
+                    check_above(dir, me)?;
                 }
             }
         }
@@ -152,6 +153,23 @@ impl StateDir {
     pub fn human_credential(&self) -> PathBuf {
         self.root.join("human.credential")
     }
+}
+
+/// A directory above the state directory: this user's or root's, and writable by no one else
+/// unless it is sticky.
+fn check_above(dir: &Path, me: u32) -> Result<(), UnsafeState> {
+    let meta = fs::metadata(dir).map_err(|e| unsafe_io(dir, &e))?;
+    let others_write = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
+    if (meta.uid() == me || meta.uid() == 0) && !others_write {
+        return Ok(());
+    }
+    Err(UnsafeState(format!(
+        "{} above the state directory can be changed by another user (owner {}, mode {:o}); \
+         keep Descant's state under a directory only you can change, or set DESCANT_STATE_DIR",
+        dir.display(),
+        meta.uid(),
+        meta.mode() & 0o7777
+    )))
 }
 
 fn unsafe_io(path: &Path, e: &std::io::Error) -> UnsafeState {
