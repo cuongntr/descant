@@ -93,6 +93,9 @@ pub fn run(state: &StateDir) -> Result<(), DaemonError> {
     // joining it closes the store. Only then is the lock let go.
     drop(runtime);
     let _ = draining.writer.join();
+    // Then the socket file, which tells `daemon stop` the daemon is done, and last the lock;
+    // removing the socket after the lock could remove a new daemon's socket.
+    let _ = std::fs::remove_file(&draining.socket);
     drop(draining.lock);
     Ok(())
 }

@@ -63,10 +63,11 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
     loop {
         if let Ok(client) = Client::connect(state, "cli") {
             println!(
-                "the daemon is running (descant {}, pid {})",
-                client.daemon_version(),
-                child.id()
+                "the daemon is running (descant {})",
+                client.daemon_version()
             );
+            // Its pid is in `descant daemon status`: when two starts race, the daemon that
+            // answers may be the other one's child, not this one's.
             return Ok(());
         }
         if let Ok(Some(status)) = child.try_wait() {
@@ -103,7 +104,8 @@ pub(crate) fn stop(state: &StateDir) -> Result<(), String> {
     drop(client);
     let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
-        if gone(Client::connect(state, "cli")) {
+        // Gone once its socket file is: the daemon removes it after closing the store.
+        if gone(Client::connect(state, "cli")) && !state.socket().exists() {
             println!("the daemon stopped");
             return Ok(());
         }

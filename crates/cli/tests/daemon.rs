@@ -475,3 +475,13 @@ fn the_client_does_not_connect_where_the_state_directory_is_missing() {
     assert!(said.contains("daemon_unreachable"), "{said}");
     assert!(!home.state.exists());
 }
+
+#[test]
+fn a_start_right_after_a_stop_succeeds() {
+    let home = Home::new();
+    for _ in 0..5 {
+        home.ok(&["daemon", "start"]);
+        home.ok(&["daemon", "stop"]);
+    }
+    assert!(home.ok(&["daemon", "start"]).contains("is running"));
+}

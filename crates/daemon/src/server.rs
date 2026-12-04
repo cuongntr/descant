@@ -61,6 +61,7 @@ enum After {
 pub(crate) struct Draining {
     pub(crate) writer: JoinHandle<()>,
     pub(crate) lock: File,
+    pub(crate) socket: std::path::PathBuf,
 }
 
 /// Serves until `daemon.stop` or a signal.
@@ -106,10 +107,11 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
     }
 
     eprintln!("descant daemon: stopping");
-    let _ = std::fs::remove_file(&socket);
+    // The socket file stays until the store is closed: `daemon stop` waits for it to go.
     drop(listener);
     drop(shared);
     Ok(Draining {
+        socket,
         writer: writer_thread,
         lock,
     })
