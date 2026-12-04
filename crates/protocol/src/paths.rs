@@ -3,10 +3,11 @@
 //! `DESCANT_STATE_DIR` when set, else `$XDG_STATE_HOME/descant`, else
 //! `$HOME/.local/state/descant`, on Linux and macOS alike.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The state directory and the files in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,24 +83,14 @@ impl StateDir {
     /// [`UnsafeState`] naming the path and what is wrong with it.
     pub fn check_private(&self) -> Result<(), UnsafeState> {
         let me = rustix::process::geteuid().as_raw();
-        // Every directory a lookup of the root passes through: each directory of its absolute
-        // path as written, resolved, with every directory above where it resolves to. A link is
-        // checked through the directory it sits in, which is itself on the written path.
-        // Whoever can change any of them could redirect the lookup.
         let absolute = if self.root.is_absolute() {
             self.root.clone()
         } else {
             let here = std::env::current_dir().map_err(|e| unsafe_io(Path::new("."), &e))?;
             here.join(&self.root)
         };
-        let mut checked = std::collections::BTreeSet::new();
-        for written in absolute.ancestors().skip(1).filter(|dir| dir.is_dir()) {
-            let real = fs::canonicalize(written).map_err(|e| unsafe_io(written, &e))?;
-            for dir in real.ancestors() {
-                if checked.insert(dir.to_owned()) {
-                    check_above(dir, me)?;
-                }
-            }
+        if let Some(parent) = absolute.parent() {
+            walk_checked(parent, me)?;
         }
         for (path, what) in [(self.root.clone(), "directory"), (self.socket(), "socket")] {
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -155,6 +146,76 @@ impl StateDir {
     }
 }
 
+/// The most symbolic links one lookup follows, as Linux's own limit.
+const MAX_LINKS: u32 = 40;
+
+/// Looks `path` up one component at a time, as the kernel would, and checks everything the
+/// lookup depends on: every directory it passes through ([`check_above`]), and every symbolic
+/// link it follows, wherever it is found, which must be this user's or root's (in a sticky
+/// directory a link's owner can still replace it). With all of these unchangeable by others,
+/// the lookup cannot be redirected between the check and its use. A part that does not exist
+/// yet ends the walk.
+fn walk_checked(path: &Path, me: u32) -> Result<(), UnsafeState> {
+    // Each entry is one component, owned, so a link's target can be spliced in.
+    let mut pending: VecDeque<PathBuf> = path
+        .components()
+        .map(|c| PathBuf::from(c.as_os_str()))
+        .collect();
+    let mut here = PathBuf::from("/");
+    check_above(&here, me)?;
+    let mut links = 0;
+    loop {
+        let Some(part) = pending.pop_front() else {
+            return Ok(());
+        };
+        let Some(part) = part.components().next() else {
+            continue;
+        };
+        let name = match part {
+            Component::RootDir => {
+                here = PathBuf::from("/");
+                continue;
+            }
+            Component::CurDir | Component::Prefix(_) => continue,
+            Component::ParentDir => {
+                here.pop();
+                continue;
+            }
+            Component::Normal(name) => name,
+        };
+        let next = here.join(name);
+        let meta = match fs::symlink_metadata(&next) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(unsafe_io(&next, &e)),
+        };
+        if meta.file_type().is_symlink() {
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(UnsafeState(format!(
+                    "{} has too many links",
+                    path.display()
+                )));
+            }
+            if meta.uid() != me && meta.uid() != 0 {
+                return Err(UnsafeState(format!(
+                    "{} is a link of another user (owner {}), who could point it elsewhere; \
+                     keep Descant's state on a path only you can change",
+                    next.display(),
+                    meta.uid()
+                )));
+            }
+            let target = fs::read_link(&next).map_err(|e| unsafe_io(&next, &e))?;
+            for part in target.components().rev() {
+                pending.push_front(PathBuf::from(part.as_os_str()));
+            }
+            continue;
+        }
+        check_above(&next, me)?;
+        here = next;
+    }
+}
+
 /// A directory above the state directory: this user's or root's, and writable by no one else
 /// unless it is sticky.
 fn check_above(dir: &Path, me: u32) -> Result<(), UnsafeState> {
@@ -174,4 +235,54 @@ fn check_above(dir: &Path, me: u32) -> Result<(), UnsafeState> {
 
 fn unsafe_io(path: &Path, e: &std::io::Error) -> UnsafeState {
     UnsafeState(format!("cannot check {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::StateDir;
+
+    fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let top = tempfile::tempdir().unwrap();
+        let private = top.path().join("private");
+        let open = top.path().join("open");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::create_dir_all(open.join("deep")).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        (top, private, open)
+    }
+
+    fn refused(state: &StateDir) -> String {
+        state.check_private().unwrap_err().0
+    }
+
+    #[test]
+    fn a_link_reached_through_a_link_is_followed_and_checked() {
+        let (_top, private, open) = dirs();
+        symlink(private.join("l2"), private.join("l1")).unwrap();
+        symlink(open.join("deep"), private.join("l2")).unwrap();
+        let said = refused(&StateDir::at(private.join("l1").join("state")));
+        assert!(said.contains("open"), "{said}");
+    }
+
+    #[test]
+    fn dot_dot_after_a_link_goes_where_the_kernel_goes() {
+        let (_top, private, open) = dirs();
+        symlink(open.join("deep"), private.join("x")).unwrap();
+        // Lexically private/state, but the kernel resolves x/.. to open.
+        let said = refused(&StateDir::at(private.join("x").join("..").join("state")));
+        assert!(said.contains("open"), "{said}");
+    }
+
+    #[test]
+    fn links_of_this_user_between_private_directories_pass() {
+        let (top, private, _open) = dirs();
+        let other = top.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        symlink(&other, private.join("to_other")).unwrap();
+        StateDir::at(private.join("to_other").join("state"))
+            .check_private()
+            .unwrap();
+    }
 }
