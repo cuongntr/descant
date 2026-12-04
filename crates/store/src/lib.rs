@@ -25,7 +25,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
-pub use read::{Delivery, DeliveryOutcome, RecordEntry};
+pub use read::{Delivery, DeliveryOutcome, RecordEntry, Team};
 pub use schema::VERSION;
 
 /// The state database.
@@ -182,6 +182,20 @@ impl Store {
                 codec::record_kind_to_sql(kind),
                 detail,
             ),
+        )?;
+        Ok(())
+    }
+
+    /// Records the SHA-256 hash of the Human's credential, replacing any earlier one.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn set_human_credential_hash(&mut self, hash: &[u8; 32]) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO human (id, credential_hash) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET credential_hash = excluded.credential_hash",
+            [&hash[..]],
         )?;
         Ok(())
     }

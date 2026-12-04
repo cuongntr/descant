@@ -12,6 +12,14 @@ name = "descant"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+descant-client = { path = "../client" }
+descant-daemon = { path = "../daemon" }
+descant-protocol = { path = "../protocol" }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
 
 [lints]
 workspace = true

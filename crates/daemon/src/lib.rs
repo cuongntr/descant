@@ -1,1 +1,94 @@
 //! The async shell: socket server, writer task and delivery scheduler.
+//!
+//! [`run`] is `descant daemon run`: it takes the user's state directory, keeps one daemon per
+//! user with a lock, opens the store, makes sure the Human has a credential, and serves the
+//! control channel on the socket until `daemon.stop` or a signal.
+
+mod credential;
+mod server;
+mod state;
+mod writer;
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+use descant_protocol::StateDir;
+use descant_store::StoreError;
+
+/// Why the daemon would not start, or stopped.
+#[derive(Debug)]
+pub enum DaemonError {
+    /// A file or directory of the state directory is open to other users.
+    WiderPermissions {
+        /// The file or directory.
+        path: PathBuf,
+        /// Its permission bits.
+        mode: u32,
+    },
+    /// Another daemon of this user holds the lock.
+    AlreadyRunning,
+    /// The store refused to open or failed.
+    Store(StoreError),
+    /// A file operation failed.
+    Io {
+        /// What the daemon was doing.
+        doing: String,
+        /// Why it failed.
+        source: io::Error,
+    },
+}
+
+impl DaemonError {
+    pub(crate) fn io(doing: impl Into<String>) -> impl FnOnce(io::Error) -> Self {
+        let doing = doing.into();
+        move |source| Self::Io { doing, source }
+    }
+}
+
+impl fmt::Display for DaemonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WiderPermissions { path, mode } => write!(
+                f,
+                "{} is open to other users (mode {mode:o}); Descant keeps its state private: \
+                 run `chmod go-rwx {}` and start again",
+                path.display(),
+                path.display()
+            ),
+            Self::AlreadyRunning => f.write_str(
+                "a Descant daemon is already running for this user; stop it with \
+                 `descant daemon stop`",
+            ),
+            Self::Store(e) => write!(f, "the state database: {e}"),
+            Self::Io { doing, source } => write!(f, "{doing}: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for DaemonError {}
+
+impl From<StoreError> for DaemonError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+/// Runs the daemon in the calling thread until it is stopped.
+///
+/// # Errors
+///
+/// [`DaemonError`] when it cannot start, before it serves anything.
+pub fn run(state: &StateDir) -> Result<(), DaemonError> {
+    let prepared = state::prepare(state)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(DaemonError::io("starting the async runtime"))?;
+    let writer = runtime.block_on(server::serve(state, prepared))?;
+    // Dropping the runtime drops every connection and with them the writer's last handles;
+    // joining it closes the store before the process exits.
+    drop(runtime);
+    let _ = writer.join();
+    Ok(())
+}

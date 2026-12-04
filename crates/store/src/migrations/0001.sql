@@ -6,6 +6,12 @@ CREATE TABLE meta (
     value INTEGER NOT NULL
 ) STRICT;
 
+-- The Human is one principal across teams; its credential is held here, hashed (SHA-256).
+CREATE TABLE human (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    credential_hash BLOB NOT NULL CHECK (length(credential_hash) = 32)
+) STRICT;
+
 CREATE TABLE team (
     id    INTEGER PRIMARY KEY,
     name  TEXT NOT NULL UNIQUE,

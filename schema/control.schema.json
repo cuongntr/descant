@@ -1,0 +1,456 @@
+{
+  "protocol": 1,
+  "request": {
+    "$defs": {
+      "Authenticated": {
+        "description": "Params that carry the caller's credential, besides the method's own.",
+        "properties": {
+          "credential": {
+            "$ref": "#/$defs/Credential",
+            "description": "The caller's credential, read from its credential file."
+          }
+        },
+        "required": [
+          "credential"
+        ],
+        "type": "object"
+      },
+      "Authenticated2": {
+        "description": "Params that carry the caller's credential, besides the method's own.",
+        "properties": {
+          "body": {
+            "$ref": "#/$defs/MailText",
+            "description": "The mail's text."
+          },
+          "client_id": {
+            "description": "The sender's identifier for this mail, so that sending it again records it once.",
+            "type": "string"
+          },
+          "credential": {
+            "$ref": "#/$defs/Credential",
+            "description": "The caller's credential, read from its credential file."
+          },
+          "team": {
+            "description": "The team, by name; may be left out when the caller is in exactly one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "The recipient: a participant id or a role name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential",
+          "to",
+          "client_id",
+          "body"
+        ],
+        "type": "object"
+      },
+      "Credential": {
+        "description": "A participant's credential: 32 random bytes, written as 64 lowercase hex digits.",
+        "type": "string"
+      },
+      "Hello": {
+        "description": "The params of `hello`.",
+        "properties": {
+          "client": {
+            "description": "What the client is, for the daemon's record, such as `descant 0.1.0 (cli)`.",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "The client's [`PROTOCOL_VERSION`].",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "protocol",
+          "client"
+        ],
+        "type": "object"
+      },
+      "JsonRpc": {
+        "description": "The `\"jsonrpc\": \"2.0\"` member.",
+        "oneOf": [
+          {
+            "const": "2.0",
+            "description": "JSON-RPC 2.0.",
+            "type": "string"
+          }
+        ]
+      },
+      "MailText": {
+        "description": "A mail's text on the wire.",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "One request line.",
+    "oneOf": [
+      {
+        "description": "Opens a connection. Answered with [`HelloResult`].",
+        "properties": {
+          "method": {
+            "const": "hello",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Hello"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "The daemon's state. The Human only. Answered with [`DaemonStatus`].",
+        "properties": {
+          "method": {
+            "const": "daemon.status",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Authenticated"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Stops the daemon. The Human only. Answered with [`Stopping`].",
+        "properties": {
+          "method": {
+            "const": "daemon.stop",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Authenticated"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Sends a mail. Answered with [`SendResult`]. Served from FEAT-002/WP-007, which resolves\nteams and recipients; until then the daemon answers [`rpc_error::METHOD_NOT_FOUND`].",
+        "properties": {
+          "method": {
+            "const": "send",
+            "type": "string"
+          },
+          "params": {
+            "$ref": "#/$defs/Authenticated2"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "type": "object"
+      }
+    ],
+    "properties": {
+      "id": {
+        "description": "Chosen by the client; the response carries it back.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "jsonrpc": {
+        "$ref": "#/$defs/JsonRpc",
+        "description": "Always `\"2.0\"`."
+      }
+    },
+    "required": [
+      "jsonrpc",
+      "id"
+    ],
+    "title": "Request",
+    "type": "object"
+  },
+  "response": {
+    "$defs": {
+      "ErrorData": {
+        "description": "The `data` member of an error.",
+        "properties": {
+          "refusal": {
+            "$ref": "#/$defs/Refusal",
+            "description": "The stable reason."
+          }
+        },
+        "required": [
+          "refusal"
+        ],
+        "type": "object"
+      },
+      "ErrorObject": {
+        "description": "A JSON-RPC error.",
+        "properties": {
+          "code": {
+            "description": "[`REFUSAL_CODE`] for every refusal, else one of [`rpc_error`].",
+            "format": "int64",
+            "type": "integer"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ErrorData"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stable reason, for a refusal; absent for a JSON-RPC fault ([`rpc_error`])."
+          },
+          "message": {
+            "description": "What went wrong and how to fix it, in words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "JsonRpc": {
+        "description": "The `\"jsonrpc\": \"2.0\"` member.",
+        "oneOf": [
+          {
+            "const": "2.0",
+            "description": "JSON-RPC 2.0.",
+            "type": "string"
+          }
+        ]
+      },
+      "Refusal": {
+        "description": "Stable reasons a call is refused: the closed list of the FEAT-002 design (\"Agent tools\").\nAgents and scripts match on these; the message is for people. Adding one is a contract\nchange.",
+        "oneOf": [
+          {
+            "const": "daemon_unreachable",
+            "description": "No daemon answers on the socket. Reported by the client, never sent by a daemon.",
+            "type": "string"
+          },
+          {
+            "const": "version_mismatch",
+            "description": "The client speaks another protocol version than the daemon.",
+            "type": "string"
+          },
+          {
+            "const": "not_registered",
+            "description": "The credential belongs to no participant.",
+            "type": "string"
+          },
+          {
+            "const": "not_a_member",
+            "description": "The call names a team the caller is not in.",
+            "type": "string"
+          },
+          {
+            "const": "unknown_recipient",
+            "description": "No participant or role of the team matches the recipient.",
+            "type": "string"
+          },
+          {
+            "const": "ambiguous_recipient",
+            "description": "The recipient names a role that several participants hold.",
+            "type": "string"
+          },
+          {
+            "const": "unknown_role",
+            "description": "The score has no such role.",
+            "type": "string"
+          },
+          {
+            "const": "route_not_allowed",
+            "description": "The score does not let the sender message the recipient.",
+            "type": "string"
+          },
+          {
+            "const": "start_not_allowed",
+            "description": "The score does not let the caller start that role.",
+            "type": "string"
+          },
+          {
+            "const": "limit_reached",
+            "description": "A limit of the score or of Descant is reached.",
+            "type": "string"
+          },
+          {
+            "const": "client_id_reused",
+            "description": "The client identifier was used before for another mail.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "One response line.",
+    "oneOf": [
+      {
+        "description": "The method's result; its type is named in the doc of the [`Call`] variant.",
+        "properties": {
+          "result": true
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Why the call was refused.",
+        "properties": {
+          "error": {
+            "$ref": "#/$defs/ErrorObject"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      }
+    ],
+    "properties": {
+      "id": {
+        "description": "The request's id; `null` when the request could not be read.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "jsonrpc": {
+        "$ref": "#/$defs/JsonRpc",
+        "description": "Always `\"2.0\"`."
+      }
+    },
+    "required": [
+      "jsonrpc"
+    ],
+    "title": "Response",
+    "type": "object"
+  },
+  "results": {
+    "daemon.status": {
+      "$defs": {
+        "TeamSummary": {
+          "description": "One team in [`DaemonStatus`].",
+          "properties": {
+            "name": {
+              "description": "The team's name.",
+              "type": "string"
+            },
+            "score": {
+              "description": "The score it was founded from.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "score"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The result of `daemon.status`.",
+      "properties": {
+        "daemon": {
+          "description": "The daemon's own version.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "The daemon's process id.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "description": "The daemon's [`PROTOCOL_VERSION`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "teams": {
+          "description": "Every team the store holds.",
+          "items": {
+            "$ref": "#/$defs/TeamSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pid",
+        "daemon",
+        "protocol",
+        "teams"
+      ],
+      "title": "DaemonStatus",
+      "type": "object"
+    },
+    "daemon.stop": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The result of `daemon.stop`: the daemon stops after answering.",
+      "title": "Stopping",
+      "type": "object"
+    },
+    "hello": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The result of `hello`.",
+      "properties": {
+        "daemon": {
+          "description": "The daemon's own version.",
+          "type": "string"
+        },
+        "protocol": {
+          "description": "The daemon's [`PROTOCOL_VERSION`], equal to the client's.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol",
+        "daemon"
+      ],
+      "title": "HelloResult",
+      "type": "object"
+    },
+    "send": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The result of `send`.",
+      "properties": {
+        "mail": {
+          "description": "The mail's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repeated": {
+          "description": "The same mail was sent before with the same client identifier.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mail",
+        "repeated"
+      ],
+      "title": "SendResult",
+      "type": "object"
+    }
+  },
+  "title": "Descant control channel"
+}

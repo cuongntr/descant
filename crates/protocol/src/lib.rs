@@ -1,1 +1,326 @@
-//! Control-channel messages and the agent tool definitions, the source of the committed JSON Schema.
+//! The control channel (D-004): JSON-RPC 2.0, one JSON object per line, over a per-user Unix
+//! socket. These types are the source of the committed schema `schema/control.schema.json`
+//! (D-007); `tests/schema.rs` fails when the two differ.
+//!
+//! A connection opens with [`Call::Hello`], which carries the client's [`PROTOCOL_VERSION`];
+//! Phase 1 requires an exact match. Every later call carries a participant [`Credential`] in
+//! its params ([`Authenticated`]). A refused call is a JSON-RPC error whose `data.refusal` is a
+//! stable [`Refusal`] code; a line the daemon cannot serve is a plain JSON-RPC fault
+//! ([`rpc_error`]).
+
+mod paths;
+pub mod schema;
+mod secret;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub use paths::{StateDir, StateDirError};
+pub use secret::{Credential, MailText};
+
+/// The protocol version this build speaks. Client and daemon must be equal in Phase 1.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The JSON-RPC error code of every refusal; the reason is in `data.refusal`.
+pub const REFUSAL_CODE: i64 = -32000;
+
+/// The `"jsonrpc": "2.0"` member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum JsonRpc {
+    /// JSON-RPC 2.0.
+    #[serde(rename = "2.0")]
+    V2,
+}
+
+/// One request line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Request {
+    /// Always `"2.0"`.
+    pub jsonrpc: JsonRpc,
+    /// Chosen by the client; the response carries it back.
+    pub id: u64,
+    /// The method and its params.
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+/// Every method of the control channel, with its params. The daemon matches this enum
+/// exhaustively, so a new method cannot be added without a decision on how it is served.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "method", content = "params")]
+pub enum Call {
+    /// Opens a connection. Answered with [`HelloResult`].
+    #[serde(rename = "hello")]
+    Hello(Hello),
+    /// The daemon's state. The Human only. Answered with [`DaemonStatus`].
+    #[serde(rename = "daemon.status")]
+    DaemonStatus(Authenticated<NoArgs>),
+    /// Stops the daemon. The Human only. Answered with [`Stopping`].
+    #[serde(rename = "daemon.stop")]
+    DaemonStop(Authenticated<NoArgs>),
+    /// Sends a mail. Answered with [`SendResult`]. Served from FEAT-002/WP-007, which resolves
+    /// teams and recipients; until then the daemon answers [`rpc_error::METHOD_NOT_FOUND`].
+    #[serde(rename = "send")]
+    Send(Authenticated<SendArgs>),
+}
+
+impl Call {
+    /// The method name on the wire.
+    #[must_use]
+    pub fn method(&self) -> &'static str {
+        match self {
+            Self::Hello(_) => "hello",
+            Self::DaemonStatus(_) => "daemon.status",
+            Self::DaemonStop(_) => "daemon.stop",
+            Self::Send(_) => "send",
+        }
+    }
+}
+
+/// The params of `hello`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Hello {
+    /// The client's [`PROTOCOL_VERSION`].
+    pub protocol: u32,
+    /// What the client is, for the daemon's record, such as `descant 0.1.0 (cli)`.
+    pub client: String,
+}
+
+/// Params that carry the caller's credential, besides the method's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Authenticated<T> {
+    /// The caller's credential, read from its credential file.
+    pub credential: Credential,
+    /// The method's own params.
+    #[serde(flatten)]
+    pub args: T,
+}
+
+/// A method with no params of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct NoArgs {}
+
+/// The params of `send`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SendArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The recipient: a participant id or a role name.
+    pub to: String,
+    /// The sender's identifier for this mail, so that sending it again records it once.
+    pub client_id: String,
+    /// The mail's text.
+    pub body: MailText,
+}
+
+/// The result of `hello`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelloResult {
+    /// The daemon's [`PROTOCOL_VERSION`], equal to the client's.
+    pub protocol: u32,
+    /// The daemon's own version.
+    pub daemon: String,
+}
+
+/// The result of `daemon.status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonStatus {
+    /// The daemon's process id.
+    pub pid: u32,
+    /// The daemon's own version.
+    pub daemon: String,
+    /// The daemon's [`PROTOCOL_VERSION`].
+    pub protocol: u32,
+    /// Every team the store holds.
+    pub teams: Vec<TeamSummary>,
+}
+
+/// One team in [`DaemonStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamSummary {
+    /// The team's name.
+    pub name: String,
+    /// The score it was founded from.
+    pub score: String,
+}
+
+/// The result of `daemon.stop`: the daemon stops after answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Stopping {}
+
+/// The result of `send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SendResult {
+    /// The mail's id.
+    pub mail: u64,
+    /// The same mail was sent before with the same client identifier.
+    pub repeated: bool,
+}
+
+/// One response line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Response {
+    /// Always `"2.0"`.
+    pub jsonrpc: JsonRpc,
+    /// The request's id; `null` when the request could not be read.
+    pub id: Option<u64>,
+    /// The result or the error.
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+
+/// A response's result or error.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum Outcome {
+    /// The method's result; its type is named in the doc of the [`Call`] variant.
+    #[serde(rename = "result")]
+    Result(serde_json::Value),
+    /// Why the call was refused.
+    #[serde(rename = "error")]
+    Error(ErrorObject),
+}
+
+/// A JSON-RPC error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorObject {
+    /// [`REFUSAL_CODE`] for every refusal, else one of [`rpc_error`].
+    pub code: i64,
+    /// What went wrong and how to fix it, in words.
+    pub message: String,
+    /// The stable reason, for a refusal; absent for a JSON-RPC fault ([`rpc_error`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<ErrorData>,
+}
+
+/// The `data` member of an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorData {
+    /// The stable reason.
+    pub refusal: Refusal,
+}
+
+/// Stable reasons a call is refused: the closed list of the FEAT-002 design ("Agent tools").
+/// Agents and scripts match on these; the message is for people. Adding one is a contract
+/// change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// No daemon answers on the socket. Reported by the client, never sent by a daemon.
+    DaemonUnreachable,
+    /// The client speaks another protocol version than the daemon.
+    VersionMismatch,
+    /// The credential belongs to no participant.
+    NotRegistered,
+    /// The call names a team the caller is not in.
+    NotAMember,
+    /// No participant or role of the team matches the recipient.
+    UnknownRecipient,
+    /// The recipient names a role that several participants hold.
+    AmbiguousRecipient,
+    /// The score has no such role.
+    UnknownRole,
+    /// The score does not let the sender message the recipient.
+    RouteNotAllowed,
+    /// The score does not let the caller start that role.
+    StartNotAllowed,
+    /// A limit of the score or of Descant is reached.
+    LimitReached,
+    /// The client identifier was used before for another mail.
+    ClientIdReused,
+}
+
+impl Refusal {
+    /// Every refusal, in the order of the design's list.
+    pub const ALL: [Self; 11] = [
+        Self::DaemonUnreachable,
+        Self::VersionMismatch,
+        Self::NotRegistered,
+        Self::NotAMember,
+        Self::UnknownRecipient,
+        Self::AmbiguousRecipient,
+        Self::UnknownRole,
+        Self::RouteNotAllowed,
+        Self::StartNotAllowed,
+        Self::LimitReached,
+        Self::ClientIdReused,
+    ];
+
+    /// The code as it appears on the wire.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::DaemonUnreachable => "daemon_unreachable",
+            Self::VersionMismatch => "version_mismatch",
+            Self::NotRegistered => "not_registered",
+            Self::NotAMember => "not_a_member",
+            Self::UnknownRecipient => "unknown_recipient",
+            Self::AmbiguousRecipient => "ambiguous_recipient",
+            Self::UnknownRole => "unknown_role",
+            Self::RouteNotAllowed => "route_not_allowed",
+            Self::StartNotAllowed => "start_not_allowed",
+            Self::LimitReached => "limit_reached",
+            Self::ClientIdReused => "client_id_reused",
+        }
+    }
+}
+
+/// JSON-RPC's own error codes, for a line that is not a call this daemon can serve. These are
+/// faults of the client, not refusals, and carry no `data`.
+pub mod rpc_error {
+    /// The line is not JSON.
+    pub const PARSE: i64 = -32700;
+    /// The line is JSON but not a request of this protocol, or comes before `hello`.
+    pub const INVALID_REQUEST: i64 = -32600;
+    /// The method exists in the protocol but this daemon does not serve it yet.
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    /// The daemon failed while serving the call.
+    pub const INTERNAL: i64 = -32603;
+}
+
+impl Response {
+    /// A successful response.
+    ///
+    /// # Panics
+    ///
+    /// Never for the result types of this crate, which always serialize.
+    #[must_use]
+    pub fn result(id: u64, result: &impl Serialize) -> Self {
+        let value = serde_json::to_value(result).expect("protocol results serialize");
+        Self {
+            jsonrpc: JsonRpc::V2,
+            id: Some(id),
+            outcome: Outcome::Result(value),
+        }
+    }
+
+    /// A refusal.
+    #[must_use]
+    pub fn refused(id: Option<u64>, refusal: Refusal, message: impl Into<String>) -> Self {
+        let error = ErrorObject {
+            code: REFUSAL_CODE,
+            message: message.into(),
+            data: Some(ErrorData { refusal }),
+        };
+        Self {
+            jsonrpc: JsonRpc::V2,
+            id,
+            outcome: Outcome::Error(error),
+        }
+    }
+
+    /// A JSON-RPC fault: `code` is one of [`rpc_error`].
+    #[must_use]
+    pub fn fault(id: Option<u64>, code: i64, message: impl Into<String>) -> Self {
+        let error = ErrorObject {
+            code,
+            message: message.into(),
+            data: None,
+        };
+        Self {
+            jsonrpc: JsonRpc::V2,
+            id,
+            outcome: Outcome::Error(error),
+        }
+    }
+}

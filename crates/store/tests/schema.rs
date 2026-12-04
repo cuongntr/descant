@@ -172,3 +172,26 @@ fn constraints_hold_against_direct_sql() {
     assert!(refused("UPDATE record SET detail = 'y'"), "record updated");
     assert!(refused("DELETE FROM record"), "record deleted");
 }
+
+#[test]
+fn the_human_credential_hash_is_replaced_not_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("descant.db");
+    let mut store = descant_store::Store::open(&path).unwrap();
+    assert_eq!(store.human_credential_hash().unwrap(), None);
+    store.set_human_credential_hash(&[1; 32]).unwrap();
+    store.set_human_credential_hash(&[2; 32]).unwrap();
+    drop(store);
+    let store = descant_store::Store::open(&path).unwrap();
+    assert_eq!(store.human_credential_hash().unwrap(), Some([2; 32]));
+}
+
+#[test]
+fn teams_come_back_in_founding_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = descant_store::Store::open(&dir.path().join("descant.db")).unwrap();
+    store.create_team("b", "pair").unwrap();
+    store.create_team("a", "solo").unwrap();
+    let names: Vec<_> = store.teams().unwrap().into_iter().map(|t| t.name).collect();
+    assert_eq!(names, ["b", "a"]);
+}

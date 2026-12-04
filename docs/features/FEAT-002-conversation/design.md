@@ -314,7 +314,9 @@ its own prefix (Claude Code `mcp__descant__send`; Codex likewise; pi the extensi
 Refusal codes, closed and never renamed: `daemon_unreachable`, `version_mismatch`,
 `not_registered`, `not_a_member`, `unknown_recipient`, `ambiguous_recipient`, `unknown_role`,
 `route_not_allowed`, `start_not_allowed`, `limit_reached`, `client_id_reused`. Adding one is a
-contract change.
+contract change. A line that is not a call the daemon can serve (not JSON, not a request, a call
+before `hello`, a method not served yet) is answered with JSON-RPC's own error code and no
+refusal code: it is a fault of the client, not a decision about the caller.
 
 ### Enforcement
 
@@ -373,7 +375,7 @@ All are new; in Phase 1 every consumer ships in this repository, except the codi
 
 ## Data model and migration
 
-Tables: `team`, `participant` (role, kind, agent, credential hash, process id and start time,
+Tables: `human` (the Human's credential hash, one row), `team`, `participant` (role, kind, agent, credential hash, process id and start time,
 isolation level), `mail` (sender, recipient, body, client id unique per sender, state,
 redelivered), `turn` (participant, the agent's turn id, state), `delivery` (mail, turn, outcome),
 `record` (append-only team record: refusals, starts, stops), `meta` (schema version). Mail bodies

@@ -1,0 +1,249 @@
+//! The control channel: one task per connection, one JSON-RPC request per line.
+//!
+//! A connection must open with `hello` and the same [`PROTOCOL_VERSION`]; every later call is
+//! answered only once its credential is resolved. Each method is served in one exhaustive
+//! `match`, so a method cannot be added to the protocol without deciding how it is served.
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use descant_protocol::{
+    Authenticated, Call, DaemonStatus, HelloResult, PROTOCOL_VERSION, Refusal, Request, Response,
+    StateDir, Stopping, TeamSummary, rpc_error,
+};
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
+
+use crate::state::Prepared;
+use crate::writer::Writer;
+use crate::{DaemonError, credential};
+
+/// The longest request line the daemon reads; a longer one closes the connection.
+const MAX_LINE: u64 = 1024 * 1024;
+
+/// What every connection shares.
+#[derive(Debug)]
+struct Shared {
+    writer: Writer,
+    human: [u8; 32],
+    stop: watch::Sender<bool>,
+}
+
+/// What happens to a connection after a response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    Continue,
+    Close,
+    StopDaemon,
+}
+
+/// Serves until `daemon.stop` or a signal. Returns the writer's thread, which ends once the
+/// runtime has dropped every connection; the caller joins it so the store closes cleanly.
+pub(crate) async fn serve(
+    state: &StateDir,
+    prepared: Prepared,
+) -> Result<JoinHandle<()>, DaemonError> {
+    let Prepared { lock, store, human } = prepared;
+    let socket = state.socket();
+    // Holding the lock, this daemon is the only one: a socket file left here is stale.
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket)
+        .map_err(DaemonError::io(format!("binding {}", socket.display())))?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(DaemonError::io(format!("protecting {}", socket.display())))?;
+
+    let (writer, writer_thread) = Writer::start(store);
+    let (stop, mut stopped) = watch::channel(false);
+    let shared = Arc::new(Shared {
+        writer,
+        human,
+        stop,
+    });
+    let mut terminate =
+        signal(SignalKind::terminate()).map_err(DaemonError::io("listening for SIGTERM"))?;
+    let mut interrupt =
+        signal(SignalKind::interrupt()).map_err(DaemonError::io("listening for SIGINT"))?;
+    eprintln!(
+        "descant daemon {} (protocol {PROTOCOL_VERSION}, pid {}) serving on {}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        socket.display()
+    );
+
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    tokio::spawn(connection(stream, Arc::clone(&shared)));
+                }
+                Err(e) => eprintln!("descant daemon: accepting a connection failed: {e}"),
+            },
+            _ = stopped.changed() => break,
+            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break,
+        }
+    }
+
+    eprintln!("descant daemon: stopping");
+    let _ = std::fs::remove_file(&socket);
+    drop(listener);
+    drop(shared);
+    drop(lock);
+    Ok(writer_thread)
+}
+
+/// Serves one connection until the client closes it or breaks the protocol.
+async fn connection(stream: UnixStream, shared: Arc<Shared>) {
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    let mut greeted = false;
+    loop {
+        let mut line = String::new();
+        let read = (&mut reader).take(MAX_LINE + 1).read_line(&mut line).await;
+        let (response, after) = match read {
+            Ok(0) | Err(_) => return,
+            Ok(_) if !line.ends_with('\n') => (
+                Response::fault(None, rpc_error::INVALID_REQUEST, "request line too long"),
+                After::Close,
+            ),
+            Ok(_) => answer(&line, &mut greeted, &shared).await,
+        };
+        let mut text = serde_json::to_string(&response).expect("responses serialize");
+        text.push('\n');
+        if write.write_all(text.as_bytes()).await.is_err() {
+            return;
+        }
+        match after {
+            After::Continue => {}
+            After::Close => return,
+            After::StopDaemon => {
+                let _ = shared.stop.send(true);
+                return;
+            }
+        }
+    }
+}
+
+/// The response to one line, and what happens to the connection after it.
+async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, After) {
+    let value: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(e) => {
+            return (
+                Response::fault(None, rpc_error::PARSE, e.to_string()),
+                After::Close,
+            );
+        }
+    };
+    let id = value.get("id").and_then(Value::as_u64);
+    let request: Request = match serde_json::from_value(value) {
+        Ok(request) => request,
+        Err(e) => {
+            let message = format!("not a request of protocol {PROTOCOL_VERSION}: {e}");
+            return (
+                Response::fault(id, rpc_error::INVALID_REQUEST, message),
+                After::Continue,
+            );
+        }
+    };
+    let id = request.id;
+    match (request.call, *greeted) {
+        (Call::Hello(hello), false) => {
+            if hello.protocol == PROTOCOL_VERSION {
+                *greeted = true;
+                let result = HelloResult {
+                    protocol: PROTOCOL_VERSION,
+                    daemon: env!("CARGO_PKG_VERSION").to_owned(),
+                };
+                (Response::result(id, &result), After::Continue)
+            } else {
+                let message = format!(
+                    "this client speaks protocol {} and the daemon {PROTOCOL_VERSION}; use the \
+                     same Descant version for both (restart the daemon after an upgrade)",
+                    hello.protocol
+                );
+                (
+                    Response::refused(Some(id), Refusal::VersionMismatch, message),
+                    After::Close,
+                )
+            }
+        }
+        (Call::Hello(_), true) => {
+            let message = "hello was already said on this connection";
+            (
+                Response::fault(Some(id), rpc_error::INVALID_REQUEST, message),
+                After::Continue,
+            )
+        }
+        (_, false) => {
+            let message = "say hello first, with the protocol version";
+            (
+                Response::fault(Some(id), rpc_error::INVALID_REQUEST, message),
+                After::Close,
+            )
+        }
+        (call, true) => serve_call(id, call, shared).await,
+    }
+}
+
+/// Serves a call after `hello`. The exhaustive match is where each method's authorization is
+/// decided (proposed invariant 3).
+async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
+    let response = match call {
+        Call::Hello(_) => unreachable!("hello is answered before calls are served"),
+        Call::DaemonStatus(Authenticated { credential, .. }) => {
+            if !credential::matches(&credential, &shared.human) {
+                return (not_registered(id), After::Continue);
+            }
+            let teams = shared.writer.run(|store| store.teams()).await;
+            match teams {
+                Some(Ok(teams)) => Response::result(
+                    id,
+                    &DaemonStatus {
+                        pid: std::process::id(),
+                        daemon: env!("CARGO_PKG_VERSION").to_owned(),
+                        protocol: PROTOCOL_VERSION,
+                        teams: teams
+                            .into_iter()
+                            .map(|t| TeamSummary {
+                                name: t.name,
+                                score: t.score,
+                            })
+                            .collect(),
+                    },
+                ),
+                Some(Err(e)) => internal(id, &format!("the state database: {e}")),
+                None => internal(id, "the daemon is stopping"),
+            }
+        }
+        Call::DaemonStop(Authenticated { credential, .. }) => {
+            if credential::matches(&credential, &shared.human) {
+                return (Response::result(id, &Stopping {}), After::StopDaemon);
+            }
+            not_registered(id)
+        }
+        Call::Send(_) => Response::fault(
+            Some(id),
+            rpc_error::METHOD_NOT_FOUND,
+            "this daemon does not serve send yet",
+        ),
+    };
+    (response, After::Continue)
+}
+
+fn not_registered(id: u64) -> Response {
+    Response::refused(
+        Some(id),
+        Refusal::NotRegistered,
+        "the credential belongs to no participant",
+    )
+}
+
+fn internal(id: u64, message: &str) -> Response {
+    eprintln!("descant daemon: {message}");
+    Response::fault(Some(id), rpc_error::INTERNAL, message)
+}

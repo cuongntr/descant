@@ -25,6 +25,17 @@ pub struct RecordEntry {
     pub at: i64,
 }
 
+/// A team as the store holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Team {
+    /// Its id.
+    pub id: TeamId,
+    /// Its name, unique among the user's teams.
+    pub name: String,
+    /// The score it was founded from.
+    pub score: String,
+}
+
 /// How an offer of a mail in a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryOutcome {
@@ -282,6 +293,40 @@ impl Store {
                 detail: row.get(2)?,
                 at: row.get(3)?,
             })
+        })
+    }
+
+    /// Every team, in the order they were founded.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn teams(&self) -> Result<Vec<Team>, StoreError> {
+        all(
+            &self.conn,
+            "SELECT id, name, score FROM team ORDER BY id",
+            [],
+            |row| {
+                Ok(Team {
+                    id: TeamId::new(codec::id(row.get(0)?)?),
+                    name: row.get(1)?,
+                    score: row.get(2)?,
+                })
+            },
+        )
+    }
+
+    /// The SHA-256 hash of the Human's credential, once one was written.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn human_credential_hash(&self) -> Result<Option<[u8; 32]>, StoreError> {
+        let query = "SELECT credential_hash FROM human WHERE id = 1";
+        first(&self.conn, query, [], |row| {
+            let bytes: Vec<u8> = row.get(0)?;
+            <[u8; 32]>::try_from(bytes)
+                .map_err(|_| StoreError::Corrupt("a credential hash is not 32 bytes".into()))
         })
     }
 }

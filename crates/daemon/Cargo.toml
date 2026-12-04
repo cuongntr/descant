@@ -8,6 +8,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+descant-protocol = { path = "../protocol" }
+descant-store = { path = "../store" }
+getrandom = "0.4"
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "signal", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

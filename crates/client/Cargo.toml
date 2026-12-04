@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+descant-protocol = { path = "../protocol" }
+serde = "1"
+serde_json = "1"
 
 [lints]
 workspace = true
