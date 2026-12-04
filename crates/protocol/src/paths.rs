@@ -27,13 +27,33 @@ impl fmt::Display for StateDirError {
 
 impl std::error::Error for StateDirError {}
 
-/// The state directory, its socket, or a directory above it could be changed by another user.
+/// Why [`StateDir::check_private`] refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnsafeState(pub String);
+pub enum UnsafeState {
+    /// A part the caller required does not exist.
+    Missing(PathBuf),
+    /// The state directory, its socket, or a directory above it could be changed by another
+    /// user; the words say which and how to fix it.
+    Unsafe(String),
+}
+
+/// What [`StateDir::check_private`] requires to exist. What exists is always checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MustExist {
+    /// Nothing: before the state directory is created.
+    Nothing,
+    /// The state directory.
+    Directory,
+    /// The state directory and the socket: before a client connects.
+    Socket,
+}
 
 impl fmt::Display for UnsafeState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            Self::Missing(path) => write!(f, "{} does not exist", path.display()),
+            Self::Unsafe(what) => f.write_str(what),
+        }
     }
 }
 
@@ -75,13 +95,14 @@ impl StateDir {
     /// to root and only they can write it, unless it is sticky (like `/tmp`, where no one can
     /// rename another's entries); the state directory is a directory of this user's, 0700 or
     /// narrower; the socket, if there is one, is a socket of this user's, 0600 or narrower.
-    /// With that, nothing checked can be swapped between the check and its use. Parts that do
-    /// not exist yet pass.
+    /// With that, nothing checked can be swapped between the check and its use. A part that
+    /// does not exist passes unless `must_exist` requires it, in one lookup with the rest, so
+    /// that nothing can appear in its place between a check of existence and this one.
     ///
     /// # Errors
     ///
     /// [`UnsafeState`] naming the path and what is wrong with it.
-    pub fn check_private(&self) -> Result<(), UnsafeState> {
+    pub fn check_private(&self, must_exist: MustExist) -> Result<(), UnsafeState> {
         let me = rustix::process::geteuid().as_raw();
         let absolute = if self.root.is_absolute() {
             self.root.clone()
@@ -92,9 +113,19 @@ impl StateDir {
         if let Some(parent) = absolute.parent() {
             walk_checked(parent, me)?;
         }
-        for (path, what) in [(self.root.clone(), "directory"), (self.socket(), "socket")] {
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
+        let parts = [
+            (
+                self.root.clone(),
+                "directory",
+                must_exist != MustExist::Nothing,
+            ),
+            (self.socket(), "socket", must_exist == MustExist::Socket),
+        ];
+        for (path, what, required) in parts {
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(_) if required => return Err(UnsafeState::Missing(path)),
+                Err(_) => continue,
             };
             let kind = if what == "directory" {
                 meta.file_type().is_dir()
@@ -102,7 +133,7 @@ impl StateDir {
                 meta.file_type().is_socket()
             };
             if !kind || meta.uid() != me || meta.mode() & 0o077 != 0 {
-                return Err(UnsafeState(format!(
+                return Err(UnsafeState::Unsafe(format!(
                     "{} is not a private {what} of yours (owner {}, mode {:o}); if it is yours, \
                      run `chmod go-rwx {}`",
                     path.display(),
@@ -192,13 +223,13 @@ fn walk_checked(path: &Path, me: u32) -> Result<(), UnsafeState> {
         if meta.file_type().is_symlink() {
             links += 1;
             if links > MAX_LINKS {
-                return Err(UnsafeState(format!(
+                return Err(UnsafeState::Unsafe(format!(
                     "{} has too many links",
                     path.display()
                 )));
             }
             if meta.uid() != me && meta.uid() != 0 {
-                return Err(UnsafeState(format!(
+                return Err(UnsafeState::Unsafe(format!(
                     "{} is a link of another user (owner {}), who could point it elsewhere; \
                      keep Descant's state on a path only you can change",
                     next.display(),
@@ -224,7 +255,7 @@ fn check_above(dir: &Path, me: u32) -> Result<(), UnsafeState> {
     if (meta.uid() == me || meta.uid() == 0) && !others_write {
         return Ok(());
     }
-    Err(UnsafeState(format!(
+    Err(UnsafeState::Unsafe(format!(
         "{} above the state directory can be changed by another user (owner {}, mode {:o}); \
          keep Descant's state under a directory only you can change, or set DESCANT_STATE_DIR",
         dir.display(),
@@ -234,14 +265,14 @@ fn check_above(dir: &Path, me: u32) -> Result<(), UnsafeState> {
 }
 
 fn unsafe_io(path: &Path, e: &std::io::Error) -> UnsafeState {
-    UnsafeState(format!("cannot check {}: {e}", path.display()))
+    UnsafeState::Unsafe(format!("cannot check {}: {e}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    use super::StateDir;
+    use super::{MustExist, StateDir};
 
     fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let top = tempfile::tempdir().unwrap();
@@ -254,7 +285,10 @@ mod tests {
     }
 
     fn refused(state: &StateDir) -> String {
-        state.check_private().unwrap_err().0
+        state
+            .check_private(MustExist::Nothing)
+            .unwrap_err()
+            .to_string()
     }
 
     #[test]
@@ -282,7 +316,25 @@ mod tests {
         std::fs::create_dir(&other).unwrap();
         symlink(&other, private.join("to_other")).unwrap();
         StateDir::at(private.join("to_other").join("state"))
-            .check_private()
+            .check_private(MustExist::Nothing)
             .unwrap();
+    }
+
+    #[test]
+    fn what_must_exist_is_checked_in_the_same_lookup() {
+        let (_top, private, _open) = dirs();
+        let state = StateDir::at(private.join("state"));
+        assert!(state.check_private(MustExist::Nothing).is_ok());
+        assert_eq!(
+            state.check_private(MustExist::Directory),
+            Err(super::UnsafeState::Missing(private.join("state")))
+        );
+        std::fs::create_dir(state.root()).unwrap();
+        std::fs::set_permissions(state.root(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(state.check_private(MustExist::Directory).is_ok());
+        assert_eq!(
+            state.check_private(MustExist::Socket),
+            Err(super::UnsafeState::Missing(state.socket()))
+        );
     }
 }

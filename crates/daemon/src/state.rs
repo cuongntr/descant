@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use descant_protocol::StateDir;
+use descant_protocol::{MustExist, StateDir};
 use descant_store::Store;
 
 use crate::DaemonError;
@@ -26,14 +26,14 @@ const OTHERS: u32 = 0o077;
 
 pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     // Checked before anything is created under it, and again once the directory exists.
-    let check = || {
+    let check = |must_exist| {
         state
-            .check_private()
+            .check_private(must_exist)
             .map_err(|e| DaemonError::Unsafe(e.to_string()))
     };
-    check()?;
+    check(MustExist::Nothing)?;
     private_dir(state.root())?;
-    check()?;
+    check(MustExist::Directory)?;
     let lock = lock(&state.lock())?;
     let database = state.database();
     for path in [

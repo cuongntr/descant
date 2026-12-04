@@ -11,8 +11,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use descant_protocol::{
-    Authenticated, Call, Credential, DaemonStatus, Hello, HelloResult, JsonRpc, NoArgs, Outcome,
-    PROTOCOL_VERSION, Refusal, Request, Response, SendArgs, SendResult, StateDir, Stopping,
+    Authenticated, Call, Credential, DaemonStatus, Hello, HelloResult, JsonRpc, MustExist, NoArgs,
+    Outcome, PROTOCOL_VERSION, Refusal, Request, Response, SendArgs, SendResult, StateDir,
+    Stopping, UnsafeState,
 };
 use serde::de::DeserializeOwned;
 
@@ -120,12 +121,16 @@ impl Client {
     /// the socket is open to other users.
     pub fn connect(state: &StateDir, client: &str) -> Result<Self, ClientError> {
         let socket = state.socket();
-        // Only a socket that exists and was checked, in a directory no one else can change, is
-        // connected to: nothing missing at the check can appear in its place afterwards.
-        if let Err(e) = std::fs::symlink_metadata(&socket) {
-            return Err(unreachable(&socket, &e));
+        // The socket must exist and pass, in the same lookup as the rest of the path: nothing
+        // missing at the check can appear in its place afterwards.
+        match state.check_private(MustExist::Socket) {
+            Ok(()) => {}
+            Err(UnsafeState::Missing(path)) => {
+                let e = io::Error::new(io::ErrorKind::NotFound, "no such file or directory");
+                return Err(unreachable(&path, &e));
+            }
+            Err(e @ UnsafeState::Unsafe(_)) => return Err(ClientError::Unsafe(e.to_string())),
         }
-        check_private(state)?;
         let stream = UnixStream::connect(&socket).map_err(|e| unreachable(&socket, &e))?;
         stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
         let mut this = Self {
@@ -234,18 +239,6 @@ impl Client {
             }),
         }
     }
-}
-
-/// Checks the state directory before anything is sent to whatever answers on its socket
-/// ([`StateDir::check_private`]).
-///
-/// # Errors
-///
-/// [`ClientError::Unsafe`] naming the path and the fix.
-pub fn check_private(state: &StateDir) -> Result<(), ClientError> {
-    state
-        .check_private()
-        .map_err(|e| ClientError::Unsafe(e.to_string()))
 }
 
 fn authenticated<T>(credential: &Credential, args: T) -> Authenticated<T> {

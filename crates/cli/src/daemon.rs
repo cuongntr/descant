@@ -8,8 +8,8 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use descant_client::{Client, ClientError, check_private, read_credential};
-use descant_protocol::{Refusal, StateDir};
+use descant_client::{Client, ClientError, read_credential};
+use descant_protocol::{MustExist, Refusal, StateDir};
 
 /// How long `start` and `stop` wait for the daemon to answer or to go.
 const WAIT: Duration = Duration::from_secs(10);
@@ -36,7 +36,9 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
     }
     // Nothing is written there before the directory is known to be the user's alone; then a
     // log that is not a plain file (a link placed earlier) is refused, not followed.
-    check_private(state).map_err(|e| e.to_string())?;
+    state
+        .check_private(MustExist::Directory)
+        .map_err(|e| format!("refusing to start the daemon: {e}"))?;
     let log_path = state.log();
     if fs::symlink_metadata(&log_path).is_ok_and(|meta| !meta.file_type().is_file()) {
         return Err(format!(
