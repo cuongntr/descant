@@ -429,8 +429,9 @@ data and which any later connection rebuilds.
   daemon, the workspace and its dependency direction, the mail lifecycle and its delivery
   semantics, credentials, and how each agent runs as a worker.
 - `docs/invariants.md` is created with these invariants, numbered there:
-  1. mail is acknowledged only by a completed turn of the turn it was offered in (the write path
-     takes only a `Batch`, applied by the store's write rule; lifecycle property tests; transcript tests);
+  1. mail is acknowledged only by a completed turn of the turn it was offered in (after a mail's
+     first row, `MailRow::recorded`, the write path takes only a `Batch`, applied by the store's
+     write rule; lifecycle property tests; transcript tests);
   2. every mail is committed before any delivery (scheduler reads committed rows only; crash tests);
   3. every control-channel method has an authorization decision (exhaustive match);
   4. crate dependencies point one way and `domain` has no I/O (`cargo xtask verify`);
