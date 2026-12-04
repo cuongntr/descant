@@ -1,12 +1,12 @@
 //! The state directory: private permissions, one daemon per state directory (so per user), the store and the Human's
 //! credential, all settled before the socket is bound.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use descant_protocol::{MustExist, StateDir};
+use descant_protocol::StateDir;
 use descant_store::Store;
 
 use crate::DaemonError;
@@ -25,15 +25,10 @@ pub(crate) struct Prepared {
 const OTHERS: u32 = 0o077;
 
 pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
-    // Checked before anything is created under it, and again once the directory exists.
-    let check = |must_exist| {
-        state
-            .check_private(must_exist)
-            .map_err(|e| DaemonError::Unsafe(e.to_string()))
-    };
-    check(MustExist::Nothing)?;
-    private_dir(state.root())?;
-    check(MustExist::Directory)?;
+    // Every directory made on the way is made inside one already checked.
+    state
+        .create_private()
+        .map_err(|e| DaemonError::Unsafe(e.to_string()))?;
     let lock = lock(&state.lock())?;
     let database = state.database();
     for path in [
@@ -54,19 +49,6 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     let mut store = Store::open(&database)?;
     let human = credential::human(&state.human_credential(), &mut store)?;
     Ok(Prepared { lock, store, human })
-}
-
-/// Creates the directory 0700, or checks that an existing one is not wider.
-fn private_dir(root: &Path) -> Result<(), DaemonError> {
-    if let Some(parent) = root.parent() {
-        fs::create_dir_all(parent)
-            .map_err(DaemonError::io(format!("creating {}", parent.display())))?;
-    }
-    match DirBuilder::new().mode(0o700).create(root) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => refuse_wider(root),
-        Err(e) => Err(DaemonError::io(format!("creating {}", root.display()))(e)),
-    }
 }
 
 /// Takes the exclusive lock that keeps one daemon per state directory, and writes this process's id into

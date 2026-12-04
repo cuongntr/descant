@@ -5,8 +5,8 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::fs;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 /// The state directory and the files in it.
@@ -104,14 +104,14 @@ impl StateDir {
     /// [`UnsafeState`] naming the path and what is wrong with it.
     pub fn check_private(&self, must_exist: MustExist) -> Result<(), UnsafeState> {
         let me = rustix::process::geteuid().as_raw();
-        let absolute = if self.root.is_absolute() {
-            self.root.clone()
-        } else {
-            let here = std::env::current_dir().map_err(|e| unsafe_io(Path::new("."), &e))?;
-            here.join(&self.root)
-        };
+        let absolute = self.absolute()?;
         if let Some(parent) = absolute.parent() {
-            walk_checked(parent, me, must_exist == MustExist::Nothing)?;
+            let missing = if must_exist == MustExist::Nothing {
+                Missing::Allow
+            } else {
+                Missing::Refuse
+            };
+            walk_checked(parent, me, missing)?;
         }
         let parts = [
             (
@@ -146,6 +146,26 @@ impl StateDir {
         Ok(())
     }
 
+    /// Creates the state directory, and any directory above it that is missing, each 0700 and
+    /// each in a directory checked first, then checks it as [`MustExist::Directory`].
+    ///
+    /// # Errors
+    ///
+    /// [`UnsafeState`] as [`StateDir::check_private`], or when a directory cannot be made.
+    pub fn create_private(&self) -> Result<(), UnsafeState> {
+        let me = rustix::process::geteuid().as_raw();
+        walk_checked(&self.absolute()?, me, Missing::Create)?;
+        self.check_private(MustExist::Directory)
+    }
+
+    fn absolute(&self) -> Result<PathBuf, UnsafeState> {
+        if self.root.is_absolute() {
+            return Ok(self.root.clone());
+        }
+        let here = std::env::current_dir().map_err(|e| unsafe_io(Path::new("."), &e))?;
+        Ok(here.join(&self.root))
+    }
+
     /// The control channel's socket.
     #[must_use]
     pub fn socket(&self) -> PathBuf {
@@ -177,6 +197,14 @@ impl StateDir {
     }
 }
 
+/// What [`walk_checked`] does with a component that does not exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Allow,
+    Refuse,
+    Create,
+}
+
 /// The most symbolic links one lookup follows, as Linux's own limit.
 const MAX_LINKS: u32 = 40;
 
@@ -185,9 +213,9 @@ const MAX_LINKS: u32 = 40;
 /// link it follows, wherever it is found, which must be this user's or root's (in a sticky
 /// directory a link's owner can still replace it). With all of these unchangeable by others,
 /// the lookup cannot be redirected between the check and its use. A part that does not exist
-/// ends the walk when `may_be_missing`, and is refused otherwise: a part created after the
-/// walk would not have been checked.
-fn walk_checked(path: &Path, me: u32, may_be_missing: bool) -> Result<(), UnsafeState> {
+/// ends the walk, is refused, or is created 0700 and walked on, as `missing` says: a part
+/// created by anyone after the walk would not have been checked.
+fn walk_checked(path: &Path, me: u32, missing: Missing) -> Result<(), UnsafeState> {
     // Each entry is one component, owned, so a link's target can be spliced in.
     let mut pending: VecDeque<PathBuf> = path
         .components()
@@ -218,10 +246,21 @@ fn walk_checked(path: &Path, me: u32, may_be_missing: bool) -> Result<(), Unsafe
         let next = here.join(name);
         let meta = match fs::symlink_metadata(&next) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && may_be_missing => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(UnsafeState::Missing(next));
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match missing {
+                Missing::Allow => return Ok(()),
+                Missing::Refuse => return Err(UnsafeState::Missing(next)),
+                Missing::Create => {
+                    // Made in a directory just checked, which no one else can change, so it is
+                    // the directory made here that the walk goes on from.
+                    match DirBuilder::new().mode(0o700).create(&next) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(unsafe_io(&next, &e)),
+                    }
+                    pending.push_front(PathBuf::from(name));
+                    continue;
+                }
+            },
             Err(e) => return Err(unsafe_io(&next, &e)),
         };
         if meta.file_type().is_symlink() {
@@ -351,5 +390,26 @@ mod tests {
             state.check_private(MustExist::Socket),
             Err(super::UnsafeState::Missing(private.join("not_yet")))
         );
+    }
+
+    #[test]
+    fn creation_makes_each_missing_directory_private_and_follows_no_untrusted_path() {
+        let (_top, private, open) = dirs();
+        let state = StateDir::at(private.join("a").join("b").join("state"));
+        state.create_private().unwrap();
+        for dir in [
+            private.join("a"),
+            private.join("a/b"),
+            private.join("a/b/state"),
+        ] {
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", dir.display());
+        }
+
+        // A link in a directory others can change: nothing is made where it points.
+        symlink(&private, open.join("link")).unwrap();
+        let through = StateDir::at(open.join("link").join("made_here"));
+        assert!(through.create_private().is_err());
+        assert!(!private.join("made_here").exists());
     }
 }

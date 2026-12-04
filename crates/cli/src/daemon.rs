@@ -1,43 +1,37 @@
 //! `descant daemon start | stop | status`. Only these start or stop the daemon (FEAT-002
 //! design, "One binary, several roles"); `run` is the daemon itself.
 
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use descant_client::{Client, ClientError, read_credential};
-use descant_protocol::{MustExist, Refusal, StateDir};
+use descant_protocol::{Refusal, StateDir};
 
 /// How long `start` and `stop` wait for the daemon to answer or to go.
 const WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 
 pub(crate) fn start(state: &StateDir) -> Result<(), String> {
-    if let Ok(client) = Client::connect(state, "cli") {
-        println!(
-            "the daemon is already running (descant {})",
-            client.daemon_version()
-        );
-        return Ok(());
-    }
-    // The daemon checks the directory's permissions itself; this only makes a place for its
-    // log, private if it is new.
-    if let Some(parent) = state.root().parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("creating {}: {e}", parent.display()))?;
-    }
-    match DirBuilder::new().mode(0o700).create(state.root()) {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists => {
-            return Err(format!("creating {}: {e}", state.root().display()));
+    match Client::connect(state, "cli") {
+        Ok(client) => {
+            println!(
+                "the daemon is already running (descant {})",
+                client.daemon_version()
+            );
+            return Ok(());
         }
-        _ => {}
+        Err(e) if e.refusal() == Some(Refusal::DaemonUnreachable) => {}
+        Err(e) => return Err(e.to_string()),
     }
-    // Nothing is written there before the directory is known to be the user's alone; then a
-    // log that is not a plain file (a link placed earlier) is refused, not followed.
+    // A place for the daemon's log: the directory, made or checked so that nothing is written
+    // there before it is known to be the user's alone. A log that is not a plain file (a link
+    // placed earlier) is then refused, not followed.
     state
-        .check_private(MustExist::Directory)
+        .create_private()
         .map_err(|e| format!("refusing to start the daemon: {e}"))?;
     let log_path = state.log();
     if fs::symlink_metadata(&log_path).is_ok_and(|meta| !meta.file_type().is_file()) {

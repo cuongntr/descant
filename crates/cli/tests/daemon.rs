@@ -429,6 +429,10 @@ fn a_link_or_a_relative_path_does_not_hide_a_directory_others_can_change() {
     through_link.state = open.join("link").join("state");
     let said = through_link.refused(&["daemon", "run"]);
     assert!(said.contains("can be changed by another user"), "{said}");
+    let said = through_link.refused(&["daemon", "start"]);
+    assert!(said.contains("can be changed by another user"), "{said}");
+    // Nothing was made where the link points.
+    assert!(!private.join("state").exists());
 
     let mut relative = Home::new();
     relative.state = PathBuf::from("state");
