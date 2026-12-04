@@ -4,7 +4,6 @@ use descant_domain::mail::MailState;
 
 fn turn_row(row: &TurnRow) -> String {
     match row {
-        TurnRow::Absent => "absent".to_owned(),
         TurnRow::Open(agent) => format!("open {:?}", agent.as_ref().map(|a| a.as_str())),
         TurnRow::Completed => "completed".to_owned(),
         TurnRow::Unfinished(reason) => format!("unfinished {reason:?}"),
@@ -24,10 +23,10 @@ fn write(batch: &Batch) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(t) = batch.turn() {
         let (id, who) = (t.turn().get(), t.participant().get());
-        out.push(format!("{id} {who} {} -> {}", turn_row(t.previous()), turn_row(t.next())));
+        out.push(format!("{id} {who} {} -> {}", t.previous().map(turn_row).unwrap_or_default(), turn_row(t.next())));
     }
     for m in batch.mails() {
-        out.push(format!("{} {:?} -> {:?}", m.mail().get(), m.previous().map(mail_row), mail_row(m.next())));
+        out.push(format!("{} {:?} -> {:?}", m.mail().get(), mail_row(m.previous()), mail_row(m.next())));
     }
     out
 }

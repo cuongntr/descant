@@ -14,14 +14,14 @@
 //! The caller runs this inside a transaction and commits only on `Ok`; on `Err` the
 //! transaction is dropped and rolls back, so a refused batch changes nothing.
 
-use descant_domain::batch::{Batch, MailChange, Refused, TurnChange, TurnRow};
+use descant_domain::batch::{Batch, MailChange, MailRow, Refused, TurnChange, TurnRow};
 use descant_domain::ids::{MailId, ParticipantId, ParticipantKind};
-use descant_domain::mail::{Mail, MailState};
+use descant_domain::mail::MailState;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::codec::{self, sql};
 use crate::read;
-use crate::{NewMail, Sent, StoreError};
+use crate::{DeliveryOutcome, NewMail, Sent, StoreError};
 
 pub(crate) fn apply(conn: &Connection, batch: &Batch) -> Result<(), StoreError> {
     let opened = match batch.turn() {
@@ -42,32 +42,36 @@ pub(crate) fn apply(conn: &Connection, batch: &Batch) -> Result<(), StoreError> 
             return Err(Refused::PendingLeftBehind(MailId::new(codec::id(id)?)).into());
         }
     }
-    let stale: Option<i64> = conn
-        .prepare_cached(
-            "SELECT m.id FROM mail m JOIN turn t ON t.id = m.turn
-             WHERE m.state = 'offered' AND t.state != 'open' ORDER BY m.id LIMIT 1",
-        )?
-        .query_row([], |row| row.get(0))
-        .optional()?;
-    if let Some(id) = stale {
-        return Err(Refused::MailLeftOffered(MailId::new(codec::id(id)?)).into());
+    if let Some(id) = left_offered(conn, batch)? {
+        return Err(Refused::MailLeftOffered(id).into());
     }
     Ok(())
+}
+
+/// The first mail this batch leaves offered in a turn that is not open. Every earlier batch
+/// passed this check, and `domain` offers mail only in the batch that opens the turn, so only a
+/// batch that ends a turn can leave such a mail: one still offered in that turn.
+fn left_offered(conn: &Connection, batch: &Batch) -> Result<Option<MailId>, StoreError> {
+    match batch.turn() {
+        Some(change) if !matches!(change.next(), TurnRow::Open(_)) => {
+            Ok(read::offered_in(conn, change.turn())?
+                .first()
+                .map(descant_domain::mail::Mail::id))
+        }
+        Some(_) | None => Ok(None),
+    }
 }
 
 /// Checks and writes a turn change; returns the worker when it opens a turn.
 fn write_turn(conn: &Connection, change: &TurnChange) -> Result<Option<ParticipantId>, StoreError> {
     let current = read::turn_row(conn, change.turn())?;
-    let expected = match change.previous() {
-        TurnRow::Absent => None,
-        row @ (TurnRow::Open(_) | TurnRow::Completed | TurnRow::Unfinished(_)) => {
-            Some((change.participant(), row.clone()))
-        }
-    };
+    let expected = change
+        .previous()
+        .map(|row| (change.participant(), row.clone()));
     if current != expected {
         return Err(Refused::TurnRow(change.turn()).into());
     }
-    let (state, agent, reason) = codec::turn_to_sql(change.next())?;
+    let (state, agent, reason) = codec::turn_to_sql(change.next());
     let turn = sql(change.turn().get())?;
     if expected.is_some() {
         conn.prepare_cached(
@@ -95,30 +99,31 @@ fn write_turn(conn: &Connection, change: &TurnChange) -> Result<Option<Participa
 }
 
 fn write_mail(conn: &Connection, change: &MailChange) -> Result<(), StoreError> {
-    let Some(previous) = change.previous() else {
-        return Err(StoreError::RecordThroughSend);
-    };
-    if read::mail_row(conn, change.mail())? != Some(previous) {
+    if read::mail_row(conn, change.mail())? != Some(change.previous()) {
         return Err(Refused::MailRow(change.mail()).into());
     }
     let mail = sql(change.mail().get())?;
     let (state, turn, redelivered) = codec::mail_to_sql(change.next())?;
     conn.prepare_cached("UPDATE mail SET state = ?2, turn = ?3, redelivered = ?4 WHERE id = ?1")?
         .execute((mail, state, turn, redelivered))?;
-    match (previous.state, change.next().state) {
+    let ended = |turn: descant_domain::ids::TurnId, outcome| -> Result<(), StoreError> {
+        conn.prepare_cached("UPDATE delivery SET outcome = ?3 WHERE mail = ?1 AND turn = ?2")?
+            .execute((
+                mail,
+                sql(turn.get())?,
+                codec::delivery_outcome_to_sql(outcome),
+            ))?;
+        Ok(())
+    };
+    match (change.previous().state, change.next().state) {
         (_, MailState::Offered(t)) => {
             conn.prepare_cached("INSERT INTO delivery (mail, turn) VALUES (?1, ?2)")?
                 .execute((mail, sql(t.get())?))?;
         }
-        (MailState::Offered(t), MailState::Acknowledged(_) | MailState::Recorded) => {
-            let outcome = if change.next().state == MailState::Recorded {
-                "returned"
-            } else {
-                "acknowledged"
-            };
-            conn.prepare_cached("UPDATE delivery SET outcome = ?3 WHERE mail = ?1 AND turn = ?2")?
-                .execute((mail, sql(t.get())?, outcome))?;
+        (MailState::Offered(t), MailState::Acknowledged(_)) => {
+            ended(t, DeliveryOutcome::Acknowledged)?;
         }
+        (MailState::Offered(t), MailState::Recorded) => ended(t, DeliveryOutcome::Returned)?,
         (
             MailState::Recorded | MailState::Acknowledged(_),
             MailState::Recorded | MailState::Acknowledged(_),
@@ -152,31 +157,22 @@ pub(crate) fn send(conn: &Connection, new: &NewMail) -> Result<Sent, StoreError>
             Err(StoreError::ClientIdReused(id))
         };
     }
-    let next: i64 = conn.query_row("SELECT coalesce(max(id), 0) + 1 FROM mail", [], |row| {
-        row.get(0)
-    })?;
-    let id = MailId::new(codec::id(next)?);
-    let (_, batch) = Mail::record(id, new.recipient);
-    let [change] = batch.mails() else {
-        return Err(StoreError::Corrupt(
-            "a record batch with other than one mail".to_owned(),
-        ));
-    };
-    let (state, turn, redelivered) = codec::mail_to_sql(change.next())?;
+    let (state, turn, redelivered) = codec::mail_to_sql(MailRow::recorded(new.recipient))?;
     conn.prepare_cached(
-        "INSERT INTO mail (id, team, sender, recipient, client_id, body, state, turn, redelivered)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO mail (team, sender, recipient, client_id, body, state, turn, redelivered)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?
     .execute((
-        next,
         sql(new.team.get())?,
         sender,
-        sql(change.next().recipient.get())?,
+        sql(new.recipient.get())?,
         new.client_id.as_str(),
         new.body.as_str(),
         state,
         turn,
         redelivered,
     ))?;
-    Ok(Sent::Recorded(id))
+    Ok(Sent::Recorded(MailId::new(codec::id(
+        conn.last_insert_rowid(),
+    )?)))
 }

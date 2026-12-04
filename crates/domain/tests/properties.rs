@@ -154,8 +154,7 @@ impl World {
             Op::Record { to_worker } => {
                 self.next_mail += 1;
                 let to = if *to_worker { WORKER } else { HUMAN };
-                let (_, batch) = Mail::record(MailId::new(self.next_mail), to);
-                self.apply(&batch);
+                self.store.record(MailId::new(self.next_mail), to);
             }
             Op::Open => self.open_turn(&[]),
             Op::Bind => {

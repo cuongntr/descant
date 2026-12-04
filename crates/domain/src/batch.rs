@@ -1,8 +1,9 @@
 //! The one thing the store writes: a [`Batch`] of changes that `domain` decided together.
 //!
-//! Every change to mail or turns leaves `domain` inside a batch: recording a mail, opening a
-//! turn with the mail offered in it, binding the agent's turn id, and settling a turn with the
-//! mail it carried. The store applies a batch in **one transaction, all or nothing**, and applies
+//! Every change to existing mail or turns leaves `domain` inside a batch: opening a turn with
+//! the mail offered in it, binding the agent's turn id, and settling a turn with the mail it
+//! carried. A new mail is not a change: its first row is [`MailRow::recorded`], which the store
+//! writes with the mail's sender and text. The store applies a batch in **one transaction, all or nothing**, and applies
 //! each change only if the row still holds exactly the values the change names as its previous
 //! ones (compare-and-set). Values restored from the store can carry any content, so this is what
 //! stops a wrongly restored mail or turn from changing anything.
@@ -43,15 +44,13 @@ pub struct Batch {
 pub struct TurnChange {
     turn: TurnId,
     participant: ParticipantId,
-    previous: TurnRow,
+    previous: Option<TurnRow>,
     next: TurnRow,
 }
 
 /// A turn's row as the store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnRow {
-    /// No row exists for the turn.
-    Absent,
     /// The turn is open, bound to this agent identifier or to none.
     Open(Option<AgentTurnId>),
     /// The turn completed. Final.
@@ -64,7 +63,7 @@ pub enum TurnRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailChange {
     mail: MailId,
-    previous: Option<MailRow>,
+    previous: MailRow,
     next: MailRow,
 }
 
@@ -77,6 +76,18 @@ pub struct MailRow {
     pub state: MailState,
     /// Whether it was offered before in a turn that ended unfinished.
     pub redelivered: bool,
+}
+
+impl MailRow {
+    /// The first row of a new mail to `recipient`: recorded, never offered.
+    #[must_use]
+    pub const fn recorded(recipient: ParticipantId) -> Self {
+        Self {
+            recipient,
+            state: MailState::Recorded,
+            redelivered: false,
+        }
+    }
 }
 
 impl Batch {
@@ -101,7 +112,7 @@ impl TurnChange {
     pub(crate) fn new(
         turn: TurnId,
         participant: ParticipantId,
-        previous: TurnRow,
+        previous: Option<TurnRow>,
         next: TurnRow,
     ) -> Self {
         Self {
@@ -124,10 +135,11 @@ impl TurnChange {
         self.participant
     }
 
-    /// What the row must hold for the change to apply.
+    /// What the row must hold for the change to apply; `None` when the change opens the turn
+    /// and no row may exist yet.
     #[must_use]
-    pub fn previous(&self) -> &TurnRow {
-        &self.previous
+    pub fn previous(&self) -> Option<&TurnRow> {
+        self.previous.as_ref()
     }
 
     /// What the row holds afterwards.
@@ -138,7 +150,7 @@ impl TurnChange {
 }
 
 impl MailChange {
-    pub(crate) fn new(mail: MailId, previous: Option<MailRow>, next: MailRow) -> Self {
+    pub(crate) fn new(mail: MailId, previous: MailRow, next: MailRow) -> Self {
         Self {
             mail,
             previous,
@@ -152,10 +164,9 @@ impl MailChange {
         self.mail
     }
 
-    /// What the row must hold for the change to apply; `None` when the change records a new
-    /// mail and no row may exist yet.
+    /// What the row must hold for the change to apply.
     #[must_use]
-    pub fn previous(&self) -> Option<MailRow> {
+    pub fn previous(&self) -> MailRow {
         self.previous
     }
 

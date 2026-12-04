@@ -6,7 +6,7 @@ use descant_domain::ids::{AgentTurnId, ParticipantId, ParticipantKind, TurnId};
 use descant_domain::mail::MailState;
 use descant_domain::turn::{AbandonCause, Outcome, UnfinishedReason};
 
-use crate::{RecordKind, StoreError};
+use crate::{DeliveryOutcome, RecordKind, StoreError};
 
 /// An id as SQLite stores it.
 pub(crate) fn sql(id: u64) -> Result<i64, StoreError> {
@@ -86,16 +86,15 @@ pub(crate) fn mail_from_sql(
     })
 }
 
-/// A turn's columns: `(state, agent_turn, reason)`. `Absent` has none: it is no row.
+/// A turn's columns: `(state, agent_turn, reason)`.
 pub(crate) type TurnColumns = (&'static str, Option<String>, Option<&'static str>);
 
-pub(crate) fn turn_to_sql(row: &TurnRow) -> Result<TurnColumns, StoreError> {
-    Ok(match row {
-        TurnRow::Absent => return Err(StoreError::Corrupt("an absent turn as a row".to_owned())),
+pub(crate) fn turn_to_sql(row: &TurnRow) -> TurnColumns {
+    match row {
         TurnRow::Open(agent) => ("open", agent.as_ref().map(|a| a.as_str().to_owned()), None),
         TurnRow::Completed => ("completed", None, None),
         TurnRow::Unfinished(reason) => ("unfinished", None, Some(reason_to_sql(*reason))),
-    })
+    }
 }
 
 pub(crate) fn turn_from_sql(
@@ -134,4 +133,19 @@ fn reason_from_sql(text: &str) -> Result<UnfinishedReason, StoreError> {
         "abandoned:start_failed" => UnfinishedReason::Abandoned(AbandonCause::StartFailed),
         other => return Err(StoreError::Corrupt(format!("unfinished reason {other:?}"))),
     })
+}
+
+pub(crate) fn delivery_outcome_to_sql(outcome: DeliveryOutcome) -> &'static str {
+    match outcome {
+        DeliveryOutcome::Acknowledged => "acknowledged",
+        DeliveryOutcome::Returned => "returned",
+    }
+}
+
+pub(crate) fn delivery_outcome_from_sql(text: &str) -> Result<DeliveryOutcome, StoreError> {
+    match text {
+        "acknowledged" => Ok(DeliveryOutcome::Acknowledged),
+        "returned" => Ok(DeliveryOutcome::Returned),
+        other => Err(StoreError::Corrupt(format!("delivery outcome {other:?}"))),
+    }
 }

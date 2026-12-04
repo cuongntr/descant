@@ -9,5 +9,5 @@ fn main() {
         state: MailState::Acknowledged(TurnId::new(1)),
         redelivered: false,
     };
-    let _change = MailChange { mail: MailId::new(1), previous: None, next: row };
+    let _change = MailChange { mail: MailId::new(1), previous: row, next: row };
 }

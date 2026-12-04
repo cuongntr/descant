@@ -137,7 +137,7 @@ impl OpenTurn {
             participant,
             agent_turn: None,
         };
-        let change = TurnChange::new(id, participant, TurnRow::Absent, TurnRow::Open(None));
+        let change = TurnChange::new(id, participant, None, TurnRow::Open(None));
         Ok((turn, Batch::new(Some(change), offers)))
     }
 
@@ -217,7 +217,7 @@ impl OpenTurn {
     }
 
     fn change(&self, next: TurnRow) -> TurnChange {
-        let previous = TurnRow::Open(self.agent_turn.clone());
+        let previous = Some(TurnRow::Open(self.agent_turn.clone()));
         TurnChange::new(self.id, self.participant, previous, next)
     }
 }

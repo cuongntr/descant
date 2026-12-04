@@ -14,8 +14,6 @@ pub enum StoreError {
     ClientIdReused(MailId),
     /// The sender or recipient of a mail is not a participant of its team.
     NotInTeam,
-    /// A batch recorded a new mail; only `Store::send` records mail.
-    RecordThroughSend,
     /// The file was written by a newer Descant; it was not changed.
     NewerDatabase {
         /// The version in the file.
@@ -47,7 +45,6 @@ impl fmt::Display for StoreError {
                 write!(f, "client identifier already used for mail {}", first.get())
             }
             Self::NotInTeam => f.write_str("sender or recipient is not in the team"),
-            Self::RecordThroughSend => f.write_str("new mail is recorded only by send"),
             Self::NewerDatabase { found, supported } => write!(
                 f,
                 "the database is at version {found}, newer than this Descant ({supported})"

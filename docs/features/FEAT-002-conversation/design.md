@@ -199,10 +199,11 @@ recipient and body returns the first mail's id; with anything different it is re
 
 The guard has three layers:
 
-- **Types, on the write path.** Every change to mail or turns leaves `domain` as a
-  `domain::batch::Batch`: recording a mail; opening a turn together with the offer of the
-  worker's pending mail; binding the agent's turn id; ending a turn together with every mail
-  offered in it. `Batch` and the changes in it have private fields, so no code outside `domain`
+- **Types, on the write path.** Every change to recorded mail or to turns leaves `domain` as a
+  `domain::batch::Batch`: opening a turn together with the offer of the worker's pending mail;
+  binding the agent's turn id; ending a turn together with every mail offered in it. A new
+  mail's first row is `MailRow::recorded`, which the store's send writes with the sender and
+  text. `Batch` and the changes in it have private fields, so no code outside `domain`
   can build one, and the store reads them through accessors. `CompletedTurn` has private fields
   and only `OpenTurn::settle(reported_end)` makes one, when the end says completed and names the
   open turn (its agent turn id when bound, none when not); any other matching end makes an

@@ -1,23 +1,25 @@
 //! The daemon killed between the steps of a delivery (FEAT-002 design, "Mail lifecycle"): after
 //! the offer commit, after a failed write to the worker, and after the bind. Each time the
 //! process is killed with SIGKILL, and the state it leaves must be one from which the recovery
-//! rule ends the turn unfinished and returns its batch marked redelivered, after which the
+//! rule (`common::recover`, as the daemon does it on start) ends the turn unfinished and returns its batch marked redelivered, after which the
 //! next turn delivers it.
 //!
 //! The killed process is this test binary run again with `crash_helper` selected and the step
 //! in an environment variable.
+
+mod common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use descant_domain::batch::TurnRow;
-use descant_domain::ids::{AgentTurnId, ClientId, ParticipantId, ParticipantKind, TurnId};
-use descant_domain::mail::{Body, MailState};
+use descant_domain::ids::{AgentTurnId, ParticipantId, TurnId};
+use descant_domain::mail::MailState;
 use descant_domain::turn::{
     AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement, UnfinishedReason,
 };
-use descant_store::{NewMail, Store};
+use descant_store::Store;
 
 const STEP: &str = "DESCANT_TEST_CRASH_STEP";
 const DB: &str = "DESCANT_TEST_CRASH_DB";
@@ -65,28 +67,10 @@ fn crash_helper() {
 
 /// A team with the Human, one worker, and two mails to it, in a new file.
 fn setup() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("descant.db");
-    let mut store = Store::open(&path).unwrap();
-    let team = store.create_team("t", "lead-peer").unwrap();
-    let human = store
-        .add_participant(team, "human", ParticipantKind::Human)
-        .unwrap();
-    let worker = store
-        .add_participant(team, "lead", ParticipantKind::Worker)
-        .unwrap();
-    assert_eq!(worker, WORKER);
-    for n in 1..=2 {
-        let mail = NewMail {
-            team,
-            sender: human,
-            recipient: WORKER,
-            client_id: ClientId::new(format!("c-{n}")),
-            body: Body::new(format!("mail {n}")),
-        };
-        store.send(&mail).unwrap();
-    }
-    (dir, path)
+    let mut t = common::fixture();
+    assert_eq!(t.worker, WORKER);
+    t.send_to_worker(2);
+    (t.dir, t.path)
 }
 
 /// Runs the helper to `step`, kills it with SIGKILL once it is ready, and reopens the file.
@@ -131,12 +115,7 @@ fn recovers(mut store: Store, bound: Option<&str>) {
     );
     assert_eq!(store.offered_in(turn).unwrap().len(), 2);
 
-    assert_eq!(
-        store
-            .abandon_open_turns(AbandonCause::DaemonRestarted)
-            .unwrap(),
-        [turn]
-    );
+    assert_eq!(common::recover(&mut store), [turn]);
     let cause = UnfinishedReason::Abandoned(AbandonCause::DaemonRestarted);
     assert_eq!(turn_of(&store, turn), TurnRow::Unfinished(cause));
     let pending = store.pending_for(WORKER).unwrap();
@@ -193,9 +172,7 @@ fn killed_after_the_bind() {
 fn recovery_with_no_open_turn_changes_nothing() {
     let (_dir, path) = setup();
     let mut store = Store::open(&path).unwrap();
-    let ended = store
-        .abandon_open_turns(AbandonCause::DaemonRestarted)
-        .unwrap();
+    let ended = common::recover(&mut store);
     assert_eq!(ended, []);
     assert!(
         store

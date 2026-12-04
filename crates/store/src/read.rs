@@ -1,10 +1,13 @@
 //! Reads. Everything comes back as plain `domain` values or rows, which cannot be written back.
+//!
+//! The queries the waiting view and status depend on read through the partial indexes of open
+//! states (`mail_pending`, `mail_offered`, `turn_one_open`), so history does not slow them.
 
 use descant_domain::batch::{MailRow, TurnRow};
-use descant_domain::ids::{MailId, ParticipantId, ParticipantKind, TeamId, TurnId};
+use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, ParticipantKind, TeamId, TurnId};
 use descant_domain::mail::{Body, Mail};
 use descant_domain::turn::OpenTurn;
-use rusqlite::{Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Params, Row};
 
 use crate::codec::{self, sql};
 use crate::{RecordKind, Store, StoreError};
@@ -40,7 +43,30 @@ pub struct Delivery {
     pub outcome: Option<DeliveryOutcome>,
 }
 
-const MAIL_COLUMNS: &str = "id, recipient, state, turn, redelivered";
+/// Runs a query and decodes every row, stopping at the first error.
+fn all<T>(
+    conn: &Connection,
+    query: &str,
+    params: impl Params,
+    decode: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
+) -> Result<Vec<T>, StoreError> {
+    conn.prepare_cached(query)?
+        .query_and_then(params, decode)?
+        .collect()
+}
+
+/// Runs a query and decodes its first row, if any.
+fn first<T>(
+    conn: &Connection,
+    query: &str,
+    params: impl Params,
+    decode: impl FnMut(&Row<'_>) -> Result<T, StoreError>,
+) -> Result<Option<T>, StoreError> {
+    conn.prepare_cached(query)?
+        .query_and_then(params, decode)?
+        .next()
+        .transpose()
+}
 
 fn mail(row: &Row<'_>) -> Result<Mail, StoreError> {
     let state: String = row.get(2)?;
@@ -51,103 +77,75 @@ fn mail(row: &Row<'_>) -> Result<Mail, StoreError> {
     ))
 }
 
-fn mails(conn: &Connection, filter: &str, param: i64) -> Result<Vec<Mail>, StoreError> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {MAIL_COLUMNS} FROM mail WHERE {filter} ORDER BY id"
-    ))?;
-    let mut rows = stmt.query([param])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        out.push(mail(row)?);
-    }
-    Ok(out)
+fn open_turn(row: &Row<'_>) -> Result<OpenTurn, StoreError> {
+    let agent: Option<String> = row.get(2)?;
+    Ok(OpenTurn::restore(
+        TurnId::new(codec::id(row.get(0)?)?),
+        ParticipantId::new(codec::id(row.get(1)?)?),
+        agent.map(AgentTurnId::new),
+    ))
 }
 
 pub(crate) fn mail_row(conn: &Connection, id: MailId) -> Result<Option<MailRow>, StoreError> {
-    Ok(mails(conn, "id = ?1", sql(id.get())?)?
-        .first()
-        .map(Mail::row))
+    let query = "SELECT id, recipient, state, turn, redelivered FROM mail WHERE id = ?1";
+    Ok(first(conn, query, [sql(id.get())?], mail)?.map(|m| m.row()))
 }
 
 pub(crate) fn pending_for(conn: &Connection, p: ParticipantId) -> Result<Vec<Mail>, StoreError> {
-    mails(conn, "recipient = ?1 AND state = 'recorded'", sql(p.get())?)
+    let query = "SELECT id, recipient, state, turn, redelivered FROM mail
+                 WHERE recipient = ?1 AND state = 'recorded' ORDER BY id";
+    all(conn, query, [sql(p.get())?], mail)
 }
 
 pub(crate) fn offered_in(conn: &Connection, turn: TurnId) -> Result<Vec<Mail>, StoreError> {
-    mails(conn, "turn = ?1 AND state = 'offered'", sql(turn.get())?)
+    let query = "SELECT id, recipient, state, turn, redelivered FROM mail
+                 WHERE turn = ?1 AND state = 'offered' ORDER BY id";
+    all(conn, query, [sql(turn.get())?], mail)
 }
 
 pub(crate) fn turn_row(
     conn: &Connection,
     id: TurnId,
 ) -> Result<Option<(ParticipantId, TurnRow)>, StoreError> {
-    let found = conn
-        .prepare_cached("SELECT participant, state, agent_turn, reason FROM turn WHERE id = ?1")?
-        .query_row([sql(id.get())?], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })
-        .optional()?;
-    let Some((participant, state, agent, reason)) = found else {
-        return Ok(None);
-    };
-    let row = codec::turn_from_sql(&state, agent, reason.as_deref())?;
-    Ok(Some((ParticipantId::new(codec::id(participant)?), row)))
+    let query = "SELECT participant, state, agent_turn, reason FROM turn WHERE id = ?1";
+    first(conn, query, [sql(id.get())?], |row| {
+        let state: String = row.get(1)?;
+        let reason: Option<String> = row.get(3)?;
+        let turn = codec::turn_from_sql(&state, row.get(2)?, reason.as_deref())?;
+        Ok((ParticipantId::new(codec::id(row.get(0)?)?), turn))
+    })
 }
 
-fn open_turns_where(
-    conn: &Connection,
-    filter: &str,
-    param: i64,
-) -> Result<Vec<OpenTurn>, StoreError> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT id, participant, agent_turn FROM turn WHERE state = 'open' AND {filter} ORDER BY id"
-    ))?;
-    let mut rows = stmt.query([param])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        let agent: Option<String> = row.get(2)?;
-        out.push(OpenTurn::restore(
-            TurnId::new(codec::id(row.get(0)?)?),
-            ParticipantId::new(codec::id(row.get(1)?)?),
-            agent.map(descant_domain::ids::AgentTurnId::new),
-        ));
-    }
-    Ok(out)
-}
-
+/// Open turns, oldest first. No `ORDER BY` in SQL: with it SQLite scans every turn ever opened
+/// instead of the `turn_one_open` index; the few open ones are sorted here.
 pub(crate) fn open_turns(conn: &Connection) -> Result<Vec<OpenTurn>, StoreError> {
-    open_turns_where(conn, "?1 = ?1", 0)
+    let query = "SELECT id, participant, agent_turn FROM turn WHERE state = 'open'";
+    let mut turns = all(conn, query, [], open_turn)?;
+    turns.sort_by_key(OpenTurn::id);
+    Ok(turns)
 }
 
 pub(crate) fn open_turn_of(
     conn: &Connection,
     p: ParticipantId,
 ) -> Result<Option<OpenTurn>, StoreError> {
-    Ok(open_turns_where(conn, "participant = ?1", sql(p.get())?)?.pop())
+    let query =
+        "SELECT id, participant, agent_turn FROM turn WHERE state = 'open' AND participant = ?1";
+    first(conn, query, [sql(p.get())?], open_turn)
 }
 
 pub(crate) fn participant_of(
     conn: &Connection,
     p: ParticipantId,
 ) -> Result<Option<(TeamId, ParticipantKind)>, StoreError> {
-    let found = conn
-        .prepare_cached("SELECT team, kind FROM participant WHERE id = ?1")?
-        .query_row([sql(p.get())?], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })
-        .optional()?;
-    let Some((team, kind)) = found else {
-        return Ok(None);
-    };
-    Ok(Some((
-        TeamId::new(codec::id(team)?),
-        codec::kind_from_sql(&kind)?,
-    )))
+    let query = "SELECT team, kind FROM participant WHERE id = ?1";
+    first(conn, query, [sql(p.get())?], |row| {
+        let kind: String = row.get(1)?;
+        Ok((
+            TeamId::new(codec::id(row.get(0)?)?),
+            codec::kind_from_sql(&kind)?,
+        ))
+    })
 }
 
 impl Store {
@@ -168,11 +166,8 @@ impl Store {
     pub fn body(&self, id: MailId) -> Result<Option<Body>, StoreError> {
         let text: Option<String> = self
             .conn
-            .query_row(
-                "SELECT body FROM mail WHERE id = ?1",
-                [sql(id.get())?],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT body FROM mail WHERE id = ?1")?
+            .query_row([sql(id.get())?], |row| row.get(0))
             .optional()?;
         Ok(text.map(Body::new))
     }
@@ -213,7 +208,8 @@ impl Store {
         open_turn_of(&self.conn, participant)
     }
 
-    /// Every open turn.
+    /// Every open turn, oldest first. On start the daemon ends each one unfinished
+    /// (FEAT-002 design, "Mail lifecycle").
     ///
     /// # Errors
     ///
@@ -229,11 +225,10 @@ impl Store {
     ///
     /// [`StoreError::Database`].
     pub fn next_turn_id(&self) -> Result<TurnId, StoreError> {
-        let next: i64 =
-            self.conn
-                .query_row("SELECT coalesce(max(id), 0) + 1 FROM turn", [], |row| {
-                    row.get(0)
-                })?;
+        let next: i64 = self
+            .conn
+            .prepare_cached("SELECT coalesce(max(id), 0) + 1 FROM turn")?
+            .query_row([], |row| row.get(0))?;
         Ok(TurnId::new(codec::id(next)?))
     }
 
@@ -255,27 +250,17 @@ impl Store {
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn deliveries(&self, mail: MailId) -> Result<Vec<Delivery>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT turn, outcome FROM delivery WHERE mail = ?1 ORDER BY seq")?;
-        let mut rows = stmt.query([sql(mail.get())?])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
+        let query = "SELECT turn, outcome FROM delivery WHERE mail = ?1 ORDER BY seq";
+        all(&self.conn, query, [sql(mail.get())?], |row| {
             let outcome: Option<String> = row.get(1)?;
-            let outcome = match outcome.as_deref() {
-                None => None,
-                Some("acknowledged") => Some(DeliveryOutcome::Acknowledged),
-                Some("returned") => Some(DeliveryOutcome::Returned),
-                Some(other) => {
-                    return Err(StoreError::Corrupt(format!("delivery outcome {other:?}")));
-                }
-            };
-            out.push(Delivery {
+            Ok(Delivery {
                 turn: TurnId::new(codec::id(row.get(0)?)?),
-                outcome,
-            });
-        }
-        Ok(out)
+                outcome: outcome
+                    .as_deref()
+                    .map(codec::delivery_outcome_from_sql)
+                    .transpose()?,
+            })
+        })
     }
 
     /// A team's record, oldest first.
@@ -284,15 +269,11 @@ impl Store {
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn records(&self, team: TeamId) -> Result<Vec<RecordEntry>, StoreError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT participant, kind, detail, at FROM record WHERE team = ?1 ORDER BY id",
-        )?;
-        let mut rows = stmt.query([sql(team.get())?])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
+        let query = "SELECT participant, kind, detail, at FROM record WHERE team = ?1 ORDER BY id";
+        all(&self.conn, query, [sql(team.get())?], |row| {
             let participant: Option<i64> = row.get(0)?;
             let kind: String = row.get(1)?;
-            out.push(RecordEntry {
+            Ok(RecordEntry {
                 participant: participant
                     .map(codec::id)
                     .transpose()?
@@ -300,8 +281,7 @@ impl Store {
                 kind: codec::record_kind_from_sql(&kind)?,
                 detail: row.get(2)?,
                 at: row.get(3)?,
-            });
-        }
-        Ok(out)
+            })
+        })
     }
 }

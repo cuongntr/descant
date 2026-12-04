@@ -25,9 +25,7 @@ fn end(outcome: Outcome, agent_turn: Option<&str>) -> ReportedEnd {
 fn with_offered_turn() -> (Store, OpenTurn) {
     let mut store = Store::default();
     for id in [1, 2] {
-        store
-            .apply(&Mail::record(MailId::new(id), WORKER).1)
-            .unwrap();
+        store.record(MailId::new(id), WORKER);
     }
     let pending = store.pending_for(WORKER);
     let (turn, batch) = OpenTurn::open(T10, WORKER, None, &pending).unwrap();
@@ -146,9 +144,7 @@ fn a_worker_has_at_most_one_open_turn() {
 #[test]
 fn a_mail_not_offered_in_the_turn_is_not_acknowledged_and_nothing_is() {
     let (mut store, turn) = with_offered_turn();
-    store
-        .apply(&Mail::record(MailId::new(3), WORKER).1)
-        .unwrap();
+    store.record(MailId::new(3), WORKER);
     let Settlement::Completed(proof) = turn.settle(&end(Outcome::Completed, None)) else {
         panic!("expected completed");
     };
@@ -177,7 +173,7 @@ fn ending_a_turn_while_mail_is_still_offered_in_it_is_refused() {
 #[test]
 fn the_human_has_no_turns() {
     let mut store = Store::default();
-    store.apply(&Mail::record(MailId::new(1), HUMAN).1).unwrap();
+    store.record(MailId::new(1), HUMAN);
     let pending = store.pending_for(HUMAN);
     let (_, batch) = OpenTurn::open(T10, HUMAN, None, &pending).unwrap();
     assert_eq!(store.apply(&batch), Err(Refused::NotAWorker(HUMAN)));
@@ -188,9 +184,7 @@ fn the_human_has_no_turns() {
 fn a_turn_opens_with_all_of_its_workers_pending_mail() {
     let mut store = Store::default();
     for id in [1, 2] {
-        store
-            .apply(&Mail::record(MailId::new(id), WORKER).1)
-            .unwrap();
+        store.record(MailId::new(id), WORKER);
     }
     let only_one = vec![store.mail(MailId::new(1))];
     let (_, batch) = OpenTurn::open(T10, WORKER, None, &only_one).unwrap();
@@ -207,16 +201,14 @@ fn a_turn_opens_with_all_of_its_workers_pending_mail() {
     // Mail recorded after the turn opened waits for the next turn.
     let (_, batch) = OpenTurn::open(T10, WORKER, None, &store.pending_for(WORKER)).unwrap();
     store.apply(&batch).unwrap();
-    store
-        .apply(&Mail::record(MailId::new(3), WORKER).1)
-        .unwrap();
+    store.record(MailId::new(3), WORKER);
     assert_eq!(store.mails[&MailId::new(3)].state, MailState::Recorded);
 }
 
 #[test]
 fn only_recorded_mail_for_the_turns_worker_is_offered() {
     let mut store = Store::default();
-    store.apply(&Mail::record(MailId::new(1), HUMAN).1).unwrap();
+    store.record(MailId::new(1), HUMAN);
     let theirs = store.mail(MailId::new(1));
     let refused = OpenTurn::open(T10, WORKER, None, &[theirs]).unwrap_err();
     assert_eq!(
@@ -302,7 +294,7 @@ fn a_proof_acknowledges_no_mail_offered_in_another_workers_turn() {
     let (mut store, turn) = with_offered_turn();
     let other = ParticipantId::new(3);
     let t20 = TurnId::new(20);
-    store.apply(&Mail::record(MailId::new(9), other).1).unwrap();
+    store.record(MailId::new(9), other);
     let (_, batch) = OpenTurn::open(t20, other, None, &store.pending_for(other)).unwrap();
     store.apply(&batch).unwrap();
 

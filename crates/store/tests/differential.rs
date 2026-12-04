@@ -277,9 +277,7 @@ impl Pair {
         let (participant, row) = &self.model.turns[&id];
         let agent = match row {
             TurnRow::Open(agent) if !unbound => agent.clone(),
-            TurnRow::Open(_) | TurnRow::Absent | TurnRow::Completed | TurnRow::Unfinished(_) => {
-                None
-            }
+            TurnRow::Open(_) | TurnRow::Completed | TurnRow::Unfinished(_) => None,
         };
         Some(OpenTurn::restore(id, *participant, agent))
     }
@@ -304,9 +302,7 @@ impl Pair {
                 let Ok(Sent::Recorded(id)) = got else {
                     panic!("send failed: {got:?}")
                 };
-                self.model
-                    .apply(&Mail::record(id, new.recipient).1)
-                    .unwrap();
+                self.model.record(id, new.recipient);
                 self.sends.insert((from, client), (to, body, id));
             }
         }

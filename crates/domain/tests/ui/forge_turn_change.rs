@@ -6,7 +6,7 @@ fn main() {
     let _change = TurnChange {
         turn: TurnId::new(1),
         participant: ParticipantId::new(1),
-        previous: TurnRow::Open(None),
+        previous: Some(TurnRow::Open(None)),
         next: TurnRow::Completed,
     };
 }

@@ -7,7 +7,7 @@ error[E0451]: fields `turn`, `participant`, `previous` and `next` of struct `Tur
    |         ^^^^ private field
  8 |         participant: ParticipantId::new(1),
    |         ^^^^^^^^^^^ private field
- 9 |         previous: TurnRow::Open(None),
+ 9 |         previous: Some(TurnRow::Open(None)),
    |         ^^^^^^^^ private field
 10 |         next: TurnRow::Completed,
    |         ^^^^ private field

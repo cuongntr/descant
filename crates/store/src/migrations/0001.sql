@@ -73,6 +73,8 @@ CREATE TABLE record (
     at          INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
 
+CREATE INDEX record_team ON record (team);
+
 CREATE TRIGGER record_append_only_update BEFORE UPDATE ON record
 BEGIN SELECT RAISE (ABORT, 'the team record is append-only'); END;
 CREATE TRIGGER record_append_only_delete BEFORE DELETE ON record

@@ -8,10 +8,10 @@
 //!
 //! A [`Mail`] is a plain value restored from the store. It cannot change itself: offering,
 //! acknowledging and returning mail happen only through [`crate::turn`], which puts each change
-//! in a [`Batch`] together with the turn change that justifies it. The acknowledged state is
+//! in a [`crate::batch::Batch`] together with the turn change that justifies it. The acknowledged state is
 //! reached only through a [`crate::turn::CompletedTurn`] (proposed invariant 1).
 
-use crate::batch::{Batch, MailChange, MailRow};
+use crate::batch::{MailChange, MailRow};
 use crate::ids::{MailId, ParticipantId, TurnId};
 
 /// Where a mail is in its lifecycle.
@@ -70,18 +70,6 @@ pub enum MailError {
 }
 
 impl Mail {
-    /// A new mail to `recipient`, with the id the store gave it, and the batch that records it.
-    #[must_use]
-    pub fn record(id: MailId, recipient: ParticipantId) -> (Self, Batch) {
-        let row = MailRow {
-            recipient,
-            state: MailState::Recorded,
-            redelivered: false,
-        };
-        let batch = Batch::new(None, vec![MailChange::new(id, None, row)]);
-        (Self { id, row }, batch)
-    }
-
     /// Rebuilds a mail from the store.
     #[must_use]
     pub fn restore(id: MailId, row: MailRow) -> Self {
@@ -142,6 +130,6 @@ impl Mail {
             state,
             redelivered,
         };
-        MailChange::new(self.id, Some(self.row), next)
+        MailChange::new(self.id, self.row, next)
     }
 }

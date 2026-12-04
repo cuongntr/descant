@@ -18,9 +18,8 @@ mod write;
 use std::path::Path;
 
 use descant_domain::batch::Batch;
-use descant_domain::ids::{ClientId, ParticipantId, ParticipantKind, TeamId};
+use descant_domain::ids::{ClientId, MailId, ParticipantId, ParticipantKind, TeamId};
 use descant_domain::mail::Body;
-use descant_domain::turn::AbandonCause;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use descant_domain::batch::Refused;
@@ -53,9 +52,9 @@ pub struct NewMail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sent {
     /// The mail was recorded with this id.
-    Recorded(descant_domain::ids::MailId),
+    Recorded(MailId),
     /// The same mail was sent before with the same client identifier; this is its id.
-    Repeated(descant_domain::ids::MailId),
+    Repeated(MailId),
 }
 
 /// What kind of entry the team record holds.
@@ -151,8 +150,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Refused`] when the rule refuses it; [`StoreError::RecordThroughSend`]
-    /// when it records a new mail, which only [`Store::send`] does.
+    /// [`StoreError::Refused`] when the rule refuses it.
     pub fn apply(&mut self, batch: &Batch) -> Result<(), StoreError> {
         let tx = self
             .conn
@@ -160,35 +158,6 @@ impl Store {
         write::apply(&tx, batch)?;
         tx.commit()?;
         Ok(())
-    }
-
-    /// Ends every open turn unfinished for `cause` and returns its mail to pending, marked
-    /// redelivered, in one transaction. The daemon does this on start, after killing orphaned
-    /// workers (`DaemonRestarted`). Returns the turns it ended.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError`] when a turn cannot be ended; then none is.
-    pub fn abandon_open_turns(
-        &mut self,
-        cause: AbandonCause,
-    ) -> Result<Vec<descant_domain::ids::TurnId>, StoreError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut ended = Vec::new();
-        for turn in read::open_turns(&tx)? {
-            let id = turn.id();
-            let offered = read::offered_in(&tx, id)?;
-            let batch = turn
-                .abandon(cause)
-                .return_batch(&offered)
-                .map_err(|e| StoreError::Corrupt(format!("turn {}: {e:?}", id.get())))?;
-            write::apply(&tx, &batch)?;
-            ended.push(id);
-        }
-        tx.commit()?;
-        Ok(ended)
     }
 
     /// Appends an entry to a team's record.

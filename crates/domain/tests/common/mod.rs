@@ -39,10 +39,9 @@ impl Store {
         let mut next = self.clone();
         if let Some(change) = batch.turn() {
             let current = self.turns.get(&change.turn()).cloned();
-            let expected = match change.previous() {
-                TurnRow::Absent => None,
-                row => Some((change.participant(), row.clone())),
-            };
+            let expected = change
+                .previous()
+                .map(|row| (change.participant(), row.clone()));
             if current != expected {
                 return Err(Refused::TurnRow(change.turn()));
             }
@@ -51,7 +50,7 @@ impl Store {
         }
         let opened = batch
             .turn()
-            .filter(|change| *change.previous() == TurnRow::Absent)
+            .filter(|change| change.previous().is_none())
             .map(descant_domain::batch::TurnChange::participant);
         if let Some(worker) = opened
             && !self.workers.contains(&worker)
@@ -64,7 +63,7 @@ impl Store {
             }
         }
         for change in batch.mails() {
-            if next.mails.get(&change.mail()).copied() != change.previous() {
+            if next.mails.get(&change.mail()).copied() != Some(change.previous()) {
                 return Err(Refused::MailRow(change.mail()));
             }
             next.mails.insert(change.mail(), change.next());
@@ -99,6 +98,12 @@ impl Store {
         counts
     }
 
+    /// Records a new mail, as the store's send does.
+    pub fn record(&mut self, id: MailId, recipient: ParticipantId) {
+        assert!(!self.mails.contains_key(&id), "{id:?} recorded twice");
+        self.mails.insert(id, MailRow::recorded(recipient));
+    }
+
     pub fn mail(&self, id: MailId) -> Mail {
         Mail::restore(id, self.mails[&id])
     }
@@ -131,7 +136,7 @@ impl Store {
     pub fn agent_turn(&self, turn: TurnId) -> Option<AgentTurnId> {
         match &self.turns[&turn].1 {
             TurnRow::Open(agent) => agent.clone(),
-            TurnRow::Absent | TurnRow::Completed | TurnRow::Unfinished(_) => None,
+            TurnRow::Completed | TurnRow::Unfinished(_) => None,
         }
     }
 }
