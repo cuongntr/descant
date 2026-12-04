@@ -88,6 +88,7 @@ pub struct Hello {
 
 /// Params that carry the caller's credential, besides the method's own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "Authenticated_{T}")]
 pub struct Authenticated<T> {
     /// The caller's credential, read from its credential file.
     pub credential: Credential,

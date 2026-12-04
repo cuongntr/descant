@@ -4,9 +4,11 @@
 //! answered only once its credential is resolved. Each method is served in one exhaustive
 //! `match`, so a method cannot be added to the protocol without deciding how it is served.
 
+use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use descant_protocol::{
     Authenticated, Call, DaemonStatus, HelloResult, PROTOCOL_VERSION, Refusal, Request, Response,
@@ -16,7 +18,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::state::Prepared;
 use crate::writer::Writer;
@@ -24,6 +26,13 @@ use crate::{DaemonError, credential};
 
 /// The longest request line the daemon reads; a longer one closes the connection.
 const MAX_LINE: u64 = 1024 * 1024;
+
+/// The most connections served at once. Only the user can connect (the socket is 0600 in a
+/// 0700 directory); the bound keeps a runaway client of theirs from exhausting descriptors.
+const MAX_CONNECTIONS: usize = 128;
+
+/// How long a response may wait for a client that does not read.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What every connection shares.
 #[derive(Debug)]
@@ -41,12 +50,17 @@ enum After {
     StopDaemon,
 }
 
-/// Serves until `daemon.stop` or a signal. Returns the writer's thread, which ends once the
-/// runtime has dropped every connection; the caller joins it so the store closes cleanly.
-pub(crate) async fn serve(
-    state: &StateDir,
-    prepared: Prepared,
-) -> Result<JoinHandle<()>, DaemonError> {
+/// What the daemon still holds when it stops serving: the writer's thread, which ends once the
+/// runtime has dropped every connection, and the lock, released only after the writer has
+/// closed the store, so that no second daemon opens it while this one is still writing.
+#[derive(Debug)]
+pub(crate) struct Draining {
+    pub(crate) writer: JoinHandle<()>,
+    pub(crate) lock: File,
+}
+
+/// Serves until `daemon.stop` or a signal.
+pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draining, DaemonError> {
     let Prepared { lock, store, human } = prepared;
     let socket = state.socket();
     // Holding the lock, this daemon is the only one: a socket file left here is stale.
@@ -74,12 +88,11 @@ pub(crate) async fn serve(
         socket.display()
     );
 
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => {
-                    tokio::spawn(connection(stream, Arc::clone(&shared)));
-                }
+                Ok((stream, _)) => admit(stream, &slots, &shared),
                 Err(e) => eprintln!("descant daemon: accepting a connection failed: {e}"),
             },
             _ = stopped.changed() => break,
@@ -92,8 +105,23 @@ pub(crate) async fn serve(
     let _ = std::fs::remove_file(&socket);
     drop(listener);
     drop(shared);
-    drop(lock);
-    Ok(writer_thread)
+    Ok(Draining {
+        writer: writer_thread,
+        lock,
+    })
+}
+
+/// Serves a new connection in its own task, if a slot is free; otherwise closes it.
+fn admit(stream: UnixStream, slots: &Arc<Semaphore>, shared: &Arc<Shared>) {
+    let Ok(slot) = Arc::clone(slots).try_acquire_owned() else {
+        eprintln!("descant daemon: {MAX_CONNECTIONS} connections open; refused one");
+        return;
+    };
+    let shared = Arc::clone(shared);
+    tokio::spawn(async move {
+        connection(stream, shared).await;
+        drop(slot);
+    });
 }
 
 /// Serves one connection until the client closes it or breaks the protocol.
@@ -114,16 +142,13 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
         };
         let mut text = serde_json::to_string(&response).expect("responses serialize");
         text.push('\n');
-        if write.write_all(text.as_bytes()).await.is_err() {
-            return;
+        let written = tokio::time::timeout(WRITE_TIMEOUT, write.write_all(text.as_bytes())).await;
+        if after == After::StopDaemon {
+            // The stop was decided; it does not wait on whether the caller read the answer.
+            let _ = shared.stop.send(true);
         }
-        match after {
-            After::Continue => {}
-            After::Close => return,
-            After::StopDaemon => {
-                let _ = shared.stop.send(true);
-                return;
-            }
+        if !matches!(written, Ok(Ok(()))) || after != After::Continue {
+            return;
         }
     }
 }

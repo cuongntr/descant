@@ -1,23 +1,46 @@
 //! The committed schema of the control channel (D-007), generated from this crate's types.
+//!
+//! One JSON Schema (draft 2020-12) document: every type is under `$defs`, where every `$ref`
+//! resolves; the root accepts one line of the channel, a request or a response; `x-results`
+//! names the type of each method's result, for generators of client code.
 
-use schemars::schema_for;
-use serde_json::{Value, json};
+use schemars::generate::SchemaSettings;
+use serde_json::{Map, Value, json};
 
 use crate::{DaemonStatus, HelloResult, PROTOCOL_VERSION, Request, Response, SendResult, Stopping};
 
-/// The schema document: the request, the response, and each method's result.
+/// The schema document.
 #[must_use]
 pub fn document() -> Value {
+    let mut generator = SchemaSettings::draft2020_12().into_generator();
+    let request = generator.subschema_for::<Request>();
+    let response = generator.subschema_for::<Response>();
+    let results = Map::from_iter([
+        (
+            "hello".to_owned(),
+            generator.subschema_for::<HelloResult>().to_value(),
+        ),
+        (
+            "daemon.status".to_owned(),
+            generator.subschema_for::<DaemonStatus>().to_value(),
+        ),
+        (
+            "daemon.stop".to_owned(),
+            generator.subschema_for::<Stopping>().to_value(),
+        ),
+        (
+            "send".to_owned(),
+            generator.subschema_for::<SendResult>().to_value(),
+        ),
+    ]);
     json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://descant.invalid/schema/control.schema.json",
         "title": "Descant control channel",
-        "protocol": PROTOCOL_VERSION,
-        "request": schema_for!(Request),
-        "response": schema_for!(Response),
-        "results": {
-            "hello": schema_for!(HelloResult),
-            "daemon.status": schema_for!(DaemonStatus),
-            "daemon.stop": schema_for!(Stopping),
-            "send": schema_for!(SendResult),
-        },
+        "description": "One line of the control channel: a request or a response.",
+        "x-protocol": PROTOCOL_VERSION,
+        "anyOf": [request.to_value(), response.to_value()],
+        "x-results": results,
+        "$defs": generator.take_definitions(true),
     })
 }

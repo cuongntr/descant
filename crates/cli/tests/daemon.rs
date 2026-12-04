@@ -2,9 +2,10 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -20,12 +21,26 @@ impl Home {
         Self { _dir: dir, state }
     }
 
+    /// Runs `descant`, and fails the test if it has not exited within 30 seconds (a `daemon
+    /// run` that should have refused would otherwise run on).
     fn descant(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_descant"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_descant"))
             .args(args)
             .env("DESCANT_STATE_DIR", &self.state)
-            .output()
-            .unwrap()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("descant {args:?} did not exit");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().unwrap()
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -160,7 +175,74 @@ fn wider_permissions_make_it_refuse_to_start() {
         assert!(said.contains("chmod go-rwx"), "{name}: {said}");
         chmod(&path, private);
     }
+    // A socket left behind is removed at start, unless it is wider.
+    let socket = home.state.join("daemon.sock");
+    drop(UnixListener::bind(&socket).unwrap());
+    chmod(&socket, 0o666);
+    let said = home.refused(&["daemon", "run"]);
+    assert!(
+        said.contains("daemon.sock is open to other users"),
+        "{said}"
+    );
+    chmod(&socket, 0o600);
     home.ok(&["daemon", "start"]);
+}
+
+#[test]
+fn the_client_sends_nothing_to_a_socket_others_could_have_placed() {
+    let home = Home::new();
+    std::fs::create_dir(&home.state).unwrap();
+    chmod(&home.state, 0o755);
+    std::fs::write(home.state.join("human.credential"), "secret\n").unwrap();
+    let fake = UnixListener::bind(home.state.join("daemon.sock")).unwrap();
+    fake.set_nonblocking(true).unwrap();
+    let said = home.refused(&["daemon", "status"]);
+    assert!(said.contains("refusing to talk to the daemon"), "{said}");
+    assert!(fake.accept().is_err(), "the client connected");
+
+    chmod(&home.state, 0o700);
+    chmod(&home.state.join("daemon.sock"), 0o666);
+    assert!(
+        home.refused(&["daemon", "status"])
+            .contains("not a private socket")
+    );
+    assert!(fake.accept().is_err(), "the client connected");
+}
+
+#[test]
+fn a_stop_does_not_wait_for_the_caller_to_read_the_answer() {
+    let home = Home::new();
+    home.ok(&["daemon", "start"]);
+    let mut raw = home.raw();
+    raw.hello(1);
+    let stop = json!({"jsonrpc": "2.0", "id": 2, "method": "daemon.stop",
+        "params": {"credential": home.credential()}});
+    raw.writer
+        .write_all(format!("{stop}\n").as_bytes())
+        .unwrap();
+    drop(raw);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(home.state.join("daemon.sock")).is_ok() {
+        assert!(Instant::now() < deadline, "the daemon did not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn connections_past_the_bound_are_closed_and_the_daemon_still_serves() {
+    let home = Home::new();
+    home.ok(&["daemon", "start"]);
+    let mut open: Vec<Raw> = (0..128).map(|_| home.raw()).collect();
+    // Each of those is served: it answers hello.
+    assert!(open[127].hello(1).get("result").is_some());
+    let mut past = home.raw();
+    assert!(past.closed(), "a connection past the bound was served");
+    open.clear();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !home.descant(&["daemon", "status"]).status.success() {
+        assert!(Instant::now() < deadline, "the daemon did not recover");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

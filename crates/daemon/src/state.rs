@@ -34,6 +34,9 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
         sibling(&database, "-shm"),
         state.human_credential(),
         state.log(),
+        // A socket left by a killed daemon is removed before binding, but not if it is wider:
+        // something other than a daemon of this user may have made it.
+        state.socket(),
     ] {
         refuse_wider(&path)?;
     }

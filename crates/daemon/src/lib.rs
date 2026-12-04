@@ -85,10 +85,11 @@ pub fn run(state: &StateDir) -> Result<(), DaemonError> {
         .enable_all()
         .build()
         .map_err(DaemonError::io("starting the async runtime"))?;
-    let writer = runtime.block_on(server::serve(state, prepared))?;
+    let draining = runtime.block_on(server::serve(state, prepared))?;
     // Dropping the runtime drops every connection and with them the writer's last handles;
-    // joining it closes the store before the process exits.
+    // joining it closes the store. Only then is the lock let go.
     drop(runtime);
-    let _ = writer.join();
+    let _ = draining.writer.join();
+    drop(draining.lock);
     Ok(())
 }

@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -45,6 +46,9 @@ pub enum ClientError {
         /// The daemon's words.
         message: String,
     },
+    /// The state directory or its socket is open to other users, so whatever answers on the
+    /// socket could be another user's program; the client sends nothing to it.
+    Unsafe(String),
     /// The connection failed after it was made.
     Io(io::Error),
     /// The daemon answered something this client cannot read.
@@ -57,7 +61,7 @@ impl ClientError {
     pub fn refusal(&self) -> Option<Refusal> {
         match self {
             Self::Refused { refusal, .. } => Some(*refusal),
-            Self::Fault { .. } | Self::Io(_) | Self::Protocol(_) => None,
+            Self::Fault { .. } | Self::Unsafe(_) | Self::Io(_) | Self::Protocol(_) => None,
         }
     }
 
@@ -76,6 +80,7 @@ impl fmt::Display for ClientError {
             Self::Fault { code, message } => {
                 write!(f, "the daemon could not serve this ({code}): {message}")
             }
+            Self::Unsafe(what) => write!(f, "refusing to talk to the daemon: {what}"),
             Self::Io(e) => write!(f, "connection to the daemon failed: {e}"),
             Self::Protocol(what) => write!(f, "unreadable answer from the daemon: {what}"),
         }
@@ -112,9 +117,11 @@ impl Client {
     /// # Errors
     ///
     /// [`Refusal::DaemonUnreachable`] when no daemon answers; [`Refusal::VersionMismatch`] when
-    /// it speaks another protocol version.
+    /// it speaks another protocol version; [`ClientError::Unsafe`] when the state directory or
+    /// the socket is open to other users.
     pub fn connect(state: &StateDir, client: &str) -> Result<Self, ClientError> {
         let socket = state.socket();
+        check_private(state.root(), &socket)?;
         let stream = UnixStream::connect(&socket).map_err(|e| unreachable(&socket, &e))?;
         stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
         let mut this = Self {
@@ -213,6 +220,31 @@ impl Client {
             }),
         }
     }
+}
+
+/// Only the user can have put the socket there: the state directory is a real directory and,
+/// like the socket, open to no other user. A missing one is left to `connect` to report.
+fn check_private(root: &Path, socket: &Path) -> Result<(), ClientError> {
+    for (path, want_dir) in [(root, true), (socket, false)] {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Ok(());
+        };
+        let mode = meta.permissions().mode() & 0o777;
+        let kind_ok = if want_dir {
+            meta.file_type().is_dir()
+        } else {
+            meta.file_type().is_socket()
+        };
+        if !kind_ok || mode & 0o077 != 0 {
+            return Err(ClientError::Unsafe(format!(
+                "{} is not a private {} (mode {mode:o}); run `chmod go-rwx {}` if it is yours",
+                path.display(),
+                if want_dir { "directory" } else { "socket" },
+                path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn authenticated<T>(credential: &Credential, args: T) -> Authenticated<T> {
