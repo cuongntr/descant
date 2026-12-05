@@ -481,11 +481,9 @@ fn a_worker_that_keeps_starting_processes_is_stopped_whole() {
             // The pid may name a newer process by now; only one of this worker's matters.
             let session =
                 rustix::process::getsid(rustix::process::Pid::from_raw(pid.try_into().unwrap()));
-            assert!(
-                !(running(now)
-                    && session.is_ok_and(|s| s.as_raw_pid().unsigned_abs() == leader.pid)),
-                "child {pid} survived"
-            );
+            if session.is_ok_and(|s| s.as_raw_pid().unsigned_abs() == leader.pid) {
+                assert!(gone(now), "child {pid} survived");
+            }
         }
     }
 }

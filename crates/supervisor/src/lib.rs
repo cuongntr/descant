@@ -379,7 +379,8 @@ fn wait_writable(stdin: &ChildStdin, left: Duration) -> io::Result<()> {
 /// The sweep stops every process of the workers (`SIGSTOP`) before it kills any, listing the
 /// processes again until a listing finds none it has not stopped, for at most [`SWEEP_WAIT`]. A
 /// stopped process starts no other, and a stopped leader is still there to prove its session at
-/// every listing. Then it kills them all.
+/// every listing. Then it kills them all. A process that something else continues between the
+/// last listing and the kill can start one more that is not found.
 ///
 /// This process is never killed. A daemon started from inside a worker would carry its tag and
 /// its session; the processes above it that do are the worker's, and are killed.
@@ -434,18 +435,20 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
         // start another, which the next listing must find.
         let quiet = wait_stopped(&new, deadline);
         stopped.extend(new);
-        if !quiet {
+        if !quiet || Instant::now() > deadline {
             failures.push(io::Error::other(
-                "processes of the worker did not stop by the end of the sweep",
+                "processes of the worker were still being found at the end of the sweep",
             ));
             break;
         }
     }
-    // A leader that ended on its own and was reaped before it was stopped no longer proves its
-    // session; a process of that session that cleared its environment cannot be told from a
-    // stranger's. (An unreaped leader, as in a stop, still proves it.)
+    // Every listing above found the session's processes only while its leader was there; a
+    // leader that is gone now, before it is killed, ended on its own at some point in them (a
+    // stopped leader, or an unreaped one as in a stop, is still there). A process of that
+    // session that cleared its environment, listed after that, could not be told from a
+    // stranger's.
     for leader in present_at_start {
-        if !seen.contains(&leader) && !leader_present(&leader).unwrap_or(false) {
+        if !leader_present(&leader).unwrap_or(false) {
             failures.push(io::Error::other(format!(
                 "the leader {} of a worker ended during the sweep; processes of its session \
                  that cleared their environment may remain",
@@ -463,14 +466,6 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
                 failures.push(e);
             }
         }
-    }
-    // A stopped process that something else continued could have started another meanwhile.
-    if let Some(found) = list(me, &workers, first_start, boot, &mut failures)
-        && found.iter().any(|(identity, _)| !seen.contains(identity))
-    {
-        failures.push(io::Error::other(
-            "a process of the worker appeared after its processes were stopped",
-        ));
     }
     if failures.is_empty() {
         Ok(killed)
