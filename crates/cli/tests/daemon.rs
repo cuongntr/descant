@@ -1,125 +1,15 @@
 //! The daemon as the Human meets it, through the `descant` binary (WP-004).
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::json;
 
-struct Home {
-    _dir: tempfile::TempDir,
-    state: PathBuf,
-}
+mod common;
 
-impl Home {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("state");
-        Self { _dir: dir, state }
-    }
-
-    /// Runs `descant`, and fails the test if it has not exited within 30 seconds (a `daemon
-    /// run` that should have refused would otherwise run on).
-    fn descant(&self, args: &[&str]) -> Output {
-        self.descant_in(Path::new("."), args)
-    }
-
-    /// [`Home::descant`] with `dir` as the working directory.
-    fn descant_in(&self, dir: &Path, args: &[&str]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_descant"))
-            .current_dir(dir)
-            .args(args)
-            .env("DESCANT_STATE_DIR", &self.state)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() > deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("descant {args:?} did not exit");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        child.wait_with_output().unwrap()
-    }
-
-    fn ok(&self, args: &[&str]) -> String {
-        let out = self.descant(args);
-        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
-        String::from_utf8(out.stdout).unwrap()
-    }
-
-    fn refused(&self, args: &[&str]) -> String {
-        let out = self.descant(args);
-        assert!(!out.status.success(), "{args:?} succeeded");
-        stderr(&out)
-    }
-
-    fn credential(&self) -> String {
-        std::fs::read_to_string(self.state.join("human.credential"))
-            .unwrap()
-            .trim()
-            .to_owned()
-    }
-
-    /// One raw connection, so a test can say what a real client would not.
-    fn raw(&self) -> Raw {
-        let stream = UnixStream::connect(self.state.join("daemon.sock")).unwrap();
-        Raw {
-            reader: BufReader::new(stream.try_clone().unwrap()),
-            writer: stream,
-        }
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = self.descant(&["daemon", "stop"]);
-    }
-}
-
-struct Raw {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
-}
-
-impl Raw {
-    fn send(&mut self, request: &Value) -> Value {
-        self.line(&format!("{request}\n"))
-    }
-
-    fn line(&mut self, line: &str) -> Value {
-        self.writer.write_all(line.as_bytes()).unwrap();
-        let mut answer = String::new();
-        self.reader.read_line(&mut answer).unwrap();
-        serde_json::from_str(&answer).unwrap()
-    }
-
-    fn hello(&mut self, protocol: u32) -> Value {
-        self.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "hello",
-            "params": {"protocol": protocol, "client": "test"}}))
-    }
-
-    /// Whether the daemon closed the connection.
-    fn closed(&mut self) -> bool {
-        let mut rest = String::new();
-        self.reader.read_line(&mut rest).unwrap() == 0
-    }
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
-
-fn chmod(path: &Path, mode: u32) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
+use common::{Home, Raw, chmod, stderr};
 
 #[test]
 fn with_the_daemon_stopped_a_send_is_refused_as_unreachable() {

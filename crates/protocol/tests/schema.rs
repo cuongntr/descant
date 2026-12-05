@@ -60,7 +60,14 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
     let document = descant_protocol::schema::document();
     let results = document["x-results"].as_object().unwrap();
     let text = document.to_string();
-    for method in ["hello", "daemon.status", "daemon.stop", "send"] {
+    for method in [
+        "hello",
+        "daemon.status",
+        "daemon.stop",
+        "team.found",
+        "send",
+        "start",
+    ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
             text.contains(&format!("\"{method}\"")),
@@ -75,6 +82,11 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
     }
     // The list above names every method: a new one makes this match fail to compile.
     let _ = |call: Call| match call {
-        Call::Hello(_) | Call::DaemonStatus(_) | Call::DaemonStop(_) | Call::Send(_) => {}
+        Call::Hello(_)
+        | Call::DaemonStatus(_)
+        | Call::DaemonStop(_)
+        | Call::TeamFound(_)
+        | Call::Send(_)
+        | Call::Start(_) => {}
     };
 }

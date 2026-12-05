@@ -24,7 +24,7 @@ pub fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("descant.db");
     let mut store = Store::open(&path).unwrap();
-    let team = store.create_team("t", "lead-peer").unwrap();
+    let team = store.create_team("t", "lead-peer", "").unwrap();
     let human = store
         .add_participant(team, "human", ParticipantKind::Human)
         .unwrap();

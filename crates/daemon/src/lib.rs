@@ -4,6 +4,7 @@
 //! user with a lock, opens the store, makes sure the Human has a credential, and serves the
 //! control channel on the socket until `daemon.stop` or a signal.
 
+mod calls;
 mod credential;
 mod server;
 mod state;

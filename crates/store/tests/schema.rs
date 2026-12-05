@@ -35,7 +35,7 @@ fn a_new_file_is_at_version_1_in_wal_mode() {
 fn opening_again_keeps_what_was_stored() {
     let (_dir, path) = fresh();
     let mut store = Store::open(&path).unwrap();
-    let team = store.create_team("t", "lead-peer").unwrap();
+    let team = store.create_team("t", "lead-peer", "").unwrap();
     let worker = store
         .add_participant(team, "lead", ParticipantKind::Worker)
         .unwrap();
@@ -133,7 +133,7 @@ fn a_newer_file_with_its_wal_is_refused_and_both_left_as_they_were() {
 fn constraints_hold_against_direct_sql() {
     let (_dir, path) = fresh();
     let mut store = Store::open(&path).unwrap();
-    let team = store.create_team("t", "lead-peer").unwrap();
+    let team = store.create_team("t", "lead-peer", "").unwrap();
     let worker = store.add_participant(team, "lead", ParticipantKind::Worker);
     let w = i64::try_from(worker.unwrap().get()).unwrap();
     drop(store);
@@ -190,8 +190,8 @@ fn the_human_credential_hash_is_replaced_not_added() {
 fn teams_come_back_in_founding_order() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = descant_store::Store::open(&dir.path().join("descant.db")).unwrap();
-    store.create_team("b", "pair").unwrap();
-    store.create_team("a", "solo").unwrap();
+    store.create_team("b", "pair", "").unwrap();
+    store.create_team("a", "solo", "").unwrap();
     let names: Vec<_> = store.teams().unwrap().into_iter().map(|t| t.name).collect();
     assert_eq!(names, ["b", "a"]);
 }

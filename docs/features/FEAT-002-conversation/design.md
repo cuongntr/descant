@@ -325,10 +325,25 @@ refusal code: it is a fault of the client, not a decision about the caller.
 
 ### Enforcement
 
-One function, `domain::authorize(score, team, actor, action) -> Result<(), Refusal>`, decides
-every request. Every protocol method maps to an `Action` in one exhaustive match, so a method
-cannot be added without an authorization decision (proposed invariant 3). Each refusal is written
-to the team's record in the same transaction as the reply.
+`domain::authorize` decides every request. Every protocol method maps to an `Action` in one
+exhaustive match (`Call::action` in `protocol`, where catch-all arms are denied), so a method
+cannot be added without an authorization decision (proposed invariant 3). The daemon resolves the
+credential to the Human or a worker (no credential, or one that matches no one, is
+`not_registered`), then:
+
+- a method of the daemon itself (`daemon.status`, `daemon.stop`, `team.found`) is the Human's
+  alone; a worker's credential is `not_registered` for it;
+- a call in a team is placed in the team it names, or the caller's only team; a team the caller
+  is not in, or no team named when the Human has several or none, is `not_a_member`;
+- there, `authorize(score, members, actor, action)` decides it against the score the team was
+  founded from. A recipient that is a role name is judged by the route before it is resolved,
+  so a forbidden route is `route_not_allowed` even while nobody holds the role; a participant id
+  is resolved first and judged by its role. A start beyond a role's `max_instances` or the
+  team's `max_participants`, which counts the Human, is `limit_reached`.
+
+Deciding and writing run on the writer's thread, one call at a time. A refusal within a team is
+appended to the team's record before the reply is sent; one that never reached a team (no
+credential, another team, a Human's method) has no record to go in and is only replied.
 
 ### Scores
 
@@ -369,6 +384,13 @@ route listed is allowed and every other is refused. Every team has at most 8 par
 | `team.describe`, `send`, `start` | any participant, as its score allows |
 | `stop` | the Human, or the participant that started the worker |
 
+`team.found` takes the score's name and its text, which the team keeps and is decided by from
+then on; the daemon checks it again. The team is named after the score, with `-2`, `-3`... when
+that is taken, or as `--name` says; a team name follows the rule of a role name. A score with
+findings or a name malformed or taken is answered with JSON-RPC's invalid-params code, a fault
+of the call rather than a refusal. Until workers start (FEAT-002/WP-010), a start the score
+allows is answered as a method not served yet.
+
 ### Waiting view
 
 `domain::waiting(facts) -> Vec<WaitingItem>` maps every non-final state of a mail, turn or worker
@@ -390,7 +412,8 @@ All are new; in Phase 1 every consumer ships in this repository, except the codi
 
 ## Data model and migration
 
-Tables: `human` (the Human's credential hash, one row), `team`, `participant` (role, kind, agent, credential hash, process id and start time,
+Tables: `human` (the Human's credential hash, one row), `team` (name, the score's name and
+its text), `participant` (role, kind, agent, credential hash, unique, process id and start time,
 isolation level), `mail` (sender, recipient, body, client id unique per sender, state,
 redelivered), `turn` (participant, the agent's turn id, state), `delivery` (mail, turn, outcome),
 `record` (append-only team record: refusals, starts, stops), `meta` (schema version). Mail bodies

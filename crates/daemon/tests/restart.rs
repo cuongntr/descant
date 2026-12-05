@@ -71,7 +71,7 @@ fn status(state: &StateDir) -> DaemonStatus {
     let mut connection = hello(state).expect("the daemon answers");
     let credential = Credential::new(&std::fs::read_to_string(state.human_credential()).unwrap());
     let status = Call::DaemonStatus(Authenticated {
-        credential,
+        credential: Some(credential),
         args: NoArgs {},
     });
     match call(&mut connection, status).outcome {
@@ -99,7 +99,7 @@ fn a_killed_daemon_starts_again_on_what_the_store_holds() {
     first.wait().unwrap();
     // What the store holds: a team, written while no daemon runs.
     let mut store = descant_store::Store::open(&state.database()).unwrap();
-    store.create_team("kept", "pair").unwrap();
+    store.create_team("kept", "pair", "").unwrap();
     drop(store);
 
     // The killed daemon left its socket file; the lock it held went with it.

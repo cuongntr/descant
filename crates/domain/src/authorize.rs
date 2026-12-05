@@ -1,0 +1,565 @@
+//! Who may do what (FEAT-002 design, "Enforcement" and "Control methods").
+//!
+//! The daemon resolves a call's credential to a [`Principal`], maps the call to an [`Action`]
+//! (one exhaustive match in `protocol`), and asks this module. Methods of the daemon itself are
+//! the Human's alone ([`authorize_daemon`]); a call in a team is first placed in one of the
+//! caller's teams ([`choose_team`]), then decided by [`authorize`] against the team's score and
+//! members. Nothing here reads the store: the shell gives the facts and acts on the answer.
+
+use std::fmt;
+
+use crate::ids::{ParticipantId, ParticipantKind, TeamId};
+use crate::score::{RoleName, Score};
+
+/// Who a credential belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Principal {
+    /// The Human: one principal, a participant in every team it founds.
+    Human,
+    /// A worker: one participant of one team.
+    Worker(ParticipantId),
+}
+
+/// What a call asks for. Every method of the control channel maps to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action<'a> {
+    /// `hello`, which comes before any credential.
+    Open,
+    /// A method of the daemon itself.
+    Daemon(DaemonAction),
+    /// A method within one team.
+    Team {
+        /// The team the call names, if any.
+        team: Option<&'a str>,
+        /// What the caller asks to do there.
+        action: TeamAction<'a>,
+    },
+}
+
+/// The methods of the daemon itself, the Human's alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonAction {
+    /// Read the daemon's state.
+    Inspect,
+    /// Stop the daemon.
+    Stop,
+    /// Found a team from a score.
+    FoundTeam,
+}
+
+/// What a participant asks to do within its team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamAction<'a> {
+    /// Send a mail to a participant id or a role name.
+    Send {
+        /// The recipient as the caller wrote it.
+        to: &'a str,
+    },
+    /// Start a worker for a role.
+    Start {
+        /// The role as the caller wrote it.
+        role: &'a str,
+    },
+}
+
+/// One participant of a team, as the store holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    /// Its id.
+    pub id: ParticipantId,
+    /// The role it holds.
+    pub role: RoleName,
+    /// The Human or a worker.
+    pub kind: ParticipantKind,
+}
+
+/// A team a principal takes part in, and its participant there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Membership {
+    /// The team.
+    pub team: TeamId,
+    /// The team's name.
+    pub name: String,
+    /// The principal's participant in it.
+    pub participant: ParticipantId,
+}
+
+/// What an allowed call may go on to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Allowed {
+    /// Record the mail for this participant.
+    Send(ParticipantId),
+    /// Start a worker for this role.
+    Start(RoleName),
+}
+
+/// Why a call is refused. Each maps to one stable code of the control channel; the words are
+/// for people and name no mail text and no credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// No credential, or one that belongs to no participant.
+    NotRegistered,
+    /// A method of the daemon itself, called with a worker's credential.
+    HumanOnly(DaemonAction),
+    /// The call names a team the caller is not in.
+    NotAMember(String),
+    /// The call names no team and the caller is in none.
+    InNoTeam,
+    /// The call names no team and the caller is in several.
+    TeamNeeded(Vec<String>),
+    /// No participant or role of the team matches the recipient.
+    UnknownRecipient(String),
+    /// The recipient names a role that several participants hold.
+    AmbiguousRecipient {
+        /// The role.
+        role: RoleName,
+        /// The participants that hold it.
+        holders: Vec<ParticipantId>,
+    },
+    /// The score has no such role.
+    UnknownRole(String),
+    /// The score does not let the sender's role message the recipient's.
+    RouteNotAllowed {
+        /// The sender's role.
+        from: RoleName,
+        /// The recipient's role.
+        to: RoleName,
+    },
+    /// The score does not let the caller's role start that role.
+    StartNotAllowed {
+        /// The caller's role.
+        from: RoleName,
+        /// The role to start.
+        role: RoleName,
+    },
+    /// The role already has as many participants as the score allows.
+    RoleFull {
+        /// The role.
+        role: RoleName,
+        /// Its `max_instances`.
+        max: u32,
+    },
+    /// The team already has as many participants as the score allows.
+    TeamFull {
+        /// The score's `max_participants`.
+        max: u32,
+    },
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRegistered => f.write_str(
+                "the credential belongs to no participant; the Human's is `human.credential` in \
+                 the state directory, a worker's is given to it when it starts",
+            ),
+            Self::HumanOnly(action) => {
+                let what = match action {
+                    DaemonAction::Inspect => "read the daemon's state",
+                    DaemonAction::Stop => "stop the daemon",
+                    DaemonAction::FoundTeam => "found a team",
+                };
+                write!(
+                    f,
+                    "only the Human may {what}; a worker's credential is not registered for it"
+                )
+            }
+            Self::NotAMember(team) => write!(f, "you are not in a team named `{team}`"),
+            Self::InNoTeam => {
+                f.write_str("you are in no team; found one with `descant team found <score>`")
+            }
+            Self::TeamNeeded(teams) => write!(
+                f,
+                "you are in several teams; name one with `--team` ({})",
+                teams.join(", ")
+            ),
+            Self::UnknownRecipient(to) => write!(
+                f,
+                "no participant or role of the team is `{to}`; name a participant id or a role \
+                 that has a participant"
+            ),
+            Self::AmbiguousRecipient { role, holders } => {
+                let ids: Vec<String> = holders.iter().map(|p| p.get().to_string()).collect();
+                write!(
+                    f,
+                    "several participants hold role `{role}`; name one by id ({})",
+                    ids.join(", ")
+                )
+            }
+            Self::UnknownRole(role) => write!(f, "the team's score has no role `{role}`"),
+            Self::RouteNotAllowed { from, to } => {
+                write!(
+                    f,
+                    "the score does not let role `{from}` message role `{to}`"
+                )
+            }
+            Self::StartNotAllowed { from, role } => {
+                write!(
+                    f,
+                    "the score does not let role `{from}` start role `{role}`"
+                )
+            }
+            Self::RoleFull { role, max } => write!(
+                f,
+                "role `{role}` has its {max} participant(s) already, as many as the score allows"
+            ),
+            Self::TeamFull { max } => write!(
+                f,
+                "the team has {max} participants already, as many as the score allows"
+            ),
+        }
+    }
+}
+
+/// Decides a method of the daemon itself: the Human's alone.
+///
+/// # Errors
+///
+/// [`Refusal::HumanOnly`] for a worker.
+pub fn authorize_daemon(principal: Principal, action: DaemonAction) -> Result<(), Refusal> {
+    match principal {
+        Principal::Human => Ok(()),
+        Principal::Worker(_) => Err(Refusal::HumanOnly(action)),
+    }
+}
+
+/// The team a call acts in, among the caller's: the one it names, or its only one. A worker has
+/// exactly one, so its calls need not name it.
+///
+/// # Errors
+///
+/// [`Refusal::NotAMember`] when the named team is not one of `mine`; [`Refusal::InNoTeam`] or
+/// [`Refusal::TeamNeeded`] when no team is named and the caller is in none or in several.
+pub fn choose_team<'m>(
+    named: Option<&str>,
+    mine: &'m [Membership],
+) -> Result<&'m Membership, Refusal> {
+    match (named, mine) {
+        (Some(name), _) => mine
+            .iter()
+            .find(|m| m.name == name)
+            .ok_or_else(|| Refusal::NotAMember(name.to_owned())),
+        (None, []) => Err(Refusal::InNoTeam),
+        (None, [only]) => Ok(only),
+        (None, several) => Err(Refusal::TeamNeeded(
+            several.iter().map(|m| m.name.clone()).collect(),
+        )),
+    }
+}
+
+/// Decides a call within a team, by `actor`, one of `members`, under the team's `score`.
+///
+/// A recipient that is a role name is judged by the route first and then resolved to that
+/// role's one participant, so a route the score forbids is refused as such even before anyone
+/// holds the role. A recipient that is a participant id is resolved first, and judged by its
+/// role.
+///
+/// # Errors
+///
+/// The [`Refusal`] that applies.
+///
+/// # Panics
+///
+/// If `actor` is not one of `members`: the shell resolved the caller from the same facts.
+pub fn authorize(
+    score: &Score,
+    members: &[Member],
+    actor: ParticipantId,
+    action: TeamAction<'_>,
+) -> Result<Allowed, Refusal> {
+    let me = members
+        .iter()
+        .find(|m| m.id == actor)
+        .expect("the actor is a member of its team");
+    match action {
+        TeamAction::Send { to } => send(score, members, me, to).map(Allowed::Send),
+        TeamAction::Start { role } => start(score, members, me, role).map(Allowed::Start),
+    }
+}
+
+fn send(
+    score: &Score,
+    members: &[Member],
+    me: &Member,
+    to: &str,
+) -> Result<ParticipantId, Refusal> {
+    let unknown = || Refusal::UnknownRecipient(to.to_owned());
+    let route = |role: &RoleName| {
+        if score.may_message(&me.role, role) {
+            Ok(())
+        } else {
+            Err(Refusal::RouteNotAllowed {
+                from: me.role.clone(),
+                to: role.clone(),
+            })
+        }
+    };
+    if let Ok(id) = to.parse::<u64>() {
+        let recipient = members
+            .iter()
+            .find(|m| m.id.get() == id)
+            .ok_or_else(unknown)?;
+        route(&recipient.role)?;
+        return Ok(recipient.id);
+    }
+    let role = RoleName::new(to)
+        .filter(|role| score.role(role).is_some())
+        .ok_or_else(unknown)?;
+    route(&role)?;
+    let holders: Vec<&Member> = members.iter().filter(|m| m.role == role).collect();
+    match holders.as_slice() {
+        [] => Err(unknown()),
+        [one] => Ok(one.id),
+        several => Err(Refusal::AmbiguousRecipient {
+            role,
+            holders: several.iter().map(|m| m.id).collect(),
+        }),
+    }
+}
+
+fn start(score: &Score, members: &[Member], me: &Member, role: &str) -> Result<RoleName, Refusal> {
+    let (name, declared) = RoleName::new(role)
+        .and_then(|name| score.role(&name).map(|r| (name, r)))
+        .ok_or_else(|| Refusal::UnknownRole(role.to_owned()))?;
+    if !score.may_start(&me.role, &name) {
+        return Err(Refusal::StartNotAllowed {
+            from: me.role.clone(),
+            role: name,
+        });
+    }
+    let holding = members.iter().filter(|m| m.role == name).count();
+    if u32::try_from(holding).unwrap_or(u32::MAX) >= declared.max_instances {
+        return Err(Refusal::RoleFull {
+            max: declared.max_instances,
+            role: name,
+        });
+    }
+    if u32::try_from(members.len()).unwrap_or(u32::MAX) >= score.max_participants() {
+        return Err(Refusal::TeamFull {
+            max: score.max_participants(),
+        });
+    }
+    Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+    use crate::score::Role;
+
+    fn name(s: &str) -> RoleName {
+        RoleName::new(s).unwrap()
+    }
+
+    /// lead ↔ peer, peer ↔ peer; lead starts peer (at most 2); a team of at most 3.
+    fn score() -> Score {
+        let set = |names: &[&str]| names.iter().map(|n| name(n)).collect::<BTreeSet<_>>();
+        let roles = BTreeMap::from([
+            (
+                name("lead"),
+                Role {
+                    may_message: set(&["peer"]),
+                    may_start: set(&["peer"]),
+                    ..Role::default()
+                },
+            ),
+            (
+                name("peer"),
+                Role {
+                    may_message: set(&["lead", "peer"]),
+                    max_instances: 2,
+                    ..Role::default()
+                },
+            ),
+        ]);
+        Score::new(name("lead"), 3, roles).unwrap()
+    }
+
+    fn member(id: u64, role: &str, kind: ParticipantKind) -> Member {
+        Member {
+            id: ParticipantId::new(id),
+            role: name(role),
+            kind,
+        }
+    }
+
+    fn human() -> Member {
+        member(1, "lead", ParticipantKind::Human)
+    }
+
+    fn peer(id: u64) -> Member {
+        member(id, "peer", ParticipantKind::Worker)
+    }
+
+    fn send(members: &[Member], actor: u64, to: &str) -> Result<Allowed, Refusal> {
+        authorize(
+            &score(),
+            members,
+            ParticipantId::new(actor),
+            TeamAction::Send { to },
+        )
+    }
+
+    fn start(members: &[Member], actor: u64, role: &str) -> Result<Allowed, Refusal> {
+        authorize(
+            &score(),
+            members,
+            ParticipantId::new(actor),
+            TeamAction::Start { role },
+        )
+    }
+
+    #[test]
+    fn a_role_name_resolves_to_its_one_holder() {
+        let team = [human(), peer(2)];
+        assert_eq!(
+            send(&team, 1, "peer"),
+            Ok(Allowed::Send(ParticipantId::new(2)))
+        );
+        assert_eq!(
+            send(&team, 2, "1"),
+            Ok(Allowed::Send(ParticipantId::new(1)))
+        );
+    }
+
+    #[test]
+    fn a_route_the_score_forbids_is_refused_before_anyone_holds_the_role() {
+        // lead may not message lead; nobody else holds it, and the route decides.
+        assert_eq!(
+            send(&[human()], 1, "lead"),
+            Err(Refusal::RouteNotAllowed {
+                from: name("lead"),
+                to: name("lead")
+            })
+        );
+        // The same route by participant id.
+        assert_eq!(
+            send(&[human()], 1, "1"),
+            Err(Refusal::RouteNotAllowed {
+                from: name("lead"),
+                to: name("lead")
+            })
+        );
+    }
+
+    #[test]
+    fn a_recipient_that_is_not_there_is_unknown() {
+        let team = [human()];
+        for to in ["peer", "ghost", "Peer", "7", ""] {
+            assert_eq!(
+                send(&team, 1, to),
+                Err(Refusal::UnknownRecipient(to.to_owned())),
+                "{to}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_role_held_by_several_is_ambiguous() {
+        let team = [human(), peer(2), peer(3)];
+        assert_eq!(
+            send(&team, 1, "peer"),
+            Err(Refusal::AmbiguousRecipient {
+                role: name("peer"),
+                holders: vec![ParticipantId::new(2), ParticipantId::new(3)]
+            })
+        );
+        assert_eq!(
+            send(&team, 2, "3"),
+            Ok(Allowed::Send(ParticipantId::new(3)))
+        );
+    }
+
+    #[test]
+    fn starts_follow_the_score_and_its_limits() {
+        assert_eq!(
+            start(&[human()], 1, "peer"),
+            Ok(Allowed::Start(name("peer")))
+        );
+        assert_eq!(
+            start(&[human(), peer(2)], 2, "peer"),
+            Err(Refusal::StartNotAllowed {
+                from: name("peer"),
+                role: name("peer")
+            })
+        );
+        assert_eq!(
+            start(&[human()], 1, "ghost"),
+            Err(Refusal::UnknownRole("ghost".into()))
+        );
+        // The founder's role is full with the Human in it.
+        assert_eq!(
+            start(&[human()], 1, "lead"),
+            Err(Refusal::StartNotAllowed {
+                from: name("lead"),
+                role: name("lead")
+            })
+        );
+        assert_eq!(
+            start(&[human(), peer(2), peer(3)], 1, "peer"),
+            Err(Refusal::RoleFull {
+                role: name("peer"),
+                max: 2
+            })
+        );
+    }
+
+    #[test]
+    fn the_team_limit_counts_every_participant() {
+        let mut roles = score().roles().clone();
+        roles.get_mut(&name("peer")).unwrap().max_instances = 5;
+        let score = Score::new(name("lead"), 3, roles).unwrap();
+        let start = |members: &[Member]| {
+            authorize(
+                &score,
+                members,
+                ParticipantId::new(1),
+                TeamAction::Start { role: "peer" },
+            )
+        };
+        assert!(start(&[human(), peer(2)]).is_ok());
+        assert_eq!(
+            start(&[human(), peer(2), peer(3)]),
+            Err(Refusal::TeamFull { max: 3 })
+        );
+    }
+
+    #[test]
+    fn daemon_methods_are_the_humans() {
+        for action in [
+            DaemonAction::Inspect,
+            DaemonAction::Stop,
+            DaemonAction::FoundTeam,
+        ] {
+            assert_eq!(authorize_daemon(Principal::Human, action), Ok(()));
+            assert_eq!(
+                authorize_daemon(Principal::Worker(ParticipantId::new(2)), action),
+                Err(Refusal::HumanOnly(action))
+            );
+        }
+    }
+
+    #[test]
+    fn a_team_is_the_named_one_or_the_only_one() {
+        let team = |id: u64, name: &str| Membership {
+            team: TeamId::new(id),
+            name: name.into(),
+            participant: ParticipantId::new(id * 10),
+        };
+        let one = [team(1, "a")];
+        let two = [team(1, "a"), team(2, "b")];
+        assert_eq!(choose_team(None, &one), Ok(&one[0]));
+        assert_eq!(choose_team(Some("b"), &two), Ok(&two[1]));
+        assert_eq!(choose_team(None, &[]), Err(Refusal::InNoTeam));
+        assert_eq!(
+            choose_team(None, &two),
+            Err(Refusal::TeamNeeded(vec!["a".into(), "b".into()]))
+        );
+        assert_eq!(
+            choose_team(Some("c"), &two),
+            Err(Refusal::NotAMember("c".into()))
+        );
+    }
+}

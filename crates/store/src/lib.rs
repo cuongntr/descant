@@ -99,17 +99,80 @@ impl Store {
         Ok(Self { conn })
     }
 
-    /// Founds a team from a score, by name.
+    /// Creates a team, by name, from the score named `score` whose text is `score_text`.
     ///
     /// # Errors
     ///
     /// [`StoreError::Database`], including when the name is taken.
-    pub fn create_team(&mut self, name: &str, score: &str) -> Result<TeamId, StoreError> {
+    pub fn create_team(
+        &mut self,
+        name: &str,
+        score: &str,
+        score_text: &str,
+    ) -> Result<TeamId, StoreError> {
         self.conn.execute(
-            "INSERT INTO team (name, score) VALUES (?1, ?2)",
-            (name, score),
+            "INSERT INTO team (name, score, score_text) VALUES (?1, ?2, ?3)",
+            (name, score, score_text),
         )?;
         Ok(TeamId::new(codec::id(self.conn.last_insert_rowid())?))
+    }
+
+    /// Founds a team: creates it and adds the Human as its participant in the founder's role,
+    /// in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`], including when the name is taken; then nothing is written.
+    pub fn found_team(
+        &mut self,
+        name: &str,
+        score: &str,
+        score_text: &str,
+        founder: &str,
+    ) -> Result<(TeamId, ParticipantId), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO team (name, score, score_text) VALUES (?1, ?2, ?3)",
+            (name, score, score_text),
+        )?;
+        let team = TeamId::new(codec::id(tx.last_insert_rowid())?);
+        tx.execute(
+            "INSERT INTO participant (team, role, kind) VALUES (?1, ?2, ?3)",
+            (
+                codec::sql(team.get())?,
+                founder,
+                codec::kind_to_sql(ParticipantKind::Human),
+            ),
+        )?;
+        let human = ParticipantId::new(codec::id(tx.last_insert_rowid())?);
+        tx.commit()?;
+        Ok((team, human))
+    }
+
+    /// Gives a worker the credential whose SHA-256 hash is `hash`, replacing any earlier one.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`], including when another participant has that credential.
+    pub fn set_credential_hash(
+        &mut self,
+        participant: ParticipantId,
+        hash: &[u8; 32],
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE participant SET credential_hash = ?2 WHERE id = ?1 AND kind = 'worker'",
+            (codec::sql(participant.get())?, &hash[..]),
+        )?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt(format!(
+                "participant {} is not a worker",
+                participant.get()
+            )))
+        }
     }
 
     /// Adds a participant to a team.

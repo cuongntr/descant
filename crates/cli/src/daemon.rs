@@ -1,5 +1,6 @@
-//! `descant daemon start | stop | status`. Only these start or stop the daemon (FEAT-002
-//! design, "One binary, several roles"); `run` is the daemon itself.
+//! `descant daemon start | stop | status`. Only these, and `team found` when no daemon runs,
+//! start or stop the daemon (FEAT-002 design, "One binary, several roles"); `run` is the daemon
+//! itself.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};

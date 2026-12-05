@@ -1,16 +1,56 @@
 {
   "$defs": {
+    "Authenticated_FoundArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+        },
+        "name": {
+          "description": "The team's name; the score's name when left out, with `-2`, `-3`... if that is taken.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "description": "The score's name, such as `slp` or a file's name without `.toml`.",
+          "type": "string"
+        },
+        "score_text": {
+          "description": "The score itself, as TOML; the team is decided by it from now on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "score",
+        "score_text"
+      ],
+      "type": "object"
+    },
     "Authenticated_NoArgs": {
       "description": "Params that carry the caller's credential, besides the method's own.",
       "properties": {
         "credential": {
-          "$ref": "#/$defs/Credential",
-          "description": "The caller's credential, read from its credential file."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
         }
       },
-      "required": [
-        "credential"
-      ],
       "type": "object"
     },
     "Authenticated_SendArgs": {
@@ -25,8 +65,15 @@
           "type": "string"
         },
         "credential": {
-          "$ref": "#/$defs/Credential",
-          "description": "The caller's credential, read from its credential file."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
         },
         "team": {
           "description": "The team, by name; may be left out when the caller is in exactly one.",
@@ -41,10 +88,40 @@
         }
       },
       "required": [
-        "credential",
         "to",
         "client_id",
         "body"
+      ],
+      "type": "object"
+    },
+    "Authenticated_StartArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+        },
+        "role": {
+          "description": "The role to start a worker for.",
+          "type": "string"
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "role"
       ],
       "type": "object"
     },
@@ -127,6 +204,31 @@
       "required": [
         "code",
         "message"
+      ],
+      "type": "object"
+    },
+    "FoundResult": {
+      "description": "The result of `team.found`.",
+      "properties": {
+        "participant": {
+          "description": "The Human's participant id in it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "description": "The role the Human takes: the score's founder.",
+          "type": "string"
+        },
+        "team": {
+          "description": "The team's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "team",
+        "participant",
+        "role"
       ],
       "type": "object"
     },
@@ -299,7 +401,24 @@
           "type": "object"
         },
         {
-          "description": "Sends a mail. Answered with [`SendResult`]. Served from FEAT-002/WP-007, which resolves\nteams and recipients; until then the daemon answers [`rpc_error::METHOD_NOT_FOUND`].",
+          "description": "Founds a team from a score; the Human takes the founder's role. The Human only.\nAnswered with [`FoundResult`].",
+          "properties": {
+            "method": {
+              "const": "team.found",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_FoundArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sends a mail, as the score allows. Answered with [`SendResult`].",
           "properties": {
             "method": {
               "const": "send",
@@ -307,6 +426,23 @@
             },
             "params": {
               "$ref": "#/$defs/Authenticated_SendArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Starts a worker for a role, as the score allows. Answered with [`StartResult`]. An\nallowed start is answered [`rpc_error::METHOD_NOT_FOUND`] until the daemon starts workers\n(FEAT-002/WP-010).",
+          "properties": {
+            "method": {
+              "const": "start",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_StartArgs"
             }
           },
           "required": [
@@ -400,6 +536,21 @@
       ],
       "type": "object"
     },
+    "StartResult": {
+      "description": "The result of `start`.",
+      "properties": {
+        "participant": {
+          "description": "The new participant's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "participant"
+      ],
+      "type": "object"
+    },
     "Stopping": {
       "description": "The result of `daemon.stop`: the daemon stops after answering.",
       "type": "object"
@@ -448,6 +599,12 @@
     },
     "send": {
       "$ref": "#/$defs/SendResult"
+    },
+    "start": {
+      "$ref": "#/$defs/StartResult"
+    },
+    "team.found": {
+      "$ref": "#/$defs/FoundResult"
     }
   }
 }

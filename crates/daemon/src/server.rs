@@ -1,8 +1,7 @@
 //! The control channel: one task per connection, one JSON-RPC request per line.
 //!
 //! A connection must open with `hello` and the same [`PROTOCOL_VERSION`]; every later call is
-//! answered only once its credential is resolved. Each method is served in one exhaustive
-//! `match`, so a method cannot be added to the protocol without deciding how it is served.
+//! answered only once its credential is resolved and the call is decided (`calls`).
 
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
@@ -11,8 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use descant_protocol::{
-    Authenticated, Call, DaemonStatus, HelloResult, PROTOCOL_VERSION, Refusal, Request, Response,
-    StateDir, Stopping, TeamSummary, rpc_error,
+    Call, HelloResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, StateDir, rpc_error,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -22,7 +20,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::state::Prepared;
 use crate::writer::Writer;
-use crate::{DaemonError, credential};
+use crate::{DaemonError, calls};
 
 /// The longest request line the daemon reads; a longer one closes the connection.
 const MAX_LINE: u64 = 1024 * 1024;
@@ -232,60 +230,30 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
     }
 }
 
-/// Serves a call after `hello`. The exhaustive match is where each method's authorization is
-/// decided (proposed invariant 3).
+/// Serves a call after `hello`, on the writer's thread: deciding and writing happen in one
+/// place, one call at a time, so no other call changes the facts in between.
 async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
-    let response = match call {
-        Call::Hello(_) => unreachable!("hello is answered before calls are served"),
-        Call::DaemonStatus(Authenticated { credential, .. }) => {
-            if !credential::matches(&credential, &shared.human) {
-                return (not_registered(id), After::Continue);
-            }
-            let teams = shared.writer.run(|store| store.teams()).await;
-            match teams {
-                Some(Ok(teams)) => Response::result(
-                    id,
-                    &DaemonStatus {
-                        pid: std::process::id(),
-                        daemon: env!("CARGO_PKG_VERSION").to_owned(),
-                        protocol: PROTOCOL_VERSION,
-                        teams: teams
-                            .into_iter()
-                            .map(|t| TeamSummary {
-                                name: t.name,
-                                score: t.score,
-                            })
-                            .collect(),
-                    },
-                ),
-                Some(Err(e)) => internal(id, &format!("the state database: {e}")),
-                None => internal(id, "the daemon is stopping"),
-            }
-        }
-        Call::DaemonStop(Authenticated { credential, .. }) => {
-            if credential::matches(&credential, &shared.human) {
-                return (Response::result(id, &Stopping {}), After::StopDaemon);
-            }
-            not_registered(id)
-        }
-        Call::Send(_) => Response::fault(
-            Some(id),
-            rpc_error::METHOD_NOT_FOUND,
-            "this daemon does not serve send yet",
-        ),
+    let human = shared.human;
+    let stop = matches!(call, Call::DaemonStop(_));
+    let answer = shared
+        .writer
+        .run(move |store| calls::serve(store, &human, id, &call))
+        .await;
+    let Some(response) = answer else {
+        eprintln!("descant daemon: a call came while stopping");
+        let message = "the daemon is stopping";
+        return (
+            Response::fault(Some(id), rpc_error::INTERNAL, message),
+            After::Continue,
+        );
     };
-    (response, After::Continue)
-}
-
-fn not_registered(id: u64) -> Response {
-    Response::refused(
-        Some(id),
-        Refusal::NotRegistered,
-        "the credential belongs to no participant",
+    let stops = stop && matches!(response.outcome, Outcome::Result(_));
+    (
+        response,
+        if stops {
+            After::StopDaemon
+        } else {
+            After::Continue
+        },
     )
-}
-
-fn internal(id: u64, message: &str) -> Response {
-    eprintln!("descant daemon: {message}");
-    Response::fault(Some(id), rpc_error::INTERNAL, message)
 }

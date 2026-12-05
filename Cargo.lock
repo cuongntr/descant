@@ -261,7 +261,9 @@ dependencies = [
 name = "descant-daemon"
 version = "0.0.0"
 dependencies = [
+ "descant-domain",
  "descant-protocol",
+ "descant-score",
  "descant-store",
  "getrandom",
  "serde_json",
@@ -286,6 +288,7 @@ version = "0.0.0"
 name = "descant-protocol"
 version = "0.0.0"
 dependencies = [
+ "descant-domain",
  "rustix",
  "schemars",
  "serde",

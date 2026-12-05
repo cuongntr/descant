@@ -12,10 +12,13 @@ CREATE TABLE human (
     credential_hash BLOB NOT NULL CHECK (length(credential_hash) = 32)
 ) STRICT;
 
+-- `score` is the name it was founded from; `score_text` the score itself, as it was then, which
+-- every later call in the team is decided by.
 CREATE TABLE team (
-    id    INTEGER PRIMARY KEY,
-    name  TEXT NOT NULL UNIQUE,
-    score TEXT NOT NULL
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE,
+    score      TEXT NOT NULL,
+    score_text TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE participant (
@@ -29,6 +32,10 @@ CREATE TABLE participant (
     pid_start       INTEGER,
     isolation       TEXT
 ) STRICT;
+
+-- A call's credential is looked up by its hash; no two participants share one.
+CREATE UNIQUE INDEX participant_credential ON participant (credential_hash)
+    WHERE credential_hash IS NOT NULL;
 
 CREATE TABLE turn (
     id          INTEGER PRIMARY KEY,

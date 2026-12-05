@@ -2,12 +2,13 @@
 //! packages that need them.
 
 mod daemon;
+mod team;
 
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use descant_client::{Client, read_credential};
-use descant_protocol::{MailText, SendArgs, StateDir};
+use descant_protocol::{MailText, SendArgs, StartArgs, StateDir};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -32,6 +33,19 @@ enum Command {
         #[command(subcommand)]
         action: ScoreAction,
     },
+    /// Found teams.
+    Team {
+        #[command(subcommand)]
+        action: TeamAction,
+    },
+    /// Start a worker for a role, as the Human.
+    Start {
+        /// The team; may be left out when exactly one team is open.
+        #[arg(long)]
+        team: Option<String>,
+        /// The role.
+        role: String,
+    },
     /// Send a mail as the Human.
     Send {
         /// The team; may be left out when exactly one team is open.
@@ -45,6 +59,18 @@ enum Command {
         client_id: String,
         /// The mail's text.
         body: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TeamAction {
+    /// Found a team from a score; you take its founder's role. Starts the daemon if needed.
+    Found {
+        /// A shipped score (slp, lead-peer, council, advisor) or a score file.
+        score: String,
+        /// The team's name; the score's name when left out.
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
@@ -97,6 +123,19 @@ fn run(command: Command) -> Result<(), String> {
             DaemonAction::Run => descant_daemon::run(&state).map_err(|e| e.to_string()),
             DaemonAction::Status => daemon::status(&state),
         },
+        Command::Team {
+            action: TeamAction::Found { score, name },
+        } => team::found(&state, &score, name),
+        Command::Start { team, role } => {
+            let mut client = Client::connect(&state, "cli").map_err(|e| e.to_string())?;
+            let credential =
+                read_credential(&state.human_credential()).map_err(|e| e.to_string())?;
+            let started = client
+                .start(&credential, StartArgs { team, role })
+                .map_err(|e| e.to_string())?;
+            println!("participant {}", started.participant);
+            Ok(())
+        }
         Command::Send {
             team,
             to,

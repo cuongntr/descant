@@ -11,9 +11,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use descant_protocol::{
-    Authenticated, Call, Credential, DaemonStatus, Hello, HelloResult, JsonRpc, MustExist, NoArgs,
-    Outcome, PROTOCOL_VERSION, Refusal, Request, Response, SendArgs, SendResult, StateDir,
-    Stopping, UnsafeState,
+    Authenticated, Call, Credential, DaemonStatus, FoundArgs, FoundResult, Hello, HelloResult,
+    JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, SendArgs,
+    SendResult, StartArgs, StartResult, StateDir, Stopping, UnsafeState,
 };
 use serde::de::DeserializeOwned;
 
@@ -182,6 +182,32 @@ impl Client {
         self.call(Call::DaemonStop(authenticated(credential, NoArgs {})))
     }
 
+    /// `team.found`.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn found(
+        &mut self,
+        credential: &Credential,
+        args: FoundArgs,
+    ) -> Result<FoundResult, ClientError> {
+        self.call(Call::TeamFound(authenticated(credential, args)))
+    }
+
+    /// `start`.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn start(
+        &mut self,
+        credential: &Credential,
+        args: StartArgs,
+    ) -> Result<StartResult, ClientError> {
+        self.call(Call::Start(authenticated(credential, args)))
+    }
+
     /// `send`.
     ///
     /// # Errors
@@ -243,7 +269,7 @@ impl Client {
 
 fn authenticated<T>(credential: &Credential, args: T) -> Authenticated<T> {
     Authenticated {
-        credential: credential.clone(),
+        credential: Some(credential.clone()),
         args,
     }
 }

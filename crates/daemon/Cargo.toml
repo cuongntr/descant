@@ -8,7 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+descant-domain = { path = "../domain" }
 descant-protocol = { path = "../protocol" }
+descant-score = { path = "../score" }
 descant-store = { path = "../store" }
 getrandom = "0.4"
 serde_json = "1"

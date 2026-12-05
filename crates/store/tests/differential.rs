@@ -148,7 +148,7 @@ impl Pair {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("descant.db");
         let mut sqlite = Store::open(&path).unwrap();
-        let team = sqlite.create_team("t", "lead-peer").unwrap();
+        let team = sqlite.create_team("t", "lead-peer", "").unwrap();
         // The model's participants: 1 and 3 are workers, 2 is the Human.
         for (n, kind) in [
             (1, ParticipantKind::Worker),

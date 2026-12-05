@@ -27,7 +27,7 @@ fn a_hello_is_a_json_rpc_request() {
 #[test]
 fn the_credential_rides_in_the_params() {
     let call = Call::DaemonStatus(Authenticated {
-        credential: Credential::new("ab"),
+        credential: Some(Credential::new("ab")),
         args: NoArgs {},
     });
     let wire = serde_json::to_value(Request {
@@ -54,7 +54,7 @@ fn a_refusal_carries_its_stable_code() {
 #[test]
 fn secrets_never_show_in_debug_output() {
     let args = Authenticated {
-        credential: Credential::new("0123456789abcdef"),
+        credential: Some(Credential::new("0123456789abcdef")),
         args: SendArgs {
             team: None,
             to: "lead".into(),
@@ -83,4 +83,19 @@ fn a_fault_carries_no_refusal() {
     assert_eq!(wire["error"]["code"], -32700);
     assert!(wire["error"].get("data").is_none());
     assert!(wire["id"].is_null());
+}
+
+#[test]
+fn a_call_may_come_without_a_credential_and_is_then_no_ones() {
+    let request: Request = serde_json::from_value(json!({"jsonrpc": "2.0", "id": 4,
+        "method": "start", "params": {"role": "peer"}}))
+    .unwrap();
+    assert_eq!(request.call.credential(), None);
+    assert_eq!(
+        request.call.action(),
+        descant_domain::authorize::Action::Team {
+            team: None,
+            action: descant_domain::authorize::TeamAction::Start { role: "peer" },
+        }
+    );
 }

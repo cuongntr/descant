@@ -3,9 +3,11 @@
 //! The queries the waiting view and status depend on read through the partial indexes of open
 //! states (`mail_pending`, `mail_offered`, `turn_one_open`), so history does not slow them.
 
+use descant_domain::authorize::{Member, Membership};
 use descant_domain::batch::{MailRow, TurnRow};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, ParticipantKind, TeamId, TurnId};
 use descant_domain::mail::{Body, Mail};
+use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
 use rusqlite::{Connection, OptionalExtension, Params, Row};
 
@@ -32,7 +34,7 @@ pub struct Team {
     pub id: TeamId,
     /// Its name, unique among the user's teams.
     pub name: String,
-    /// The score it was founded from.
+    /// The name of the score it was founded from.
     pub score: String,
 }
 
@@ -77,6 +79,14 @@ fn first<T>(
         .query_and_then(params, decode)?
         .next()
         .transpose()
+}
+
+fn membership(row: &Row<'_>) -> Result<Membership, StoreError> {
+    Ok(Membership {
+        team: TeamId::new(codec::id(row.get(0)?)?),
+        name: row.get(1)?,
+        participant: ParticipantId::new(codec::id(row.get(2)?)?),
+    })
 }
 
 fn mail(row: &Row<'_>) -> Result<Mail, StoreError> {
@@ -314,6 +324,57 @@ impl Store {
                 })
             },
         )
+    }
+
+    /// The text of the score a team was founded from, if the team exists.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn score_text(&self, team: TeamId) -> Result<Option<String>, StoreError> {
+        let query = "SELECT score_text FROM team WHERE id = ?1";
+        first(&self.conn, query, [sql(team.get())?], |row| Ok(row.get(0)?))
+    }
+
+    /// Every participant of a team, in the order they joined.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn members(&self, team: TeamId) -> Result<Vec<Member>, StoreError> {
+        let query = "SELECT id, role, kind FROM participant WHERE team = ?1 ORDER BY id";
+        all(&self.conn, query, [sql(team.get())?], |row| {
+            let role: String = row.get(1)?;
+            let kind: String = row.get(2)?;
+            Ok(Member {
+                id: ParticipantId::new(codec::id(row.get(0)?)?),
+                role: RoleName::new(&role)
+                    .ok_or_else(|| StoreError::Corrupt(format!("role name {role:?}")))?,
+                kind: codec::kind_from_sql(&kind)?,
+            })
+        })
+    }
+
+    /// The Human's participant in each team, in the order the teams were founded.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn human_memberships(&self) -> Result<Vec<Membership>, StoreError> {
+        let query = "SELECT t.id, t.name, p.id FROM team t JOIN participant p ON p.team = t.id
+                     WHERE p.kind = 'human' ORDER BY t.id";
+        all(&self.conn, query, [], membership)
+    }
+
+    /// The worker whose credential has the SHA-256 hash `hash`, with its team.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn worker_by_credential(&self, hash: &[u8; 32]) -> Result<Option<Membership>, StoreError> {
+        let query = "SELECT t.id, t.name, p.id FROM participant p JOIN team t ON p.team = t.id
+                     WHERE p.credential_hash = ?1 AND p.kind = 'worker'";
+        first(&self.conn, query, [&hash[..]], membership)
     }
 
     /// The SHA-256 hash of the Human's credential, once one was written.

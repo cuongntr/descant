@@ -1,0 +1,19 @@
+# A four-role score that ships in no release (AC-006).
+descant_score = 1
+description = "An architect, builders, a reviewer and a tester"
+founder = "architect"
+
+[roles.architect]
+may_message = ["builder", "reviewer"]
+may_start = ["builder", "reviewer"]
+
+[roles.builder]
+max_instances = 2
+may_message = ["architect", "reviewer"]
+may_start = ["tester"]
+
+[roles.reviewer]
+may_message = ["architect"]
+
+[roles.tester]
+may_message = ["builder"]

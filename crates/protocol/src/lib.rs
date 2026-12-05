@@ -4,14 +4,21 @@
 //!
 //! A connection opens with [`Call::Hello`], which carries the client's [`PROTOCOL_VERSION`];
 //! Phase 1 requires an exact match. Every later call carries a participant [`Credential`] in
-//! its params ([`Authenticated`]). A refused call is a JSON-RPC error whose `data.refusal` is a
-//! stable [`Refusal`] code; a line the daemon cannot serve is a plain JSON-RPC fault
-//! ([`rpc_error`]).
+//! its params ([`Authenticated`]); one without is refused as [`Refusal::NotRegistered`]. Each
+//! method maps to the `domain` [`Action`] it asks for in one exhaustive match
+//! ([`Call::action`]), so a method cannot be added without an authorization decision (proposed
+//! invariant 3). A refused call is a JSON-RPC error whose `data.refusal` is a stable [`Refusal`]
+//! code; a line the daemon cannot serve is a plain JSON-RPC fault ([`rpc_error`]).
+//!
+//! A catch-all `_` arm over an enum is refused here, so that no match, [`Call::action`] above
+//! all, can take in a new method without a decision.
+#![deny(clippy::wildcard_enum_match_arm)]
 
 mod paths;
 pub mod schema;
 mod secret;
 
+use descant_domain::authorize::{self, Action, DaemonAction, TeamAction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -58,10 +65,18 @@ pub enum Call {
     /// Stops the daemon. The Human only. Answered with [`Stopping`].
     #[serde(rename = "daemon.stop")]
     DaemonStop(Authenticated<NoArgs>),
-    /// Sends a mail. Answered with [`SendResult`]. Served from FEAT-002/WP-007, which resolves
-    /// teams and recipients; until then the daemon answers [`rpc_error::METHOD_NOT_FOUND`].
+    /// Founds a team from a score; the Human takes the founder's role. The Human only.
+    /// Answered with [`FoundResult`].
+    #[serde(rename = "team.found")]
+    TeamFound(Authenticated<FoundArgs>),
+    /// Sends a mail, as the score allows. Answered with [`SendResult`].
     #[serde(rename = "send")]
     Send(Authenticated<SendArgs>),
+    /// Starts a worker for a role, as the score allows. Answered with [`StartResult`]. An
+    /// allowed start is answered [`rpc_error::METHOD_NOT_FOUND`] until the daemon starts workers
+    /// (FEAT-002/WP-010).
+    #[serde(rename = "start")]
+    Start(Authenticated<StartArgs>),
 }
 
 impl Call {
@@ -72,7 +87,42 @@ impl Call {
             Self::Hello(_) => "hello",
             Self::DaemonStatus(_) => "daemon.status",
             Self::DaemonStop(_) => "daemon.stop",
+            Self::TeamFound(_) => "team.found",
             Self::Send(_) => "send",
+            Self::Start(_) => "start",
+        }
+    }
+
+    /// What the call asks for, for `domain::authorize`.
+    #[must_use]
+    pub fn action(&self) -> Action<'_> {
+        match self {
+            Self::Hello(_) => Action::Open,
+            Self::DaemonStatus(_) => Action::Daemon(DaemonAction::Inspect),
+            Self::DaemonStop(_) => Action::Daemon(DaemonAction::Stop),
+            Self::TeamFound(_) => Action::Daemon(DaemonAction::FoundTeam),
+            Self::Send(call) => Action::Team {
+                team: call.args.team.as_deref(),
+                action: TeamAction::Send { to: &call.args.to },
+            },
+            Self::Start(call) => Action::Team {
+                team: call.args.team.as_deref(),
+                action: TeamAction::Start {
+                    role: &call.args.role,
+                },
+            },
+        }
+    }
+
+    /// The caller's credential; `None` for `hello` and for a call that carries none.
+    #[must_use]
+    pub fn credential(&self) -> Option<&Credential> {
+        match self {
+            Self::Hello(_) => None,
+            Self::DaemonStatus(call) | Self::DaemonStop(call) => call.credential.as_ref(),
+            Self::TeamFound(call) => call.credential.as_ref(),
+            Self::Send(call) => call.credential.as_ref(),
+            Self::Start(call) => call.credential.as_ref(),
         }
     }
 }
@@ -90,8 +140,10 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "Authenticated_{T}")]
 pub struct Authenticated<T> {
-    /// The caller's credential, read from its credential file.
-    pub credential: Credential,
+    /// The caller's credential, read from its credential file. A call without one is refused
+    /// as [`Refusal::NotRegistered`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<Credential>,
     /// The method's own params.
     #[serde(flatten)]
     pub args: T,
@@ -113,6 +165,46 @@ pub struct SendArgs {
     pub client_id: String,
     /// The mail's text.
     pub body: MailText,
+}
+
+/// The params of `team.found`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FoundArgs {
+    /// The score's name, such as `slp` or a file's name without `.toml`.
+    pub score: String,
+    /// The score itself, as TOML; the team is decided by it from now on.
+    pub score_text: String,
+    /// The team's name; the score's name when left out, with `-2`, `-3`... if that is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The params of `start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StartArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The role to start a worker for.
+    pub role: String,
+}
+
+/// The result of `team.found`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FoundResult {
+    /// The team's name.
+    pub team: String,
+    /// The Human's participant id in it.
+    pub participant: u64,
+    /// The role the Human takes: the score's founder.
+    pub role: String,
+}
+
+/// The result of `start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StartResult {
+    /// The new participant's id.
+    pub participant: u64,
 }
 
 /// The result of `hello`.
@@ -266,6 +358,22 @@ impl Refusal {
     }
 }
 
+impl From<&authorize::Refusal> for Refusal {
+    fn from(refusal: &authorize::Refusal) -> Self {
+        use authorize::Refusal as R;
+        match refusal {
+            R::NotRegistered | R::HumanOnly(_) => Self::NotRegistered,
+            R::NotAMember(_) | R::InNoTeam | R::TeamNeeded(_) => Self::NotAMember,
+            R::UnknownRecipient(_) => Self::UnknownRecipient,
+            R::AmbiguousRecipient { .. } => Self::AmbiguousRecipient,
+            R::UnknownRole(_) => Self::UnknownRole,
+            R::RouteNotAllowed { .. } => Self::RouteNotAllowed,
+            R::StartNotAllowed { .. } => Self::StartNotAllowed,
+            R::RoleFull { .. } | R::TeamFull { .. } => Self::LimitReached,
+        }
+    }
+}
+
 /// JSON-RPC's own error codes, for a line that is not a call this daemon can serve. These are
 /// faults of the client, not refusals, and carry no `data`.
 pub mod rpc_error {
@@ -275,6 +383,9 @@ pub mod rpc_error {
     pub const INVALID_REQUEST: i64 = -32600;
     /// The method exists in the protocol but this daemon does not serve it yet.
     pub const METHOD_NOT_FOUND: i64 = -32601;
+    /// The params are not valid for the method: a score with findings, a team name that is
+    /// malformed or taken.
+    pub const INVALID_PARAMS: i64 = -32602;
     /// The daemon failed while serving the call.
     pub const INTERNAL: i64 = -32603;
 }
