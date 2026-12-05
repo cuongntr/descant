@@ -27,13 +27,16 @@ mod os;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod os;
+#[cfg(any(target_os = "macos", test))]
+mod procargs;
 
 /// The environment variable every process of a worker carries; its value is the worker's tag.
 pub const WORKER_ENV: &str = "DESCANT_WORKER";
 
-/// How many times [`sweep`] lists the processes at most: a process of a worker may start another
-/// while it is being killed, and the next pass finds that one.
-const SWEEP_PASSES: usize = 8;
+/// How long [`sweep`] lists processes again while it still finds some of the workers' alive: a
+/// process of a worker may start another while it is being killed, and a killed process takes a
+/// moment to end.
+const SWEEP_WAIT: Duration = Duration::from_secs(2);
 
 /// One process across time. A pid alone is reused; a pid with its start time is not.
 ///
@@ -149,21 +152,25 @@ fn kill_group(pgid: u32) -> io::Result<()> {
     }
 }
 
-/// Why a [`Worker::write`] did not write everything.
+/// Why a [`Worker::write`] did not write everything. In each case `written` bytes of the
+/// message reached the worker.
 #[derive(Debug)]
 pub enum WriteError {
-    /// The worker did not read in time; `written` bytes of the message reached it.
+    /// The worker did not read it all in time.
     TimedOut {
         written: usize,
     },
-    /// The worker closed its input, or exited; `written` bytes reached it.
+    /// The worker closed its input, or exited.
     Closed {
         written: usize,
     },
     /// An earlier write failed part way, so the worker's input holds part of a message and
     /// nothing more may follow it.
     Broken,
-    Io(io::Error),
+    Io {
+        written: usize,
+        error: io::Error,
+    },
 }
 
 impl std::fmt::Display for WriteError {
@@ -179,12 +186,39 @@ impl std::fmt::Display for WriteError {
                 write!(f, "the worker closed its input ({written} bytes written)")
             }
             Self::Broken => write!(f, "an earlier write to the worker failed part way"),
-            Self::Io(e) => write!(f, "writing to the worker: {e}"),
+            Self::Io { written, error } => {
+                write!(
+                    f,
+                    "writing to the worker ({written} bytes written): {error}"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for WriteError {}
+
+/// Why a [`sweep`] may have left a process of a worker running.
+#[derive(Debug)]
+pub struct SweepError {
+    /// What it killed all the same.
+    pub killed: Vec<Identity>,
+    /// Each process it could not read or signal, and a sweep cut off because processes of the
+    /// workers kept appearing.
+    pub failures: Vec<io::Error>,
+}
+
+impl std::fmt::Display for SweepError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a process of a worker may still run:")?;
+        for failure in &self.failures {
+            write!(f, " {failure};")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for SweepError {}
 
 #[derive(Debug)]
 enum Input {
@@ -204,10 +238,15 @@ impl Worker {
         self.output.take()
     }
 
-    /// Writes all of `bytes` to the worker's input, waiting at most `wait` for it to read.
+    /// Writes all of `bytes` to the worker's input, waiting at most `wait` in all for it to
+    /// read.
     ///
     /// A write that fails part way leaves part of a message in the input; every later write
     /// then fails with [`WriteError::Broken`], and the worker should be stopped.
+    ///
+    /// A worker that exits shows as [`WriteError::Closed`] only while `SIGPIPE` is ignored, as
+    /// the Rust runtime sets it in every Rust program; a host that restores it would be killed
+    /// by the signal instead.
     ///
     /// # Errors
     ///
@@ -224,23 +263,27 @@ impl Worker {
     }
 
     /// Kills the worker's process group, then each of its processes that left the group
-    /// ([`sweep`]), then reaps the process that was started.
+    /// ([`sweep`]), then reaps the process that was started; it is reaped whatever came before.
     ///
     /// # Errors
     ///
-    /// When the system cannot be asked or a signal cannot be sent.
+    /// When a process of the worker may still run ([`SweepError`]), or the system cannot be
+    /// asked.
     pub fn stop(mut self) -> io::Result<ExitStatus> {
         self.stopped = true;
-        self.kill_all()?;
-        self.child.wait()
+        let killed = self.kill_all();
+        let status = self.child.wait();
+        killed?;
+        status
     }
 
     fn kill_all(&mut self) -> io::Result<()> {
         self.input = Input::Broken;
         // The leader is not reaped yet, so its pid still names this worker's group.
-        kill_group(self.recorded.leader.pid)?;
-        sweep(std::slice::from_ref(&self.recorded))?;
-        Ok(())
+        let group = kill_group(self.recorded.leader.pid);
+        let swept = sweep(std::slice::from_ref(&self.recorded));
+        group?;
+        swept.map(drop).map_err(io::Error::other)
     }
 }
 
@@ -256,21 +299,35 @@ impl Drop for Worker {
 fn write_within(stdin: &ChildStdin, mut bytes: &[u8], deadline: Instant) -> Result<(), WriteError> {
     let mut written = 0;
     while !bytes.is_empty() {
-        match rustix::io::write(stdin, bytes) {
-            Ok(n) => {
+        let wait = match rustix::io::write(stdin, bytes) {
+            Ok(n) if n > 0 => {
                 written += n;
                 bytes = &bytes[n..];
+                false
             }
-            Err(Errno::AGAIN) => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(WriteError::TimedOut { written });
-                }
-                wait_writable(stdin, left).map_err(WriteError::Io)?;
+            Err(Errno::AGAIN) => true,
+            Err(Errno::INTR) => false,
+            // A pipe takes at least one byte of a non-empty write, or says why not; nothing
+            // taken is read as closed, so this never spins.
+            Ok(_) | Err(Errno::PIPE) => return Err(WriteError::Closed { written }),
+            Err(e) => {
+                return Err(WriteError::Io {
+                    written,
+                    error: e.into(),
+                });
             }
-            Err(Errno::INTR) => {}
-            Err(Errno::PIPE) => return Err(WriteError::Closed { written }),
-            Err(e) => return Err(WriteError::Io(e.into())),
+        };
+        if bytes.is_empty() {
+            break;
+        }
+        // Checked on every round, so a worker that reads a little at a time cannot hold the
+        // write past the deadline.
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(WriteError::TimedOut { written });
+        }
+        if wait {
+            wait_writable(stdin, left).map_err(|error| WriteError::Io { written, error })?;
         }
     }
     Ok(())
@@ -296,70 +353,124 @@ fn wait_writable(stdin: &ChildStdin, left: Duration) -> io::Result<()> {
 /// Kills every process of this user that belongs to one of `workers`, and returns them.
 ///
 /// A process belongs to a worker when it carries the worker's tag in its environment, or when
-/// it is in the worker's session and that session is still the worker's: its leader is the
-/// recorded one, or gone. A leader whose pid now names another process is a reused pid, and
-/// that session is left alone. A process that both started its own session and cleared its
+/// it is in the worker's session and that session is still the worker's (see
+/// [`session_is_theirs`]). A process that both started its own session and cleared its
 /// environment escapes; that is a worker working around Descant on purpose (brief, decision 3).
 ///
+/// This process is never killed. A daemon started from inside a worker would carry its tag and
+/// its session; the processes above it that do are the worker's, and are killed.
+///
 /// Called after every stop, and at every daemon start with every recorded worker: a recorded
-/// leader found in the result was an orphan of a killed daemon.
+/// leader found in the result was an orphan of a killed daemon. The processes are listed again
+/// until a listing finds none of the workers' still alive, for at most [`SWEEP_WAIT`].
 ///
 /// # Errors
 ///
-/// When the system cannot be asked or a signal cannot be sent.
-pub fn sweep(workers: &[Recorded]) -> io::Result<Vec<Identity>> {
-    let mut sessions = Vec::new();
-    for worker in workers {
-        if session_is_theirs(&worker.leader)? {
-            sessions.push(worker.leader.pid);
-        }
-    }
+/// When a process could not be read or signalled, or processes of the workers kept appearing;
+/// the sweep goes on past each such process, and the error lists them with what was killed.
+pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
     let me = std::process::id();
+    let deadline = Instant::now() + SWEEP_WAIT;
     let mut killed = Vec::new();
     let mut seen = HashSet::new();
-    for _ in 0..SWEEP_PASSES {
+    let mut failures = Vec::new();
+    loop {
+        let sessions = sessions_of(workers, &mut failures);
+        let pids = match os::own_pids() {
+            Ok(pids) => pids,
+            Err(e) => {
+                failures.push(e);
+                break;
+            }
+        };
         let mut found = false;
-        for pid in os::own_pids()? {
-            if pid == me {
-                continue;
-            }
-            let Some(pinned) = os::Pinned::open(pid)? else {
-                continue;
-            };
-            let Some(facts) = pinned.facts()? else {
-                continue;
-            };
-            if !facts.alive {
-                continue;
-            }
-            let theirs = sessions.contains(&facts.session)
-                || workers
-                    .iter()
-                    .any(|w| pinned.carries(WORKER_ENV, &w.tag).unwrap_or(false));
-            if !theirs {
-                continue;
-            }
-            let identity = Identity {
-                pid,
-                start: facts.start,
-            };
-            pinned.kill(facts.start)?;
-            if seen.insert(identity) {
-                killed.push(identity);
-                found = true;
+        for pid in pids.into_iter().filter(|pid| *pid != me) {
+            match kill_if_theirs(pid, workers, &sessions) {
+                Ok(Some(identity)) => {
+                    found = true;
+                    if seen.insert(identity) {
+                        killed.push(identity);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => failures.push(e),
             }
         }
         if !found {
             break;
         }
+        if Instant::now() > deadline {
+            failures.push(io::Error::other(
+                "processes of the worker were still alive at the end of the sweep",
+            ));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    Ok(killed)
+    if failures.is_empty() {
+        Ok(killed)
+    } else {
+        Err(SweepError { killed, failures })
+    }
+}
+
+/// Kills `pid` if it belongs to one of `workers`, and returns what it was.
+fn kill_if_theirs(
+    pid: u32,
+    workers: &[Recorded],
+    sessions: &[u32],
+) -> io::Result<Option<Identity>> {
+    let Some(pinned) = os::Pinned::open(pid)? else {
+        return Ok(None);
+    };
+    // Read through the pin: whatever the pid named when it was listed, these are the facts of
+    // the process the signal would reach.
+    let Some(facts) = pinned.facts()? else {
+        return Ok(None);
+    };
+    if !facts.alive || facts.uid != rustix::process::getuid().as_raw() {
+        return Ok(None);
+    }
+    let mut theirs = sessions.contains(&facts.session);
+    for worker in workers {
+        if theirs {
+            break;
+        }
+        theirs = pinned.carries(WORKER_ENV, &worker.tag)?;
+    }
+    if !theirs {
+        return Ok(None);
+    }
+    pinned.kill(facts.start)?;
+    Ok(Some(Identity {
+        pid,
+        start: facts.start,
+    }))
+}
+
+/// The session ids that are still the workers'. Asked again on every listing.
+fn sessions_of(workers: &[Recorded], failures: &mut Vec<io::Error>) -> Vec<u32> {
+    let mut sessions = Vec::new();
+    for worker in workers {
+        match session_is_theirs(&worker.leader) {
+            Ok(true) => sessions.push(worker.leader.pid),
+            Ok(false) => {}
+            Err(e) => failures.push(e),
+        }
+    }
+    sessions
 }
 
 /// Whether the session named by `leader`'s pid is still the worker's: its leader is the recorded
-/// process, or gone. When it is gone, a stranger's session that took the same id and whose own
-/// leader exited too would be taken for the worker's; that needs the pid reused as a session
-/// leader and that leader gone within one stop, and is accepted.
+/// process, or gone.
+///
+/// The system does not give a pid to a new process while any process still has it as its
+/// session id. So while any process of the worker's session lives, a process in a session of
+/// that id is in the worker's session. Only once all of them have ended can the id be reused:
+/// a new session led by the reused pid is told apart by its leader's start time while that
+/// leader runs. If that leader has ended too and left processes behind, they would be taken for
+/// the worker's. That case is accepted: the design kills by session without the leader, so that
+/// a worker whose leader ended cannot leave processes running.
 fn session_is_theirs(leader: &Identity) -> io::Result<bool> {
     let Some(pinned) = os::Pinned::open(leader.pid)? else {
         return Ok(true);

@@ -2,13 +2,13 @@
 //! reused pid left alone, and an orphan of a killed daemon found and killed.
 //!
 //! The stand-ins are this test binary, started again with the `stand_in` test selected and a
-//! `mode=` argument (`run_if_stand_in`). Every process they start is this binary too, so the
-//! tests need no other program.
+//! `mode=` argument. Every process they start is this binary too, so the tests need no other
+//! program. Each process a test starts is killed when the test ends, also when it fails.
 
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -88,6 +88,13 @@ fn family(out: &Path) {
             _ => {}
         }
         let child = command.spawn().unwrap();
+        if kind == "session" {
+            // Listed once it has left the session, so that only its tag can find it.
+            let pid = rustix::process::Pid::from_child(&child);
+            while rustix::process::getsid(Some(pid)).ok() != Some(pid) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         writeln!(listed, "{kind} {}", child.id()).unwrap();
         // Never waited for: the worker's stop must find them.
         std::mem::forget(child);
@@ -109,6 +116,25 @@ fn stand_in_command(mode: &str, out: Option<&Path>) -> Command {
         command.arg(format!("out={}", out.display()));
     }
     command
+}
+
+/// A process started by a test, killed when the test ends.
+struct Started(Child);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The processes of a worker no [`Worker`] holds, swept when the test ends.
+struct SweptAtEnd(Recorded);
+
+impl Drop for SweptAtEnd {
+    fn drop(&mut self) {
+        let _ = descant_supervisor::sweep(std::slice::from_ref(&self.0));
+    }
 }
 
 /// A tag no other test, or other run, uses.
@@ -243,8 +269,8 @@ fn a_stop_kills_every_process_of_the_worker_that_kept_its_session_or_its_tag() {
 #[test]
 fn a_recorded_pid_that_names_another_process_now_is_never_killed() {
     // A process that is no worker, and a record of a worker that had its pid before.
-    let mut stranger = stand_in_command("child", None).spawn().unwrap();
-    let now = identity(stranger.id());
+    let stranger = Started(stand_in_command("child", None).spawn().unwrap());
+    let now = identity(stranger.0.id());
     let before = Recorded {
         tag: tag(),
         leader: Identity {
@@ -257,17 +283,15 @@ fn a_recorded_pid_that_names_another_process_now_is_never_killed() {
     let killed = descant_supervisor::sweep(&[before]).unwrap();
     assert_eq!(killed, []);
     assert!(running(now));
-    stranger.kill().unwrap();
-    stranger.wait().unwrap();
 }
 
 #[test]
 fn a_reused_session_leader_pid_leaves_that_session_alone() {
     // A stranger that leads its own session, under a pid a recorded worker once had.
-    let mut stranger = stand_in_command("child-session", None).spawn().unwrap();
-    let now = identity(stranger.id());
+    let stranger = Started(stand_in_command("child-session", None).spawn().unwrap());
+    let now = identity(stranger.0.id());
     let deadline = Instant::now() + Duration::from_secs(5);
-    while rustix::process::getsid(Some(rustix::process::Pid::from_child(&stranger))).ok()
+    while rustix::process::getsid(Some(rustix::process::Pid::from_child(&stranger.0))).ok()
         != rustix::process::Pid::from_raw(now.pid.try_into().unwrap())
     {
         assert!(
@@ -285,8 +309,6 @@ fn a_reused_session_leader_pid_leaves_that_session_alone() {
     };
     assert_eq!(descant_supervisor::sweep(&[before]).unwrap(), []);
     assert!(running(now));
-    stranger.kill().unwrap();
-    stranger.wait().unwrap();
 }
 
 #[test]
@@ -296,7 +318,7 @@ fn an_orphan_of_a_killed_daemon_is_found_and_killed() {
     let tag = tag();
     let mut daemon = stand_in_command("daemon", Some(&out));
     daemon.arg(format!("tag={tag}"));
-    let mut daemon = daemon.spawn().unwrap();
+    let mut daemon = Started(daemon.spawn().unwrap());
     let family = members(&wait_for(&out));
     let leader = wait_for(&out.with_extension("leader"));
     let (pid, start) = leader.split_once(' ').unwrap();
@@ -305,14 +327,16 @@ fn an_orphan_of_a_killed_daemon_is_found_and_killed() {
         start: start.parse().unwrap(),
     };
     let family: Vec<Identity> = family.iter().map(|(_, pid)| identity(*pid)).collect();
+    let recorded = Recorded { tag, leader };
+    let _cleanup = SweptAtEnd(recorded.clone());
 
     // The daemon is killed; its worker and the worker's children are left running.
-    daemon.kill().unwrap();
-    daemon.wait().unwrap();
+    daemon.0.kill().unwrap();
+    daemon.0.wait().unwrap();
     assert!(running(leader));
 
     // The next daemon, from what it recorded.
-    let killed = descant_supervisor::sweep(&[Recorded { tag, leader }]).unwrap();
+    let killed = descant_supervisor::sweep(&[recorded]).unwrap();
     assert!(killed.contains(&leader), "{killed:?}");
     assert!(gone(leader));
     for member in family {

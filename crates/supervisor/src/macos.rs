@@ -20,6 +20,7 @@ use rustix::process::{Pid, Signal};
 pub(crate) struct Facts {
     pub start: u64,
     pub session: u32,
+    pub uid: u32,
     /// Not a zombie: a zombie has ended and only waits to be reaped.
     pub alive: bool,
 }
@@ -40,7 +41,7 @@ impl Pinned {
         Ok(bsd_info(pid).map(|_| Self { pid }))
     }
 
-    /// The process's start time, session and state; `None` when it is gone.
+    /// The process's start time, session, owner and state; `None` when it is gone.
     pub fn facts(&self) -> io::Result<Option<Facts>> {
         let Some(info) = bsd_info(self.pid) else {
             return Ok(None);
@@ -53,6 +54,7 @@ impl Pinned {
         Ok(Some(Facts {
             start: start_of(&info),
             session,
+            uid: info.pbi_uid,
             alive: info.pbi_status != libc::SZOMB,
         }))
     }
@@ -65,7 +67,7 @@ impl Pinned {
             return Ok(false);
         };
         let wanted = format!("{name}={value}");
-        Ok(environment(&args).any(|entry| entry == wanted.as_bytes()))
+        Ok(crate::procargs::environment(&args).any(|entry| entry == wanted.as_bytes()))
     }
 
     /// Sends `SIGKILL` if the process still started at `start`.
@@ -173,22 +175,4 @@ fn arg_max() -> Option<usize> {
     } else {
         None
     }
-}
-
-/// The environment entries of a `KERN_PROCARGS2` block: after the argument count, the program
-/// path and its padding of NUL bytes, and that many arguments, each NUL-terminated.
-fn environment(block: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let argc = block
-        .get(..4)
-        .and_then(|b| b.try_into().ok())
-        .map_or(0, |b| usize::try_from(i32::from_ne_bytes(b)).unwrap_or(0));
-    let rest = block.get(4..).unwrap_or_default();
-    let mut entries = rest.split(|byte| *byte == 0);
-    // The program path, then the padding, which shows as empty entries.
-    let _ = entries.next();
-    let mut entries = entries.skip_while(|entry| entry.is_empty());
-    for _ in 0..argc {
-        let _ = entries.next();
-    }
-    entries.take_while(|entry| !entry.is_empty())
 }

@@ -18,6 +18,7 @@ use rustix::process::{Pid, PidfdFlags, Signal};
 pub(crate) struct Facts {
     pub start: u64,
     pub session: u32,
+    pub uid: u32,
     /// Not a zombie: a zombie has ended and only waits to be reaped.
     pub alive: bool,
 }
@@ -42,15 +43,26 @@ impl Pinned {
         }
     }
 
-    /// The process's start time, session and state; `None` when it is gone.
+    /// The process's start time, session, owner and state; `None` when it is gone.
     pub fn facts(&self) -> io::Result<Option<Facts>> {
-        let Some(stat) = self.read("stat")? else {
+        let uid = match fs::metadata(format!("/proc/{}", self.pid)) {
+            Ok(meta) => meta.uid(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let Some(raw) = self.read("stat")? else {
             return Ok(None);
         };
-        let stat = String::from_utf8_lossy(&stat);
-        parse_stat(&stat)
-            .map(Some)
-            .ok_or_else(|| io::Error::other(format!("unexpected /proc/{}/stat: {stat}", self.pid)))
+        let text = String::from_utf8_lossy(&raw);
+        let (start, session, alive) = parse_stat(&text).ok_or_else(|| {
+            io::Error::other(format!("unexpected /proc/{}/stat: {text}", self.pid))
+        })?;
+        Ok(Some(Facts {
+            start,
+            session,
+            uid,
+            alive,
+        }))
     }
 
     /// Whether the process's environment, as it was when the process started its program,
@@ -109,17 +121,18 @@ pub(crate) fn own_pids() -> io::Result<Vec<u32>> {
     Ok(pids)
 }
 
-/// Reads `/proc/<pid>/stat`: `pid (comm) state ppid pgrp session ... starttime ...` (proc(5)).
-/// `comm` may hold spaces and parentheses, so fields are counted from the last `)`.
-fn parse_stat(stat: &str) -> Option<Facts> {
+/// Reads `/proc/<pid>/stat`: `pid (comm) state ppid pgrp session ... starttime ...` (proc(5)),
+/// for the start time, the session and whether the process is alive (not a zombie). `comm` may
+/// hold spaces and parentheses, so fields are counted from the last `)`.
+fn parse_stat(stat: &str) -> Option<(u64, u32, bool)> {
     let rest = &stat[stat.rfind(')')? + 1..];
     // proc(5) numbers the fields from 1; `rest` starts at field 3.
     let field = |n: usize| rest.split_whitespace().nth(n - 3);
-    Some(Facts {
-        alive: !matches!(field(3)?, "Z" | "X"),
-        session: field(6)?.parse().ok()?,
-        start: field(22)?.parse().ok()?,
-    })
+    Some((
+        field(22)?.parse().ok()?,
+        field(6)?.parse().ok()?,
+        !matches!(field(3)?, "Z" | "X"),
+    ))
 }
 
 #[cfg(test)]
@@ -130,13 +143,9 @@ mod tests {
     fn a_name_with_spaces_and_parentheses_does_not_shift_the_fields() {
         let stat = "4242 (a) b (c)) S 1 4242 4241 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 \
                     987654 1000 10 18446744073709551615";
-        let facts = parse_stat(stat).unwrap();
-        assert_eq!(
-            (facts.session, facts.start, facts.alive),
-            (4241, 987_654, true)
-        );
+        assert_eq!(parse_stat(stat), Some((987_654, 4241, true)));
         let zombie = stat.replace(") S ", ") Z ");
-        assert!(!parse_stat(&zombie).unwrap().alive);
+        assert_eq!(parse_stat(&zombie), Some((987_654, 4241, false)));
         assert!(parse_stat("4242 (cut").is_none());
     }
 }
