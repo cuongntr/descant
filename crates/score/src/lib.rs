@@ -160,10 +160,19 @@ impl<'t> Reader<'t> {
             },
         };
         let role_names: Vec<String> = roles.keys().map(ToString::to_string).collect();
-        // The roles that could start an unreachable one: those a chain of starts reaches.
+        // The roles that could start an unreachable one: those a chain of starts reaches. Each
+        // alternative is a whole fix: where the role `d` starts away has no place left for one
+        // more, it says the limit that would make room (`d + 2` places).
         let starters: Vec<String> = distances(&founder, &roles)
-            .into_keys()
-            .map(|role| format!("may_start of `{role}`"))
+            .into_iter()
+            .map(|(role, starts)| {
+                let places = starts + 2;
+                if places <= max_participants {
+                    format!("may_start of `{role}`")
+                } else {
+                    format!("may_start of `{role}` with `max_participants = {places}` or more")
+                }
+            })
             .collect();
         self.orphan_routes(&roles, &role_names);
         match Score::new(founder, max_participants, roles) {

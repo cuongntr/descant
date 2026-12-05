@@ -249,7 +249,11 @@ fn a_missing_route_and_a_route_beyond_the_limit_are_told_apart() {
     );
     assert_eq!(
         found[1].alternatives,
-        ["may_start of `a`", "may_start of `b`", "may_start of `c`"]
+        [
+            "may_start of `a`",
+            "may_start of `b` with `max_participants = 3` or more",
+            "may_start of `c` with `max_participants = 4` or more",
+        ]
     );
 }
 
