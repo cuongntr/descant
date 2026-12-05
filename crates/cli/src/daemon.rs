@@ -10,11 +10,18 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use descant_client::{Client, ClientError, read_credential};
-use descant_protocol::{Refusal, StateDir};
+use descant_protocol::{Credential, Refusal, StateDir};
 
 /// How long `start` and `stop` wait for the daemon to answer or to go.
 const WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
+
+/// A connection to the daemon, with the Human's credential to call it with.
+pub(crate) fn as_human(state: &StateDir) -> Result<(Client, Credential), String> {
+    let client = Client::connect(state, "cli").map_err(|e| e.to_string())?;
+    let credential = read_credential(&state.human_credential()).map_err(|e| e.to_string())?;
+    Ok((client, credential))
+}
 
 pub(crate) fn start(state: &StateDir) -> Result<(), String> {
     match Client::connect(state, "cli") {
@@ -123,8 +130,7 @@ fn gone(connect: Result<Client, ClientError>) -> bool {
 }
 
 pub(crate) fn status(state: &StateDir) -> Result<(), String> {
-    let mut client = Client::connect(state, "cli").map_err(|e| e.to_string())?;
-    let credential = read_credential(&state.human_credential()).map_err(|e| e.to_string())?;
+    let (mut client, credential) = as_human(state)?;
     let status = client.status(&credential).map_err(|e| e.to_string())?;
     println!(
         "daemon: running, pid {}, descant {}, protocol {}",

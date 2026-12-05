@@ -10,10 +10,7 @@ fn name(text: &str) -> RoleName {
 }
 
 fn shipped(which: &str) -> Score {
-    let (_, text) = descant_score::SHIPPED
-        .iter()
-        .find(|(n, _)| *n == which)
-        .unwrap();
+    let text = descant_score::shipped(which).unwrap();
     descant_score::check(text).unwrap_or_else(|f| panic!("{which}: {f:?}"))
 }
 

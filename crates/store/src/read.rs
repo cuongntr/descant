@@ -362,8 +362,9 @@ impl Store {
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn human_memberships(&self) -> Result<Vec<Membership>, StoreError> {
         let query = "SELECT t.id, t.name, p.id FROM team t JOIN participant p ON p.team = t.id
-                     WHERE p.kind = 'human' ORDER BY t.id";
-        all(&self.conn, query, [], membership)
+                     WHERE p.kind = ?1 ORDER BY t.id";
+        let human = codec::kind_to_sql(ParticipantKind::Human);
+        all(&self.conn, query, [human], membership)
     }
 
     /// The worker whose credential has the SHA-256 hash `hash`, with its team.
@@ -373,8 +374,9 @@ impl Store {
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn worker_by_credential(&self, hash: &[u8; 32]) -> Result<Option<Membership>, StoreError> {
         let query = "SELECT t.id, t.name, p.id FROM participant p JOIN team t ON p.team = t.id
-                     WHERE p.credential_hash = ?1 AND p.kind = 'worker'";
-        first(&self.conn, query, [&hash[..]], membership)
+                     WHERE p.credential_hash = ?1 AND p.kind = ?2";
+        let worker = codec::kind_to_sql(ParticipantKind::Worker);
+        first(&self.conn, query, (&hash[..], worker), membership)
     }
 
     /// The SHA-256 hash of the Human's credential, once one was written.

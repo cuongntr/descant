@@ -110,11 +110,7 @@ impl Store {
         score: &str,
         score_text: &str,
     ) -> Result<TeamId, StoreError> {
-        self.conn.execute(
-            "INSERT INTO team (name, score, score_text) VALUES (?1, ?2, ?3)",
-            (name, score, score_text),
-        )?;
-        Ok(TeamId::new(codec::id(self.conn.last_insert_rowid())?))
+        insert_team(&self.conn, name, score, score_text)
     }
 
     /// Founds a team: creates it and adds the Human as its participant in the founder's role,
@@ -133,20 +129,8 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO team (name, score, score_text) VALUES (?1, ?2, ?3)",
-            (name, score, score_text),
-        )?;
-        let team = TeamId::new(codec::id(tx.last_insert_rowid())?);
-        tx.execute(
-            "INSERT INTO participant (team, role, kind) VALUES (?1, ?2, ?3)",
-            (
-                codec::sql(team.get())?,
-                founder,
-                codec::kind_to_sql(ParticipantKind::Human),
-            ),
-        )?;
-        let human = ParticipantId::new(codec::id(tx.last_insert_rowid())?);
+        let team = insert_team(&tx, name, score, score_text)?;
+        let human = insert_participant(&tx, team, founder, ParticipantKind::Human)?;
         tx.commit()?;
         Ok((team, human))
     }
@@ -162,8 +146,12 @@ impl Store {
         hash: &[u8; 32],
     ) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE participant SET credential_hash = ?2 WHERE id = ?1 AND kind = 'worker'",
-            (codec::sql(participant.get())?, &hash[..]),
+            "UPDATE participant SET credential_hash = ?2 WHERE id = ?1 AND kind = ?3",
+            (
+                codec::sql(participant.get())?,
+                &hash[..],
+                codec::kind_to_sql(ParticipantKind::Worker),
+            ),
         )?;
         if changed == 1 {
             Ok(())
@@ -186,13 +174,7 @@ impl Store {
         role: &str,
         kind: ParticipantKind,
     ) -> Result<ParticipantId, StoreError> {
-        self.conn.execute(
-            "INSERT INTO participant (team, role, kind) VALUES (?1, ?2, ?3)",
-            (codec::sql(team.get())?, role, codec::kind_to_sql(kind)),
-        )?;
-        Ok(ParticipantId::new(codec::id(
-            self.conn.last_insert_rowid(),
-        )?))
+        insert_participant(&self.conn, team, role, kind)
     }
 
     /// Records a mail, unless the sender sent it before with the same client identifier.
@@ -262,4 +244,30 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+fn insert_team(
+    conn: &Connection,
+    name: &str,
+    score: &str,
+    score_text: &str,
+) -> Result<TeamId, StoreError> {
+    conn.execute(
+        "INSERT INTO team (name, score, score_text) VALUES (?1, ?2, ?3)",
+        (name, score, score_text),
+    )?;
+    Ok(TeamId::new(codec::id(conn.last_insert_rowid())?))
+}
+
+fn insert_participant(
+    conn: &Connection,
+    team: TeamId,
+    role: &str,
+    kind: ParticipantKind,
+) -> Result<ParticipantId, StoreError> {
+    conn.execute(
+        "INSERT INTO participant (team, role, kind) VALUES (?1, ?2, ?3)",
+        (codec::sql(team.get())?, role, codec::kind_to_sql(kind)),
+    )?;
+    Ok(ParticipantId::new(codec::id(conn.last_insert_rowid())?))
 }

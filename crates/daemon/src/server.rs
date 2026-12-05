@@ -235,25 +235,20 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
 async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
     let human = shared.human;
     let stop = matches!(call, Call::DaemonStop(_));
-    let answer = shared
+    let Some(response) = shared
         .writer
         .run(move |store| calls::serve(store, &human, id, &call))
-        .await;
-    let Some(response) = answer else {
-        eprintln!("descant daemon: a call came while stopping");
-        let message = "the daemon is stopping";
+        .await
+    else {
         return (
-            Response::fault(Some(id), rpc_error::INTERNAL, message),
+            calls::internal(id, "the daemon is stopping"),
             After::Continue,
         );
     };
-    let stops = stop && matches!(response.outcome, Outcome::Result(_));
-    (
-        response,
-        if stops {
-            After::StopDaemon
-        } else {
-            After::Continue
-        },
-    )
+    let after = if stop && matches!(response.outcome, Outcome::Result(_)) {
+        After::StopDaemon
+    } else {
+        After::Continue
+    };
+    (response, after)
 }

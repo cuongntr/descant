@@ -370,6 +370,7 @@ impl From<&authorize::Refusal> for Refusal {
             R::RouteNotAllowed { .. } => Self::RouteNotAllowed,
             R::StartNotAllowed { .. } => Self::StartNotAllowed,
             R::RoleFull { .. } | R::TeamFull { .. } => Self::LimitReached,
+            R::ClientIdReused { .. } => Self::ClientIdReused,
         }
     }
 }

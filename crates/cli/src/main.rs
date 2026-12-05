@@ -7,7 +7,6 @@ mod team;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use descant_client::{Client, read_credential};
 use descant_protocol::{MailText, SendArgs, StartArgs, StateDir};
 
 #[derive(Debug, Parser)]
@@ -127,9 +126,7 @@ fn run(command: Command) -> Result<(), String> {
             action: TeamAction::Found { score, name },
         } => team::found(&state, &score, name),
         Command::Start { team, role } => {
-            let mut client = Client::connect(&state, "cli").map_err(|e| e.to_string())?;
-            let credential =
-                read_credential(&state.human_credential()).map_err(|e| e.to_string())?;
+            let (mut client, credential) = daemon::as_human(&state)?;
             let started = client
                 .start(&credential, StartArgs { team, role })
                 .map_err(|e| e.to_string())?;
@@ -142,9 +139,7 @@ fn run(command: Command) -> Result<(), String> {
             client_id,
             body,
         } => {
-            let mut client = Client::connect(&state, "cli").map_err(|e| e.to_string())?;
-            let credential =
-                read_credential(&state.human_credential()).map_err(|e| e.to_string())?;
+            let (mut client, credential) = daemon::as_human(&state)?;
             let args = SendArgs {
                 team,
                 to,
@@ -184,9 +179,7 @@ fn score_check(files: &[std::path::PathBuf]) -> Result<(), String> {
             ),
             Err(findings) => {
                 found += findings.len();
-                for finding in findings {
-                    println!("{shown}:{finding}");
-                }
+                print_findings(&shown.to_string(), &findings);
             }
         }
     }
@@ -194,5 +187,12 @@ fn score_check(files: &[std::path::PathBuf]) -> Result<(), String> {
         0 => Ok(()),
         1 => Err("1 finding".into()),
         n => Err(format!("{n} findings")),
+    }
+}
+
+/// Prints each finding as `path:line:column: message (valid: ...)`.
+fn print_findings(path: &str, findings: &[descant_score::Finding]) {
+    for finding in findings {
+        println!("{path}:{finding}");
     }
 }

@@ -74,6 +74,15 @@ impl fmt::Display for Finding {
     }
 }
 
+/// The text of the shipped score named `name`.
+#[must_use]
+pub fn shipped(name: &str) -> Option<&'static str> {
+    SHIPPED
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, text)| *text)
+}
+
 /// The four scores that ship with Descant, by name, as their files read.
 pub const SHIPPED: [(&str, &str); 4] = [
     ("slp", include_str!("../../../scores/slp.toml")),

@@ -8,16 +8,16 @@
 
 use std::fmt;
 
-use crate::ids::{ParticipantId, ParticipantKind, TeamId};
+use crate::ids::{MailId, ParticipantId, ParticipantKind, TeamId};
 use crate::score::{RoleName, Score};
 
 /// Who a credential belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
     /// The Human: one principal, a participant in every team it founds.
     Human,
     /// A worker: one participant of one team.
-    Worker(ParticipantId),
+    Worker(Membership),
 }
 
 /// What a call asks for. Every method of the control channel maps to one.
@@ -144,6 +144,13 @@ pub enum Refusal {
         /// The score's `max_participants`.
         max: u32,
     },
+    /// The sender's client identifier was used before for another mail.
+    ClientIdReused {
+        /// The identifier, as the sender wrote it.
+        client_id: String,
+        /// The mail it was first used for.
+        first: MailId,
+    },
 }
 
 impl fmt::Display for Refusal {
@@ -207,6 +214,12 @@ impl fmt::Display for Refusal {
                 f,
                 "the team has {max} participants already, as many as the score allows"
             ),
+            Self::ClientIdReused { client_id, first } => write!(
+                f,
+                "client id `{client_id}` was used for mail {} with another recipient or text; \
+                 give this mail a new one",
+                first.get()
+            ),
         }
     }
 }
@@ -232,6 +245,10 @@ impl Refusal {
                 "no participant or role of the team matched the recipient".into()
             }
             Self::UnknownRole(_) => "the call named a role the team's score does not have".into(),
+            Self::ClientIdReused { first, .. } => format!(
+                "the client id of mail {} was used again for another mail",
+                first.get()
+            ),
         }
     }
 }
@@ -241,7 +258,7 @@ impl Refusal {
 /// # Errors
 ///
 /// [`Refusal::HumanOnly`] for a worker.
-pub fn authorize_daemon(principal: Principal, action: DaemonAction) -> Result<(), Refusal> {
+pub fn authorize_daemon(principal: &Principal, action: DaemonAction) -> Result<(), Refusal> {
     match principal {
         Principal::Human => Ok(()),
         Principal::Worker(_) => Err(Refusal::HumanOnly(action)),
@@ -559,6 +576,10 @@ mod tests {
             Refusal::TeamNeeded(vec![secret.into()]),
             Refusal::UnknownRecipient(secret.into()),
             Refusal::UnknownRole(secret.into()),
+            Refusal::ClientIdReused {
+                client_id: secret.into(),
+                first: MailId::new(1),
+            },
         ] {
             assert!(refusal.to_string().contains(secret), "{refusal:?}");
             assert!(!refusal.for_record().contains(secret), "{refusal:?}");
@@ -572,9 +593,14 @@ mod tests {
             DaemonAction::Stop,
             DaemonAction::FoundTeam,
         ] {
-            assert_eq!(authorize_daemon(Principal::Human, action), Ok(()));
+            let worker = Principal::Worker(Membership {
+                team: TeamId::new(1),
+                name: "t".into(),
+                participant: ParticipantId::new(2),
+            });
+            assert_eq!(authorize_daemon(&Principal::Human, action), Ok(()));
             assert_eq!(
-                authorize_daemon(Principal::Worker(ParticipantId::new(2)), action),
+                authorize_daemon(&worker, action),
                 Err(Refusal::HumanOnly(action))
             );
         }

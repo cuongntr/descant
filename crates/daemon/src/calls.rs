@@ -10,35 +10,14 @@ use descant_domain::authorize::{
 use descant_domain::ids::{ClientId, ParticipantId};
 use descant_domain::mail::Body;
 use descant_domain::score::RoleName;
+use descant_domain::team;
 use descant_protocol::{
-    Call, Credential, DaemonStatus, FoundArgs, FoundResult, PROTOCOL_VERSION, Refusal as Code,
-    Response, SendArgs, SendResult, Stopping, TeamSummary, rpc_error,
+    Call, Credential, DaemonStatus, FoundArgs, FoundResult, PROTOCOL_VERSION, Response, SendArgs,
+    SendResult, Stopping, TeamSummary, rpc_error,
 };
 use descant_store::{NewMail, RecordKind, Sent, Store, StoreError};
 
 use crate::credential;
-
-/// Who called, with the teams it is in.
-enum Caller {
-    Human,
-    Worker(Membership),
-}
-
-impl Caller {
-    fn principal(&self) -> Principal {
-        match self {
-            Self::Human => Principal::Human,
-            Self::Worker(m) => Principal::Worker(m.participant),
-        }
-    }
-
-    fn memberships(&self, store: &Store) -> Result<Vec<Membership>, StoreError> {
-        match self {
-            Self::Human => store.human_memberships(),
-            Self::Worker(m) => Ok(vec![m.clone()]),
-        }
-    }
-}
 
 /// The answer to a call after `hello`.
 pub(crate) fn serve(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Response {
@@ -54,7 +33,7 @@ fn decide(
     id: u64,
     call: &Call,
 ) -> Result<Response, StoreError> {
-    let Some(caller) = caller(store, human, call.credential())? else {
+    let Some(principal) = principal(store, human, call.credential())? else {
         return Ok(refused(id, &Refusal::NotRegistered));
     };
     match call.action() {
@@ -63,12 +42,15 @@ fn decide(
             rpc_error::INVALID_REQUEST,
             "hello was already said on this connection",
         )),
-        Action::Daemon(action) => match authorize::authorize_daemon(caller.principal(), action) {
+        Action::Daemon(action) => match authorize::authorize_daemon(&principal, action) {
             Err(refusal) => Ok(refused(id, &refusal)),
             Ok(()) => daemon_call(store, id, call),
         },
         Action::Team { team, action } => {
-            let mine = caller.memberships(store)?;
+            let mine = match principal {
+                Principal::Human => store.human_memberships()?,
+                Principal::Worker(membership) => vec![membership],
+            };
             let membership = match authorize::choose_team(team, &mine) {
                 Ok(membership) => membership,
                 Err(refusal) => return Ok(refused(id, &refusal)),
@@ -78,21 +60,21 @@ fn decide(
     }
 }
 
-/// The caller a credential belongs to; `None` when there is no credential or it is no one's.
-fn caller(
+/// Who a credential belongs to; `None` when there is no credential or it is no one's.
+fn principal(
     store: &Store,
     human: &[u8; 32],
     presented: Option<&Credential>,
-) -> Result<Option<Caller>, StoreError> {
+) -> Result<Option<Principal>, StoreError> {
     let Some(presented) = presented else {
         return Ok(None);
     };
     if credential::matches(presented, human) {
-        return Ok(Some(Caller::Human));
+        return Ok(Some(Principal::Human));
     }
     Ok(store
         .worker_by_credential(&credential::hash(presented))?
-        .map(Caller::Worker))
+        .map(Principal::Worker))
 }
 
 /// A method of the daemon itself, once the caller is known to be the Human.
@@ -142,13 +124,9 @@ fn team_call(
     let members = store.members(membership.team)?;
     let decision = authorize::authorize(&rules, &members, membership.participant, action);
     match (decision, call) {
-        (Err(refusal), _) => {
-            let detail = format!("{}: {}", call.method(), refusal.for_record());
-            record(store, membership, (&refusal).into(), &detail)?;
-            Ok(refused(id, &refusal))
-        }
+        (Err(refusal), _) => refuse_in_team(store, id, membership, call, &refusal),
         (Ok(Allowed::Send(recipient)), Call::Send(send)) => {
-            send_mail(store, id, membership, recipient, &send.args)
+            send_mail(store, id, membership, recipient, call, &send.args)
         }
         (Ok(Allowed::Start(role)), Call::Start(_)) => Ok(start_not_served(id, &role)),
         (Ok(_), _) => {
@@ -162,6 +140,7 @@ fn send_mail(
     id: u64,
     membership: &Membership,
     recipient: ParticipantId,
+    call: &Call,
     args: &SendArgs,
 ) -> Result<Response, StoreError> {
     let mail = NewMail {
@@ -171,38 +150,25 @@ fn send_mail(
         client_id: ClientId::new(args.client_id.as_str()),
         body: Body::new(args.body.as_str()),
     };
-    match store.send(&mail) {
-        Ok(Sent::Recorded(mail)) => Ok(Response::result(
-            id,
-            &SendResult {
-                mail: mail.get(),
-                repeated: false,
-            },
-        )),
-        Ok(Sent::Repeated(mail)) => Ok(Response::result(
-            id,
-            &SendResult {
-                mail: mail.get(),
-                repeated: true,
-            },
-        )),
+    let (mail, repeated) = match store.send(&mail) {
+        Ok(Sent::Recorded(mail)) => (mail, false),
+        Ok(Sent::Repeated(mail)) => (mail, true),
         Err(StoreError::ClientIdReused(first)) => {
-            let message = format!(
-                "client id `{}` was used for mail {} with another recipient or text; give this \
-                 mail a new one",
-                args.client_id,
-                first.get()
-            );
-            // The record names the first mail, not the identifier, which the caller wrote.
-            let detail = format!(
-                "send: the client id of mail {} was used again for another mail",
-                first.get()
-            );
-            record(store, membership, Code::ClientIdReused, &detail)?;
-            Ok(Response::refused(Some(id), Code::ClientIdReused, message))
+            let refusal = Refusal::ClientIdReused {
+                client_id: args.client_id.clone(),
+                first,
+            };
+            return refuse_in_team(store, id, membership, call, &refusal);
         }
-        Err(e) => Err(e),
-    }
+        Err(e) => return Err(e),
+    };
+    Ok(Response::result(
+        id,
+        &SendResult {
+            mail: mail.get(),
+            repeated,
+        },
+    ))
 }
 
 /// An allowed start, until the daemon starts workers.
@@ -227,35 +193,9 @@ fn found_team(store: &mut Store, id: u64, args: &FoundArgs) -> Result<Response, 
         }
     };
     let taken: Vec<String> = store.teams()?.into_iter().map(|t| t.name).collect();
-    let name = match &args.name {
-        Some(name) if !valid_team_name(name) => return Ok(invalid(bad_name(name))),
-        Some(name) if taken.contains(name) => {
-            return Ok(invalid(format!("a team named `{name}` exists already")));
-        }
-        Some(name) => name.clone(),
-        None if !valid_team_name(&args.score) => {
-            return Ok(invalid(format!(
-                "{}; give the team a name",
-                bad_name(&args.score)
-            )));
-        }
-        // One of the first `taken.len() + 1` names is free, unless the suffix makes it too
-        // long.
-        None => match (1..=taken.len() + 1)
-            .map(|n| match n {
-                1 => args.score.clone(),
-                n => format!("{}-{n}", args.score),
-            })
-            .find(|name| !taken.contains(name))
-        {
-            Some(name) if valid_team_name(&name) => name,
-            Some(_) | None => {
-                return Ok(invalid(format!(
-                    "a team named after score `{}` would be too long; give the team a name",
-                    args.score
-                )));
-            }
-        },
+    let name = match team::name_team(&args.score, args.name.as_deref(), &taken) {
+        Ok(name) => name,
+        Err(fault) => return Ok(invalid(fault.to_string())),
     };
     let founder = rules.founder();
     let (_, participant) =
@@ -270,39 +210,31 @@ fn found_team(store: &mut Store, id: u64, args: &FoundArgs) -> Result<Response, 
     ))
 }
 
-/// A team name follows the rule of a role name: lowercase letters, digits and `-`, starting
-/// with a letter; and is at most 64 bytes.
-fn valid_team_name(name: &str) -> bool {
-    name.len() <= 64 && RoleName::new(name).is_some()
-}
-
-fn bad_name(name: &str) -> String {
-    format!(
-        "`{name}` is not a team name: use lowercase letters, digits and `-`, starting with a \
-         letter, at most 64"
-    )
-}
-
-fn record(
+/// Appends a refusal within a team to its record, then answers it: the record names only what
+/// [`Refusal::for_record`] allows.
+fn refuse_in_team(
     store: &mut Store,
+    id: u64,
     membership: &Membership,
-    code: Code,
-    detail: &str,
-) -> Result<(), StoreError> {
-    let detail = format!("{}: {detail}", code.code());
+    call: &Call,
+    refusal: &Refusal,
+) -> Result<Response, StoreError> {
+    let code = descant_protocol::Refusal::from(refusal).code();
+    let detail = format!("{code}: {}: {}", call.method(), refusal.for_record());
     store.append_record(
         membership.team,
         Some(membership.participant),
         RecordKind::Refusal,
         &detail,
-    )
+    )?;
+    Ok(refused(id, refusal))
 }
 
 fn refused(id: u64, refusal: &Refusal) -> Response {
     Response::refused(Some(id), refusal.into(), refusal.to_string())
 }
 
-fn internal(id: u64, message: &str) -> Response {
+pub(crate) fn internal(id: u64, message: &str) -> Response {
     eprintln!("descant daemon: {message}");
     Response::fault(Some(id), rpc_error::INTERNAL, message)
 }

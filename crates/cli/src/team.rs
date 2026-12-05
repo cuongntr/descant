@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use descant_client::{Client, read_credential};
+use descant_client::Client;
 use descant_protocol::{FoundArgs, Refusal, StateDir};
 
 use crate::daemon;
@@ -13,19 +13,15 @@ use crate::daemon;
 pub(crate) fn found(state: &StateDir, score: &str, name: Option<String>) -> Result<(), String> {
     let (score_name, text) = read(score)?;
     if let Err(findings) = descant_score::check(&text) {
-        for finding in &findings {
-            println!("{score}:{finding}");
-        }
+        crate::print_findings(score, &findings);
         return Err(format!("score `{score}` has {} finding(s)", findings.len()));
     }
-    let mut client = match Client::connect(state, "cli") {
-        Err(e) if e.refusal() == Some(Refusal::DaemonUnreachable) => {
-            daemon::start(state)?;
-            Client::connect(state, "cli").map_err(|e| e.to_string())?
-        }
-        connected => connected.map_err(|e| e.to_string())?,
-    };
-    let credential = read_credential(&state.human_credential()).map_err(|e| e.to_string())?;
+    if let Err(e) = Client::connect(state, "cli")
+        && e.refusal() == Some(Refusal::DaemonUnreachable)
+    {
+        daemon::start(state)?;
+    }
+    let (mut client, credential) = daemon::as_human(state)?;
     let args = FoundArgs {
         score: score_name,
         score_text: text,
@@ -44,9 +40,9 @@ pub(crate) fn found(state: &StateDir, score: &str, name: Option<String>) -> Resu
 fn read(score: &str) -> Result<(String, String), String> {
     let path = Path::new(score);
     if !path.exists()
-        && let Some((name, text)) = descant_score::SHIPPED.iter().find(|(n, _)| *n == score)
+        && let Some(text) = descant_score::shipped(score)
     {
-        return Ok(((*name).to_owned(), (*text).to_owned()));
+        return Ok((score.to_owned(), text.to_owned()));
     }
     let text = std::fs::read_to_string(path).map_err(|e| {
         let shipped: Vec<&str> = descant_score::SHIPPED.iter().map(|(n, _)| *n).collect();
