@@ -66,18 +66,20 @@ impl Pinned {
     }
 
     /// Whether the process's environment, as it was when the process started its program,
-    /// holds `name=value`. A process whose environment cannot be read holds nothing.
-    pub fn carries(&self, name: &str, value: &str) -> io::Result<bool> {
+    /// holds `name=value`; `None` when it cannot be read (a process may forbid it).
+    pub fn carries(&self, name: &str, value: &str) -> io::Result<Option<bool>> {
         let environ = match self.read("environ") {
             Ok(Some(environ)) => environ,
-            Ok(None) => return Ok(false),
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
+            Ok(None) => return Ok(Some(false)),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
             Err(e) => return Err(e),
         };
         let wanted = format!("{name}={value}");
-        Ok(environ
-            .split(|byte| *byte == 0)
-            .any(|entry| entry == wanted.as_bytes()))
+        Ok(Some(
+            environ
+                .split(|byte| *byte == 0)
+                .any(|entry| entry == wanted.as_bytes()),
+        ))
     }
 
     /// Sends `SIGKILL` through the pin. `start` is not needed here: the pin is the check.

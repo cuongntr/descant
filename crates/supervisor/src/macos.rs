@@ -59,15 +59,18 @@ impl Pinned {
         }))
     }
 
-    /// Whether the process's environment, as it was when the process started its program,
-    /// holds `name=value`. A process whose environment cannot be read holds nothing.
+    /// Whether the process's arguments or environment, as they were when the process started
+    /// its program, hold `name=value` ([`crate::procargs::entries`]); `None` when they cannot
+    /// be read.
     #[allow(clippy::unnecessary_wraps)] // the same signature as on Linux
-    pub fn carries(&self, name: &str, value: &str) -> io::Result<bool> {
+    pub fn carries(&self, name: &str, value: &str) -> io::Result<Option<bool>> {
         let Some(args) = proc_args(self.pid) else {
-            return Ok(false);
+            return Ok(None);
         };
         let wanted = format!("{name}={value}");
-        Ok(crate::procargs::environment(&args).any(|entry| entry == wanted.as_bytes()))
+        Ok(Some(
+            crate::procargs::entries(&args).any(|entry| entry == wanted.as_bytes()),
+        ))
     }
 
     /// Sends `SIGKILL` if the process still started at `start`.

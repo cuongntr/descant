@@ -249,12 +249,15 @@ The guard has three layers:
 writes to its input only through a bounded queue with a timeout, records its pid with the
 process start time. Each worker starts in a new session (`setsid`), and every process of it
 carries `DESCANT_WORKER=<worker id>` in its environment. After every stop, and at every daemon
-start, `supervisor` lists the user's processes and kills each one whose session id is a recorded
-worker's session or whose environment carries a recorded worker id (`/proc` on Linux,
-`sysctl(KERN_PROC)` and `KERN_PROCARGS2` on macOS), one by one; this does not depend on the
-leader still running. A descendant that both starts its own session and clears its environment
-escapes; that is a worker deliberately working around Descant, the case brief decision 3
-accepts. On Linux it holds a `pidfd` from before reading the environment to the signal, so
+start, `supervisor` lists the user's processes and kills each one whose environment carries a
+recorded worker id, or whose session id is a recorded worker's session while that worker's
+leader is still there (running, or not yet reaped) to prove the session is not a newer one under
+a reused pid (`/proc` on Linux, `proc_listallpids`, `proc_pidinfo` and `KERN_PROCARGS2` on
+macOS), one by one. A stop sweeps before it reaps the leader, so there the session always
+counts; after a daemon kill, a worker whose leader is gone is found by its id alone. A process
+whose environment cannot be read and that started after a worker is reported, not passed over.
+A descendant that both starts its own session and clears its environment escapes; that is a
+worker deliberately working around Descant, the case brief decision 3 accepts. On Linux it holds a `pidfd` from before reading the environment to the signal, so
 a reused pid cannot be hit; on macOS it re-checks the process start time just before the signal,
 and the remaining window is accepted and noted in the code. On daemon
 start, a recorded worker whose pid and start time still match is an orphan from a killed daemon:

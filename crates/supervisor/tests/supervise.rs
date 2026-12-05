@@ -41,6 +41,16 @@ fn stand_in() {
             rustix::process::setsid().unwrap();
             sleep();
         }
+        // Leads a session, leaves a child in it, and ends.
+        "lone-session" => {
+            rustix::process::setsid().unwrap();
+            let child = stand_in_command("child", None).spawn().unwrap();
+            let out = out.unwrap();
+            std::fs::write(out.with_extension("tmp"), child.id().to_string()).unwrap();
+            std::fs::rename(out.with_extension("tmp"), out).unwrap();
+            std::mem::forget(child);
+            std::thread::sleep(Duration::from_millis(200));
+        }
         "daemon" => {
             let worker = descant_supervisor::start(
                 stand_in_command("family", Some(&out.clone().unwrap())),
@@ -134,6 +144,18 @@ struct SweptAtEnd(Recorded);
 impl Drop for SweptAtEnd {
     fn drop(&mut self) {
         let _ = descant_supervisor::sweep(std::slice::from_ref(&self.0));
+    }
+}
+
+/// A process a test did not start itself, killed when the test ends if it is still the same.
+struct KilledAtEnd(Identity);
+
+impl Drop for KilledAtEnd {
+    fn drop(&mut self) {
+        if descant_supervisor::identity_of(self.0.pid).ok().flatten() == Some(self.0) {
+            let pid = rustix::process::Pid::from_raw(self.0.pid.try_into().unwrap()).unwrap();
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
     }
 }
 
@@ -316,6 +338,11 @@ fn an_orphan_of_a_killed_daemon_is_found_and_killed() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("family");
     let tag = tag();
+    // Until the leader is known, the worker's processes are found by their tag.
+    let mut cleanup = SweptAtEnd(Recorded {
+        tag: tag.clone(),
+        leader: Identity { pid: 0, start: 0 },
+    });
     let mut daemon = stand_in_command("daemon", Some(&out));
     daemon.arg(format!("tag={tag}"));
     let mut daemon = Started(daemon.spawn().unwrap());
@@ -328,7 +355,7 @@ fn an_orphan_of_a_killed_daemon_is_found_and_killed() {
     };
     let family: Vec<Identity> = family.iter().map(|(_, pid)| identity(*pid)).collect();
     let recorded = Recorded { tag, leader };
-    let _cleanup = SweptAtEnd(recorded.clone());
+    cleanup.0 = recorded.clone();
 
     // The daemon is killed; its worker and the worker's children are left running.
     daemon.0.kill().unwrap();
@@ -342,4 +369,26 @@ fn an_orphan_of_a_killed_daemon_is_found_and_killed() {
     for member in family {
         assert!(gone(member), "{member:?} survived");
     }
+}
+
+#[test]
+fn a_session_whose_leader_is_gone_is_not_taken_for_the_workers() {
+    // The pid of a recorded leader, now the id of a stranger's session whose own leader ended.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("member");
+    let mut leader = Started(
+        stand_in_command("lone-session", Some(&out))
+            .spawn()
+            .unwrap(),
+    );
+    let then = identity(leader.0.id());
+    let member = identity(wait_for(&out).parse().unwrap());
+    let _cleanup = KilledAtEnd(member);
+    leader.0.wait().unwrap();
+    let record = Recorded {
+        tag: tag(),
+        leader: then,
+    };
+    assert_eq!(descant_supervisor::sweep(&[record]).unwrap(), []);
+    assert!(running(member));
 }
