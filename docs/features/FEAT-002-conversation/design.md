@@ -398,6 +398,12 @@ findings or a name malformed or taken is answered with JSON-RPC's invalid-params
 of the call rather than a refusal. Until workers start (FEAT-002/WP-010), a start the score
 allows is answered as a method not served yet.
 
+`health` answers the daemon's process, version and protocol, each team with what is wrong with
+it and the fix (in Phase 1: a kept score that no longer checks), and each agent with its
+version and standing (tested, untested, breaking). `descant health` adds what only the client
+can see: a daemon that is down, speaks another protocol or sits in a state directory open to
+others. It exits non-zero when anything is wrong.
+
 ### Waiting view
 
 `domain::waiting(facts) -> Vec<WaitingItem>` maps every non-final state of a mail, turn or worker

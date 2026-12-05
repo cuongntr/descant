@@ -2,6 +2,7 @@
 //! packages that need them.
 
 mod daemon;
+mod health;
 mod team;
 
 use std::process::ExitCode;
@@ -37,6 +38,9 @@ enum Command {
         #[command(subcommand)]
         action: TeamAction,
     },
+    /// Report the health of the daemon, each team and each agent, with a fix for each problem;
+    /// fails when there is one.
+    Health,
     /// Start a worker for a role, as the Human.
     Start {
         /// The team; may be left out when exactly one team is open.
@@ -122,6 +126,7 @@ fn run(command: Command) -> Result<(), String> {
             DaemonAction::Run => descant_daemon::run(&state).map_err(|e| e.to_string()),
             DaemonAction::Status => daemon::status(&state),
         },
+        Command::Health => health::health(&state),
         Command::Team {
             action: TeamAction::Found { score, name },
         } => team::found(&state, &score, name),

@@ -12,8 +12,8 @@ use descant_domain::mail::Body;
 use descant_domain::score::RoleName;
 use descant_domain::team;
 use descant_protocol::{
-    Call, Credential, DaemonStatus, FoundArgs, FoundResult, PROTOCOL_VERSION, Response, SendArgs,
-    SendResult, Stopping, TeamSummary, rpc_error,
+    Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, PROTOCOL_VERSION, Problem,
+    Response, SendArgs, SendResult, Stopping, TeamHealth, TeamSummary, rpc_error,
 };
 use descant_store::{NewMail, RecordKind, Sent, Store, StoreError};
 
@@ -99,11 +99,54 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
             ))
         }
         Call::DaemonStop(_) => Ok(Response::result(id, &Stopping {})),
+        Call::Health(_) => health(store).map(|health| Response::result(id, &health)),
         Call::TeamFound(found) => found_team(store, id, &found.args),
         Call::Hello(_) | Call::Send(_) | Call::Start(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }
+}
+
+/// `health`: the daemon itself, and each team whose score no longer checks. A team is decided
+/// by the score text it keeps, so a newer Descant that reads that text differently leaves the
+/// team unable to decide anything. No agent is supported yet (FEAT-002/WP-010).
+fn health(store: &Store) -> Result<Health, StoreError> {
+    let mut teams = Vec::new();
+    for team in store.teams()? {
+        let problem = match store.score_text(team.id)? {
+            None => Some(Problem {
+                what: "its score is missing from the state database".to_owned(),
+                fix: "found a new team; this one cannot decide any call".to_owned(),
+            }),
+            Some(text) => descant_score::check(&text).err().map(|findings| Problem {
+                what: format!(
+                    "its score no longer checks: {}",
+                    findings
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                fix: format!(
+                    "found a new team from a score that checks (`descant score check` shows \
+                     what to change); team `{}` cannot decide any call",
+                    team.name
+                ),
+            }),
+        };
+        teams.push(TeamHealth {
+            name: team.name,
+            score: team.score,
+            problem,
+        });
+    }
+    Ok(Health {
+        pid: std::process::id(),
+        daemon: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol: PROTOCOL_VERSION,
+        teams,
+        agents: Vec::new(),
+    })
 }
 
 /// A call within `membership`'s team.

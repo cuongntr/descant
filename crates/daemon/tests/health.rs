@@ -1,0 +1,69 @@
+//! `health` on the control channel (FEAT-002/WP-008): each team whose kept score no longer
+//! checks is named with a fix; a sound one has no problem; no agent is supported yet.
+
+use descant_protocol::StateDir;
+use serde_json::json;
+
+mod common;
+
+use common::Daemon;
+
+/// Not a test of its own: the daemon, when this binary is run by [`Daemon::start`].
+#[test]
+fn daemon_helper() {
+    common::run_if_helper();
+}
+
+#[test]
+fn a_team_whose_score_no_longer_checks_is_named_with_its_fix() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = StateDir::at(dir.path().join("state"));
+    // The store as an older Descant could have left it: a team whose score text this one
+    // finds wrong, beside a sound one.
+    drop(Daemon::start(&state));
+    let mut store = descant_store::Store::open(&state.database()).unwrap();
+    store
+        .create_team("old", "mine", "descant_score = 1\nfounder = \"lead\"\n")
+        .unwrap();
+    let sound = descant_score::shipped("lead-peer").unwrap();
+    store.create_team("sound", "lead-peer", sound).unwrap();
+    drop(store);
+
+    let daemon = Daemon::start(&state);
+    let credential = daemon.human_credential();
+    let answer = daemon
+        .connect()
+        .call("health", &json!({"credential": credential}));
+    let health = &answer["result"];
+    assert_eq!(health["protocol"], 1, "{answer}");
+    assert_eq!(health["agents"], json!([]), "{answer}");
+    let teams = health["teams"].as_array().unwrap();
+    assert_eq!(teams.len(), 2, "{answer}");
+    let old = &teams[0]["problem"];
+    assert!(
+        old["what"]
+            .as_str()
+            .unwrap()
+            .starts_with("its score no longer checks: "),
+        "{answer}"
+    );
+    assert!(
+        old["fix"].as_str().unwrap().contains("descant score check"),
+        "{answer}"
+    );
+    assert!(teams[1]["problem"].is_null(), "{answer}");
+}
+
+#[test]
+fn only_the_human_may_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = StateDir::at(dir.path().join("state"));
+    let daemon = Daemon::start(&state);
+    let answer = daemon
+        .connect()
+        .call("health", &json!({"credential": "0".repeat(64)}));
+    assert_eq!(
+        answer["error"]["data"]["refusal"], "not_registered",
+        "{answer}"
+    );
+}

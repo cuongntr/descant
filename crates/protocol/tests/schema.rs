@@ -64,6 +64,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "hello",
         "daemon.status",
         "daemon.stop",
+        "health",
         "team.found",
         "send",
         "start",
@@ -85,6 +86,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         Call::Hello(_)
         | Call::DaemonStatus(_)
         | Call::DaemonStop(_)
+        | Call::Health(_)
         | Call::TeamFound(_)
         | Call::Send(_)
         | Call::Start(_) => {}

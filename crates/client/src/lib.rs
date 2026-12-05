@@ -11,9 +11,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use descant_protocol::{
-    Authenticated, Call, Credential, DaemonStatus, FoundArgs, FoundResult, Hello, HelloResult,
-    JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, SendArgs,
-    SendResult, StartArgs, StartResult, StateDir, Stopping, UnsafeState,
+    Authenticated, Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Hello,
+    HelloResult, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request, Response,
+    SendArgs, SendResult, StartArgs, StartResult, StateDir, Stopping, UnsafeState,
 };
 use serde::de::DeserializeOwned;
 
@@ -171,6 +171,15 @@ impl Client {
     /// [`ClientError`] as the daemon refuses or the connection fails.
     pub fn status(&mut self, credential: &Credential) -> Result<DaemonStatus, ClientError> {
         self.call(Call::DaemonStatus(authenticated(credential, NoArgs {})))
+    }
+
+    /// `health`.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn health(&mut self, credential: &Credential) -> Result<Health, ClientError> {
+        self.call(Call::Health(authenticated(credential, NoArgs {})))
     }
 
     /// `daemon.stop`.

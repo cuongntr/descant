@@ -65,6 +65,10 @@ pub enum Call {
     /// Stops the daemon. The Human only. Answered with [`Stopping`].
     #[serde(rename = "daemon.stop")]
     DaemonStop(Authenticated<NoArgs>),
+    /// The health of the daemon, each team and each agent, each problem with its fix. The
+    /// Human only. Answered with [`Health`].
+    #[serde(rename = "health")]
+    Health(Authenticated<NoArgs>),
     /// Founds a team from a score; the Human takes the founder's role. The Human only.
     /// Answered with [`FoundResult`].
     #[serde(rename = "team.found")]
@@ -87,6 +91,7 @@ impl Call {
             Self::Hello(_) => "hello",
             Self::DaemonStatus(_) => "daemon.status",
             Self::DaemonStop(_) => "daemon.stop",
+            Self::Health(_) => "health",
             Self::TeamFound(_) => "team.found",
             Self::Send(_) => "send",
             Self::Start(_) => "start",
@@ -98,7 +103,7 @@ impl Call {
     pub fn action(&self) -> Action<'_> {
         match self {
             Self::Hello(_) => Action::Open,
-            Self::DaemonStatus(_) => Action::Daemon(DaemonAction::Inspect),
+            Self::DaemonStatus(_) | Self::Health(_) => Action::Daemon(DaemonAction::Inspect),
             Self::DaemonStop(_) => Action::Daemon(DaemonAction::Stop),
             Self::TeamFound(_) => Action::Daemon(DaemonAction::FoundTeam),
             Self::Send(call) => Action::Team {
@@ -119,7 +124,9 @@ impl Call {
     pub fn credential(&self) -> Option<&Credential> {
         match self {
             Self::Hello(_) => None,
-            Self::DaemonStatus(call) | Self::DaemonStop(call) => call.credential.as_ref(),
+            Self::DaemonStatus(call) | Self::DaemonStop(call) | Self::Health(call) => {
+                call.credential.as_ref()
+            }
             Self::TeamFound(call) => call.credential.as_ref(),
             Self::Send(call) => call.credential.as_ref(),
             Self::Start(call) => call.credential.as_ref(),
@@ -236,6 +243,68 @@ pub struct TeamSummary {
     pub name: String,
     /// The score it was founded from.
     pub score: String,
+}
+
+/// The result of `health`. Whatever it reports as a [`Problem`] makes `descant health` exit
+/// non-zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Health {
+    /// The daemon's process id.
+    pub pid: u32,
+    /// The daemon's own version.
+    pub daemon: String,
+    /// The daemon's [`PROTOCOL_VERSION`].
+    pub protocol: u32,
+    /// Every team the store holds.
+    pub teams: Vec<TeamHealth>,
+    /// Every coding agent Descant can run as a worker. Empty until the first one is supported
+    /// (FEAT-002/WP-010).
+    pub agents: Vec<AgentHealth>,
+}
+
+/// One team in [`Health`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamHealth {
+    /// The team's name.
+    pub name: String,
+    /// The score it was founded from.
+    pub score: String,
+    /// What is wrong with it; absent when nothing is.
+    pub problem: Option<Problem>,
+}
+
+/// One coding agent in [`Health`]: its version and how Descant stands with it (REQ-041).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentHealth {
+    /// The agent's name, such as `claude-code`.
+    pub agent: String,
+    /// The version installed; absent when the agent is not installed.
+    pub version: Option<String>,
+    /// How that version stands; absent when the agent is not installed.
+    pub standing: Option<AgentStanding>,
+    /// What is wrong with it; absent when nothing is.
+    pub problem: Option<Problem>,
+}
+
+/// How an agent's version stands with this Descant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStanding {
+    /// Among the versions this Descant was tested with.
+    Tested,
+    /// Not among them, and not known to break.
+    Untested,
+    /// Known to break Descant.
+    Breaking,
+}
+
+/// Something `health` found wrong, and what to do about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Problem {
+    /// What is wrong.
+    pub what: String,
+    /// What to do about it.
+    pub fix: String,
 }
 
 /// The result of `daemon.stop`: the daemon stops after answering.
