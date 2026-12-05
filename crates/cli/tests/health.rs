@@ -81,3 +81,32 @@ fn a_daemon_speaking_another_protocol_fails_with_its_fix() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_credential_problem_gets_the_fix_that_suits_it() {
+    let home = Home::new();
+    home.ok(&["team", "found", "lead-peer"]);
+    let file = home.state.join("human.credential");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    let fails_with = |fix: &str| {
+        let (shown, passed) = health(&home);
+        assert!(!passed, "{shown}");
+        assert!(shown.contains(fix), "{fix}: {shown}");
+    };
+
+    // Replaced while the daemon runs: the daemon holds the old one.
+    std::fs::write(&file, "0".repeat(64)).unwrap();
+    fails_with("is not the credential the daemon holds for the Human");
+    // Unreadable.
+    common::chmod(&file, 0o000);
+    fails_with("readable by you alone: `chmod 600` it");
+    // Missing.
+    std::fs::remove_file(&file).unwrap();
+    fails_with("the daemon writes the Human's credential when it starts without one");
+
+    // Back as it was: sound again, and the daemon can be stopped.
+    std::fs::write(&file, kept).unwrap();
+    common::chmod(&file, 0o600);
+    let (shown, passed) = health(&home);
+    assert!(passed, "{shown}");
+}

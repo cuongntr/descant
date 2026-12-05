@@ -30,24 +30,45 @@ fn ask(state: &StateDir) -> Found {
         Ok(client) => client,
         Err(e) => return Found::NoReport(unreachable(state, &e)),
     };
-    let credential = match read_credential(&state.human_credential()) {
+    let path = state.human_credential();
+    let credential = match read_credential(&path) {
         Ok(credential) => credential,
         Err(e) => {
+            let fix = if path.exists() {
+                format!(
+                    "make {} readable by you alone: `chmod 600` it",
+                    path.display()
+                )
+            } else {
+                "the daemon writes the Human's credential when it starts without one: stop \
+                 the daemon's process (`descant daemon run`), since `descant daemon stop` needs \
+                 the credential, then run `descant daemon start`"
+                    .to_owned()
+            };
             return Found::NoReport(Problem {
                 what: e.to_string(),
-                fix: "the daemon writes the Human's credential again when it starts: stop the \
-                      daemon's process (`descant daemon run`), since `descant daemon stop` \
-                      needs the credential, then run `descant daemon start`"
-                    .to_owned(),
+                fix,
             });
         }
     };
     match client.health(&credential) {
         Ok(health) => Found::Report(health),
-        Err(e) => Found::NoReport(Problem {
-            what: e.to_string(),
-            fix: format!("see the daemon's log, {}", state.log().display()),
-        }),
+        Err(e) => {
+            let fix = if e.refusal() == Some(Refusal::NotRegistered) {
+                format!(
+                    "{} is not the credential the daemon holds for the Human; the daemon takes \
+                     the file's at start: stop the daemon's process (`descant daemon run`), then \
+                     run `descant daemon start`",
+                    path.display()
+                )
+            } else {
+                format!("see the daemon's log, {}", state.log().display())
+            };
+            Found::NoReport(Problem {
+                what: e.to_string(),
+                fix,
+            })
+        }
     }
 }
 

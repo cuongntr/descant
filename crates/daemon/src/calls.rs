@@ -116,7 +116,9 @@ fn health(store: &Store) -> Result<Health, StoreError> {
         let problem = match store.score_text(team.id)? {
             None => Some(Problem {
                 what: "its score is missing from the state database".to_owned(),
-                fix: "found a new team; this one cannot decide any call".to_owned(),
+                fix: "found a new team; this one cannot decide any call, and stays listed here \
+                      until teams can be closed"
+                    .to_owned(),
             }),
             Some(text) => descant_score::check(&text).err().map(|findings| Problem {
                 what: format!(
@@ -128,9 +130,10 @@ fn health(store: &Store) -> Result<Health, StoreError> {
                         .join("; ")
                 ),
                 fix: format!(
-                    "found a new team from a score that checks (`descant score check` shows \
-                     what to change); team `{}` cannot decide any call",
-                    team.name
+                    "found a new team from a score that checks: `descant score check` on the \
+                     score `{}` it was founded from shows what to change. Team `{}` cannot \
+                     decide any call, and stays listed here until teams can be closed",
+                    team.score, team.name
                 ),
             }),
         };

@@ -1,8 +1,10 @@
 //! `health` on the control channel (FEAT-002/WP-008): each team whose kept score no longer
 //! checks is named with a fix; a sound one has no problem; no agent is supported yet.
 
+use descant_domain::ids::ParticipantKind;
 use descant_protocol::StateDir;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 mod common;
 
@@ -58,12 +60,34 @@ fn a_team_whose_score_no_longer_checks_is_named_with_its_fix() {
 fn only_the_human_may_ask() {
     let dir = tempfile::tempdir().unwrap();
     let state = StateDir::at(dir.path().join("state"));
+    drop(Daemon::start(&state));
+    // A registered worker of a team, with a credential the daemon knows.
+    let mut store = descant_store::Store::open(&state.database()).unwrap();
+    let text = descant_score::shipped("lead-peer").unwrap();
+    let (team, _) = store
+        .found_team("lead-peer", "lead-peer", text, "lead")
+        .unwrap();
+    let worker = store
+        .add_participant(team, "peer", ParticipantKind::Worker)
+        .unwrap();
+    let credential = "a-worker-credential";
+    let hash: [u8; 32] = Sha256::digest(credential.as_bytes()).into();
+    store.set_credential_hash(worker, &hash).unwrap();
+    drop(store);
+
     let daemon = Daemon::start(&state);
-    let answer = daemon
-        .connect()
-        .call("health", &json!({"credential": "0".repeat(64)}));
-    assert_eq!(
-        answer["error"]["data"]["refusal"], "not_registered",
-        "{answer}"
+    let mut connection = daemon.connect();
+    // The worker is known: it may send within its team.
+    let send = connection.call(
+        "send",
+        &json!({"credential": credential, "to": "lead", "client_id": "1", "body": "hi"}),
     );
+    assert!(send.get("result").is_some(), "{send}");
+    for caller in [credential.to_owned(), "0".repeat(64)] {
+        let answer = connection.call("health", &json!({"credential": caller}));
+        assert_eq!(
+            answer["error"]["data"]["refusal"], "not_registered",
+            "{answer}"
+        );
+    }
 }
