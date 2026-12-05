@@ -286,3 +286,15 @@ fn a_badly_named_roles_routes_are_checked_too() {
         "5:16: role `Bad` may message `ghost`, which the score does not define (valid: lead)"
     );
 }
+
+#[test]
+fn advice_names_the_founders_own_count_when_that_is_also_needed() {
+    let text = "descant_score = 1\nfounder = \"a\"\n[limits]\nmax_participants = 1\n[roles.a]\nmax_instances = 0\n[roles.b]\n";
+    let found = findings(text);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(found[1].message.contains("role `b`"), "{}", found[1]);
+    assert_eq!(
+        found[1].alternatives,
+        ["may_start of `a` with `max_participants = 2` or more once `a` allows an instance"]
+    );
+}

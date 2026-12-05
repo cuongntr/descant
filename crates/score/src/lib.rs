@@ -163,14 +163,23 @@ impl<'t> Reader<'t> {
         // The roles that could start an unreachable one: those a chain of starts reaches. Each
         // alternative is a whole fix: where the role `d` starts away has no place left for one
         // more, it says the limit that would make room (`d + 2` places).
+        // When the founder's own role allows no one, every fix also needs that one.
+        let founder_held = roles.get(&founder).is_none_or(|r| r.max_instances > 0);
+        let also = if founder_held {
+            String::new()
+        } else {
+            format!(" once `{founder}` allows an instance")
+        };
         let starters: Vec<String> = distances(&founder, &roles)
             .into_iter()
             .map(|(role, starts)| {
                 let places = starts + 2;
                 if places <= max_participants {
-                    format!("may_start of `{role}`")
+                    format!("may_start of `{role}`{also}")
                 } else {
-                    format!("may_start of `{role}` with `max_participants = {places}` or more")
+                    format!(
+                        "may_start of `{role}` with `max_participants = {places}` or more{also}"
+                    )
                 }
             })
             .collect();
