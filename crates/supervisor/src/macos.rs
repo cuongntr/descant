@@ -23,6 +23,8 @@ pub(crate) struct Facts {
     pub uid: u32,
     /// Not a zombie: a zombie has ended and only waits to be reaped.
     pub alive: bool,
+    /// Stopped by a signal: it runs no code until continued.
+    pub stopped: bool,
 }
 
 /// One process, named by its pid; see the module's note on what that does not hold.
@@ -56,6 +58,7 @@ impl Pinned {
             session,
             uid: info.pbi_uid,
             alive: info.pbi_status != libc::SZOMB,
+            stopped: info.pbi_status == libc::SSTOP,
         }))
     }
 

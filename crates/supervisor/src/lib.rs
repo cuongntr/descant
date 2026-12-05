@@ -407,55 +407,120 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
     let workers: Vec<&Recorded> = workers.iter().filter(|w| w.leader.boot == boot).collect();
     // A process this user started before every worker cannot be one of theirs.
     let first_start = workers.iter().map(|w| w.leader.start).min();
+    let present_at_start: Vec<Identity> = workers
+        .iter()
+        .map(|w| w.leader)
+        .filter(|leader| leader_present(leader).unwrap_or(false))
+        .collect();
     let me = std::process::id();
     let deadline = Instant::now() + SWEEP_WAIT;
-    let mut stopped = Vec::new();
+    let mut stopped: Vec<(Identity, os::Pinned)> = Vec::new();
     let mut seen = HashSet::new();
-    loop {
-        let pids = match os::own_pids() {
-            Ok(pids) => pids,
-            Err(e) => {
-                failures.push(e);
-                break;
+    while let Some(found) = list(me, &workers, first_start, boot, &mut failures) {
+        let mut new = Vec::new();
+        for (identity, pinned) in found {
+            if !seen.insert(identity) {
+                continue;
             }
-        };
-        let mut new = false;
-        for pid in pids.into_iter().filter(|pid| *pid != me) {
-            match find(pid, &workers, first_start, boot) {
-                Ok(Some((identity, pinned))) if seen.insert(identity) => {
-                    match pinned.signal(identity.start, Signal::STOP) {
-                        Ok(()) => {
-                            stopped.push((identity, pinned));
-                            new = true;
-                        }
-                        Err(e) => failures.push(e),
-                    }
-                }
-                Ok(_) => {}
+            match pinned.signal(identity.start, Signal::STOP) {
+                Ok(()) => new.push((identity, pinned)),
                 Err(e) => failures.push(e),
             }
         }
-        if !new {
+        if new.is_empty() {
             break;
         }
-        if Instant::now() > deadline {
+        // A stop is a signal the process takes in its own time: until it has, it may still
+        // start another, which the next listing must find.
+        let quiet = wait_stopped(&new, deadline);
+        stopped.extend(new);
+        if !quiet {
             failures.push(io::Error::other(
-                "processes of the worker kept appearing until the end of the sweep",
+                "processes of the worker did not stop by the end of the sweep",
             ));
             break;
+        }
+    }
+    // A leader that ended on its own and was reaped before it was stopped no longer proves its
+    // session; a process of that session that cleared its environment cannot be told from a
+    // stranger's. (An unreaped leader, as in a stop, still proves it.)
+    for leader in present_at_start {
+        if !seen.contains(&leader) && !leader_present(&leader).unwrap_or(false) {
+            failures.push(io::Error::other(format!(
+                "the leader {} of a worker ended during the sweep; processes of its session \
+                 that cleared their environment may remain",
+                leader.pid
+            )));
         }
     }
     let mut killed = Vec::new();
     for (identity, pinned) in stopped {
         match pinned.signal(identity.start, Signal::KILL) {
             Ok(()) => killed.push(identity),
-            Err(e) => failures.push(e),
+            Err(e) => {
+                // Not left stopped for good: it runs again, and the error says it was not killed.
+                let _ = pinned.signal(identity.start, Signal::CONT);
+                failures.push(e);
+            }
         }
+    }
+    // A stopped process that something else continued could have started another meanwhile.
+    if let Some(found) = list(me, &workers, first_start, boot, &mut failures)
+        && found.iter().any(|(identity, _)| !seen.contains(identity))
+    {
+        failures.push(io::Error::other(
+            "a process of the worker appeared after its processes were stopped",
+        ));
     }
     if failures.is_empty() {
         Ok(killed)
     } else {
         Err(SweepError { killed, failures })
+    }
+}
+
+/// Every process of the user, other than `me`, that belongs to one of `workers`; `None` when
+/// the processes cannot be listed.
+fn list(
+    me: u32,
+    workers: &[&Recorded],
+    first_start: Option<u64>,
+    boot: u128,
+    failures: &mut Vec<io::Error>,
+) -> Option<Vec<(Identity, os::Pinned)>> {
+    let pids = match os::own_pids() {
+        Ok(pids) => pids,
+        Err(e) => {
+            failures.push(e);
+            return None;
+        }
+    };
+    let mut found = Vec::new();
+    for pid in pids.into_iter().filter(|pid| *pid != me) {
+        match find(pid, workers, first_start, boot) {
+            Ok(Some(process)) => found.push(process),
+            Ok(None) => {}
+            Err(e) => failures.push(e),
+        }
+    }
+    Some(found)
+}
+
+/// Waits until each of `processes` has stopped or ended; false if `deadline` came first.
+fn wait_stopped(processes: &[(Identity, os::Pinned)], deadline: Instant) -> bool {
+    loop {
+        let all = processes.iter().all(|(_, pinned)| {
+            pinned
+                .facts()
+                .is_ok_and(|facts| facts.is_none_or(|f| f.stopped || !f.alive))
+        });
+        if all {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

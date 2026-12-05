@@ -41,6 +41,34 @@ fn stand_in() {
             rustix::process::setsid().unwrap();
             sleep();
         }
+        // Starts a process that has left its group and cleared its environment, which then
+        // starts children like itself as fast as it can and lists each in `out`: the group's
+        // signal misses them all, and only the session finds them.
+        "spawner" => {
+            let mut command = stand_in_command("spawn-loop", out.as_deref());
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            command.env_clear();
+            std::mem::forget(command.spawn().unwrap());
+            sleep();
+        }
+        // Bounded, so a broken stop leaves nothing that starts processes for long.
+        "spawn-loop" => {
+            let mut listed = std::fs::File::create(out.unwrap()).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            for _ in 0..500 {
+                if Instant::now() > until {
+                    break;
+                }
+                let mut command = stand_in_command("brief", None);
+                std::os::unix::process::CommandExt::process_group(&mut command, 0);
+                command.env_clear();
+                let child = command.spawn().unwrap();
+                std::io::Write::write_all(&mut listed, format!("{}\n", child.id()).as_bytes())
+                    .unwrap();
+                std::mem::forget(child);
+            }
+        }
+        "brief" => std::thread::sleep(Duration::from_secs(10)),
         // Leads a session, leaves a child in it, and ends.
         "lone-session" => {
             rustix::process::setsid().unwrap();
@@ -429,4 +457,35 @@ fn a_record_from_another_boot_names_no_process() {
     };
     assert_eq!(descant_supervisor::sweep(&[this_boot]).unwrap(), [now]);
     assert!(gone(now));
+}
+
+#[test]
+fn a_worker_that_keeps_starting_processes_is_stopped_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("spawned");
+    let worker = start("spawner", Some(&out));
+    let leader = worker.recorded().leader;
+    while wait_for(&out).lines().count() < 20 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    worker.stop().unwrap();
+    // Every child it listed, read once it can list no more: each one gone.
+    let spawned: Vec<u32> = std::fs::read_to_string(&out)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.parse().ok())
+        .collect();
+    assert!(spawned.len() >= 20);
+    for pid in spawned {
+        if let Some(now) = descant_supervisor::identity_of(pid).unwrap() {
+            // The pid may name a newer process by now; only one of this worker's matters.
+            let session =
+                rustix::process::getsid(rustix::process::Pid::from_raw(pid.try_into().unwrap()));
+            assert!(
+                !(running(now)
+                    && session.is_ok_and(|s| s.as_raw_pid().unsigned_abs() == leader.pid)),
+                "child {pid} survived"
+            );
+        }
+    }
 }

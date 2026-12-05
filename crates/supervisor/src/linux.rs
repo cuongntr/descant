@@ -22,6 +22,8 @@ pub(crate) struct Facts {
     pub uid: u32,
     /// Not a zombie: a zombie has ended and only waits to be reaped.
     pub alive: bool,
+    /// Stopped by a signal: it runs no code until continued.
+    pub stopped: bool,
 }
 
 /// One process, held so that its pid cannot name another process while it is held.
@@ -55,14 +57,15 @@ impl Pinned {
             return Ok(None);
         };
         let text = String::from_utf8_lossy(&raw);
-        let (ticks, session, alive) = parse_stat(&text).ok_or_else(|| {
+        let (ticks, session, state) = parse_stat(&text).ok_or_else(|| {
             io::Error::other(format!("unexpected /proc/{}/stat: {text}", self.pid))
         })?;
         Ok(Some(Facts {
             start: ticks,
             session,
             uid,
-            alive,
+            alive: !matches!(state, 'Z' | 'X'),
+            stopped: matches!(state, 'T' | 't'),
         }))
     }
 
@@ -141,17 +144,17 @@ pub(crate) fn own_pids() -> io::Result<Vec<u32>> {
 }
 
 /// Reads `/proc/<pid>/stat`: `pid (comm) state ppid pgrp session ... starttime ...` (proc(5)),
-/// for the start time, the session and whether the process is alive (not a zombie). `comm` may
-/// hold spaces and parentheses, so fields are counted from the last `)`.
-fn parse_stat(stat: &str) -> Option<(u64, u32, bool)> {
+/// for the start time, the session and the state. `comm` may hold spaces and parentheses, so
+/// fields are counted from the last `)`.
+fn parse_stat(stat: &str) -> Option<(u64, u32, char)> {
     let rest = &stat[stat.rfind(')')? + 1..];
     // proc(5) numbers the fields from 1; `rest` starts at field 3.
     let field = |n: usize| rest.split_whitespace().nth(n - 3);
-    Some((
-        field(22)?.parse().ok()?,
-        field(6)?.parse().ok()?,
-        !matches!(field(3)?, "Z" | "X"),
-    ))
+    let mut state = field(3)?.chars();
+    let (Some(state), None) = (state.next(), state.next()) else {
+        return None;
+    };
+    Some((field(22)?.parse().ok()?, field(6)?.parse().ok()?, state))
 }
 
 #[cfg(test)]
@@ -169,9 +172,9 @@ mod tests {
     fn a_name_with_spaces_and_parentheses_does_not_shift_the_fields() {
         let stat = "4242 (a) b (c)) S 1 4242 4241 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 \
                     987654 1000 10 18446744073709551615";
-        assert_eq!(parse_stat(stat), Some((987_654, 4241, true)));
+        assert_eq!(parse_stat(stat), Some((987_654, 4241, 'S')));
         let zombie = stat.replace(") S ", ") Z ");
-        assert_eq!(parse_stat(&zombie), Some((987_654, 4241, false)));
+        assert_eq!(parse_stat(&zombie), Some((987_654, 4241, 'Z')));
         assert!(parse_stat("4242 (cut").is_none());
     }
 }
