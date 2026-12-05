@@ -1,0 +1,142 @@
+//! Linux: processes are listed and read from `/proc`, and pinned with a `pidfd`.
+//!
+//! A `pidfd` names one process, never a later one with the same pid. A process is pinned first,
+//! then read, then signalled through the pin. If the pid was reused before the pin, what is read
+//! is the new process, the one the pin holds, so the decision is about the right process. If the
+//! pinned process ends after the pin, the signal through the pin reaches nobody.
+
+use std::fs;
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
+
+use rustix::io::Errno;
+use rustix::process::{Pid, PidfdFlags, Signal};
+
+/// What [`Pinned::facts`] reads of a process.
+#[derive(Debug)]
+pub(crate) struct Facts {
+    pub start: u64,
+    pub session: u32,
+    /// Not a zombie: a zombie has ended and only waits to be reaped.
+    pub alive: bool,
+}
+
+/// One process, held so that its pid cannot name another process while it is held.
+#[derive(Debug)]
+pub(crate) struct Pinned {
+    pid: Pid,
+    fd: OwnedFd,
+}
+
+impl Pinned {
+    /// Pins `pid`; `None` when there is no such process.
+    pub fn open(pid: u32) -> io::Result<Option<Self>> {
+        let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+            return Ok(None);
+        };
+        match rustix::process::pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(fd) => Ok(Some(Self { pid, fd })),
+            Err(Errno::SRCH) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The process's start time, session and state; `None` when it is gone.
+    pub fn facts(&self) -> io::Result<Option<Facts>> {
+        let Some(stat) = self.read("stat")? else {
+            return Ok(None);
+        };
+        let stat = String::from_utf8_lossy(&stat);
+        parse_stat(&stat)
+            .map(Some)
+            .ok_or_else(|| io::Error::other(format!("unexpected /proc/{}/stat: {stat}", self.pid)))
+    }
+
+    /// Whether the process's environment, as it was when the process started its program,
+    /// holds `name=value`. A process whose environment cannot be read holds nothing.
+    pub fn carries(&self, name: &str, value: &str) -> io::Result<bool> {
+        let environ = match self.read("environ") {
+            Ok(Some(environ)) => environ,
+            Ok(None) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let wanted = format!("{name}={value}");
+        Ok(environ
+            .split(|byte| *byte == 0)
+            .any(|entry| entry == wanted.as_bytes()))
+    }
+
+    /// Sends `SIGKILL` through the pin. `start` is not needed here: the pin is the check.
+    pub fn kill(&self, _start: u64) -> io::Result<()> {
+        match rustix::process::pidfd_send_signal(&self.fd, Signal::KILL) {
+            Ok(()) | Err(Errno::SRCH) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn read(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(format!("/proc/{}/{file}", self.pid)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// The pids of this user's processes.
+pub(crate) fn own_pids() -> io::Result<Vec<u32>> {
+    let uid = rustix::process::getuid().as_raw();
+    let mut pids = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        match entry.metadata() {
+            Ok(meta) if meta.uid() == uid => pids.push(pid),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(pids)
+}
+
+/// Reads `/proc/<pid>/stat`: `pid (comm) state ppid pgrp session ... starttime ...` (proc(5)).
+/// `comm` may hold spaces and parentheses, so fields are counted from the last `)`.
+fn parse_stat(stat: &str) -> Option<Facts> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // proc(5) numbers the fields from 1; `rest` starts at field 3.
+    let field = |n: usize| rest.split_whitespace().nth(n - 3);
+    Some(Facts {
+        alive: !matches!(field(3)?, "Z" | "X"),
+        session: field(6)?.parse().ok()?,
+        start: field(22)?.parse().ok()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_stat;
+
+    #[test]
+    fn a_name_with_spaces_and_parentheses_does_not_shift_the_fields() {
+        let stat = "4242 (a) b (c)) S 1 4242 4241 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 \
+                    987654 1000 10 18446744073709551615";
+        let facts = parse_stat(stat).unwrap();
+        assert_eq!(
+            (facts.session, facts.start, facts.alive),
+            (4241, 987_654, true)
+        );
+        let zombie = stat.replace(") S ", ") Z ");
+        assert!(!parse_stat(&zombie).unwrap().alive);
+        assert!(parse_stat("4242 (cut").is_none());
+    }
+}

@@ -1,0 +1,321 @@
+//! Supervising stand-in workers (FEAT-002/WP-009): the bounded write, the whole tree killed, a
+//! reused pid left alone, and an orphan of a killed daemon found and killed.
+//!
+//! The stand-ins are this test binary, started again with the `stand_in` test selected and a
+//! `mode=` argument (`run_if_stand_in`). Every process they start is this binary too, so the
+//! tests need no other program.
+
+use std::fmt::Write as _;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use descant_supervisor::{Identity, Recorded, Worker, WriteError};
+
+/// Not a test of its own: a stand-in, when this binary is started by [`stand_in`].
+#[test]
+fn stand_in() {
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |key: &str| {
+        args.iter()
+            .find_map(|a| a.strip_prefix(&format!("{key}=")).map(str::to_owned))
+    };
+    let Some(mode) = arg("mode") else {
+        return;
+    };
+    let out = arg("out").map(PathBuf::from);
+    match mode.as_str() {
+        "ignore" | "child" => sleep(),
+        "slow" => {
+            std::thread::sleep(Duration::from_millis(300));
+            std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+        }
+        "read-1000" => {
+            let mut first = [0; 1000];
+            std::io::stdin().read_exact(&mut first).unwrap();
+        }
+        "family" => family(&out.unwrap()),
+        "child-session" => {
+            rustix::process::setsid().unwrap();
+            sleep();
+        }
+        "daemon" => {
+            let worker = descant_supervisor::start(
+                stand_in_command("family", Some(&out.clone().unwrap())),
+                &arg("tag").unwrap(),
+            )
+            .unwrap();
+            let leader = worker.recorded().leader;
+            std::fs::write(
+                out.unwrap().with_extension("leader"),
+                format!("{} {}", leader.pid, leader.start),
+            )
+            .unwrap();
+            // Killed here, never stopping its worker.
+            std::mem::forget(worker);
+            sleep();
+        }
+        other => panic!("no stand-in mode {other}"),
+    }
+}
+
+fn sleep() {
+    std::thread::sleep(Duration::from_secs(300));
+}
+
+/// Starts one child of each kind that might escape a stop, writes `kind pid` for each to `out`,
+/// then sleeps.
+fn family(out: &Path) {
+    let mut listed = String::new();
+    for kind in ["plain", "group", "session", "bare"] {
+        let mut command = match kind {
+            // Left the session; same environment.
+            "session" => stand_in_command("child-session", None),
+            _ => stand_in_command("child", None),
+        };
+        match kind {
+            // Left the group; same session and environment.
+            "group" => {
+                std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            }
+            // Cleared its environment; same session.
+            "bare" => {
+                command.env_clear();
+            }
+            // "plain" is in the worker's group, session and environment.
+            _ => {}
+        }
+        let child = command.spawn().unwrap();
+        writeln!(listed, "{kind} {}", child.id()).unwrap();
+        // Never waited for: the worker's stop must find them.
+        std::mem::forget(child);
+    }
+    std::fs::write(out.with_extension("tmp"), listed).unwrap();
+    std::fs::rename(out.with_extension("tmp"), out).unwrap();
+    sleep();
+}
+
+fn stand_in_command(mode: &str, out: Option<&Path>) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["stand_in", "--exact", "--test-threads=1", "--nocapture"])
+        .arg(format!("mode={mode}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(out) = out {
+        command.arg(format!("out={}", out.display()));
+    }
+    command
+}
+
+/// A tag no other test, or other run, uses.
+fn tag() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    format!(
+        "test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn start(mode: &str, out: Option<&Path>) -> Worker {
+    descant_supervisor::start(stand_in_command(mode, out), &tag()).unwrap()
+}
+
+/// Waits for `path` to be written, and reads it.
+fn wait_for(path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "{} never came", path.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The `kind pid` lines a family wrote.
+fn members(listed: &str) -> Vec<(String, u32)> {
+    listed
+        .lines()
+        .map(|line| {
+            let (kind, pid) = line.split_once(' ').unwrap();
+            (kind.to_owned(), pid.parse().unwrap())
+        })
+        .collect()
+}
+
+/// Whether `identity` is a running process now.
+fn running(identity: Identity) -> bool {
+    descant_supervisor::identity_of(identity.pid).unwrap() == Some(identity)
+        && !zombie(identity.pid)
+}
+
+/// Whether `identity` is gone, waiting a little for a killed process to end.
+fn gone(identity: Identity) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running(identity) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Whether `pid` has ended and waits to be reaped (Linux; elsewhere, never).
+fn zombie(pid: u32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    stat.rsplit_once(')')
+        .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+}
+
+fn identity(pid: u32) -> Identity {
+    descant_supervisor::identity_of(pid).unwrap().unwrap()
+}
+
+const MIB: usize = 1024 * 1024;
+
+#[test]
+fn a_worker_that_does_not_read_times_the_write_out() {
+    let mut worker = start("ignore", None);
+    let began = Instant::now();
+    let result = worker.write(&vec![b'x'; MIB], Duration::from_millis(200));
+    let took = began.elapsed();
+    let Err(WriteError::TimedOut { written }) = result else {
+        panic!("{result:?}");
+    };
+    assert!(written < MIB, "{written}");
+    assert!(
+        took >= Duration::from_millis(200) && took < Duration::from_secs(2),
+        "{took:?}"
+    );
+    // Part of a message is in its input: nothing more may follow it.
+    assert!(matches!(
+        worker.write(b"more", Duration::from_secs(1)),
+        Err(WriteError::Broken)
+    ));
+    worker.stop().unwrap();
+}
+
+#[test]
+fn a_slow_reader_is_waited_for_within_the_bound() {
+    let mut worker = start("slow", None);
+    worker
+        .write(&vec![b'x'; MIB], Duration::from_secs(10))
+        .unwrap();
+    worker.stop().unwrap();
+}
+
+#[test]
+fn a_worker_that_exits_mid_write_closes_it() {
+    let mut worker = start("read-1000", None);
+    let result = worker.write(&vec![b'x'; MIB], Duration::from_secs(10));
+    let Err(WriteError::Closed { written }) = result else {
+        panic!("{result:?}");
+    };
+    assert!((1000..MIB).contains(&written), "{written}");
+    worker.stop().unwrap();
+}
+
+#[test]
+fn a_stop_kills_every_process_of_the_worker_that_kept_its_session_or_its_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("family");
+    let worker = start("family", Some(&out));
+    let leader = worker.recorded().leader;
+    let family: Vec<(String, Identity)> = members(&wait_for(&out))
+        .into_iter()
+        .map(|(kind, pid)| (kind, identity(pid)))
+        .collect();
+    assert!(family.iter().all(|(_, member)| running(*member)));
+
+    worker.stop().unwrap();
+    assert!(gone(leader));
+    for (kind, member) in &family {
+        assert!(gone(*member), "the {kind} child survived the stop");
+    }
+}
+
+#[test]
+fn a_recorded_pid_that_names_another_process_now_is_never_killed() {
+    // A process that is no worker, and a record of a worker that had its pid before.
+    let mut stranger = stand_in_command("child", None).spawn().unwrap();
+    let now = identity(stranger.id());
+    let before = Recorded {
+        tag: tag(),
+        leader: Identity {
+            pid: now.pid,
+            start: now.start - 1,
+        },
+    };
+    // Its session is the test's, not one the record names; the sweep must not take the pid
+    // for the worker's.
+    let killed = descant_supervisor::sweep(&[before]).unwrap();
+    assert_eq!(killed, []);
+    assert!(running(now));
+    stranger.kill().unwrap();
+    stranger.wait().unwrap();
+}
+
+#[test]
+fn a_reused_session_leader_pid_leaves_that_session_alone() {
+    // A stranger that leads its own session, under a pid a recorded worker once had.
+    let mut stranger = stand_in_command("child-session", None).spawn().unwrap();
+    let now = identity(stranger.id());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rustix::process::getsid(Some(rustix::process::Pid::from_child(&stranger))).ok()
+        != rustix::process::Pid::from_raw(now.pid.try_into().unwrap())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the stranger never led a session"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let before = Recorded {
+        tag: tag(),
+        leader: Identity {
+            pid: now.pid,
+            start: now.start - 1,
+        },
+    };
+    assert_eq!(descant_supervisor::sweep(&[before]).unwrap(), []);
+    assert!(running(now));
+    stranger.kill().unwrap();
+    stranger.wait().unwrap();
+}
+
+#[test]
+fn an_orphan_of_a_killed_daemon_is_found_and_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("family");
+    let tag = tag();
+    let mut daemon = stand_in_command("daemon", Some(&out));
+    daemon.arg(format!("tag={tag}"));
+    let mut daemon = daemon.spawn().unwrap();
+    let family = members(&wait_for(&out));
+    let leader = wait_for(&out.with_extension("leader"));
+    let (pid, start) = leader.split_once(' ').unwrap();
+    let leader = Identity {
+        pid: pid.parse().unwrap(),
+        start: start.parse().unwrap(),
+    };
+    let family: Vec<Identity> = family.iter().map(|(_, pid)| identity(*pid)).collect();
+
+    // The daemon is killed; its worker and the worker's children are left running.
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    assert!(running(leader));
+
+    // The next daemon, from what it recorded.
+    let killed = descant_supervisor::sweep(&[Recorded { tag, leader }]).unwrap();
+    assert!(killed.contains(&leader), "{killed:?}");
+    assert!(gone(leader));
+    for member in family {
+        assert!(gone(member), "{member:?} survived");
+    }
+}

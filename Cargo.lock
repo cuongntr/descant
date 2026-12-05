@@ -317,6 +317,11 @@ dependencies = [
 [[package]]
 name = "descant-supervisor"
 version = "0.0.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "tempfile",
+]
 
 [[package]]
 name = "descant-tui"
