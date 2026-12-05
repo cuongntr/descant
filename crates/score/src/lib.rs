@@ -29,7 +29,7 @@ use std::fmt;
 use std::ops::Range;
 
 use descant_domain::score::{
-    Isolation, Permissions, Problem, Role, RoleName, Route, Score, reachable,
+    Isolation, Permissions, Problem, Role, RoleName, Route, Score, distances,
 };
 use toml_edit::{Document, Item, Key, TableLike, Value};
 
@@ -100,12 +100,17 @@ struct Spans {
     role: BTreeMap<RoleName, Range<usize>>,
     max_instances: BTreeMap<RoleName, Range<usize>>,
     entry: BTreeMap<(RoleName, Route, RoleName), Range<usize>>,
+    /// Route entries of roles whose own name is not valid: `domain` never sees them, so
+    /// their targets are checked here.
+    orphans: Vec<(String, Route, RoleName, Option<Range<usize>>)>,
 }
 
 struct Reader<'t> {
     text: &'t str,
     findings: Vec<(usize, Finding)>,
     spans: Spans,
+    /// Entry spans of the role being read when its name is not valid.
+    last_entry_span: BTreeMap<(Route, RoleName), Option<Range<usize>>>,
 }
 
 impl<'t> Reader<'t> {
@@ -114,6 +119,7 @@ impl<'t> Reader<'t> {
             text,
             findings: Vec::new(),
             spans: Spans::default(),
+            last_entry_span: BTreeMap::new(),
         }
     }
 
@@ -154,11 +160,21 @@ impl<'t> Reader<'t> {
             },
         };
         let role_names: Vec<String> = roles.keys().map(ToString::to_string).collect();
-        // The roles that could start an unreachable one: those that can themselves exist.
-        let starters: Vec<String> = reachable(&founder, &roles, max_participants)
-            .iter()
-            .map(|role| format!("may_start of `{role}`"))
+        // The roles that could start an unreachable one: those that can exist with a place
+        // left for what they start. With none, the limit is what must change.
+        let starters: Vec<String> = distances(&founder, &roles, max_participants)
+            .into_iter()
+            .filter(|(_, starts)| starts + 2 <= max_participants)
+            .map(|(role, _)| format!("may_start of `{role}`"))
             .collect();
+        let starters = if starters.is_empty() {
+            vec![format!(
+                "a `max_participants` above {max_participants}, in `[limits]`"
+            )]
+        } else {
+            starters
+        };
+        self.orphan_routes(&roles, &role_names);
         match Score::new(founder, max_participants, roles) {
             Ok(score) if self.findings.is_empty() => return Ok(score),
             Ok(_) => {}
@@ -347,6 +363,22 @@ impl<'t> Reader<'t> {
             };
             // A badly named role is still read, for its own findings; it joins no score.
             let role = self.role(text, name.as_ref(), declared);
+            if name.is_none() {
+                for (route, names) in [
+                    (Route::Message, &role.may_message),
+                    (Route::Start, &role.may_start),
+                ] {
+                    for target in names {
+                        let span = self
+                            .last_entry_span
+                            .remove(&(route, target.clone()))
+                            .flatten();
+                        self.spans
+                            .orphans
+                            .push((text.to_owned(), route, target.clone(), span));
+                    }
+                }
+            }
             if let Some(name) = name {
                 roles.insert(name, role);
             }
@@ -426,15 +458,31 @@ impl<'t> Reader<'t> {
                     );
                     continue;
                 }
-                if let (Some(role), Some(span)) = (role, value.span()) {
-                    self.spans
-                        .entry
-                        .insert((role.clone(), route, name.clone()), span);
+                match (role, value.span()) {
+                    (Some(role), Some(span)) => {
+                        self.spans
+                            .entry
+                            .insert((role.clone(), route, name.clone()), span);
+                    }
+                    (None, span) => {
+                        self.last_entry_span.insert((route, name.clone()), span);
+                    }
+                    (Some(_), None) => {}
                 }
                 names.insert(name);
             }
         }
         names
+    }
+
+    /// Route targets of badly named roles that name no defined role.
+    fn orphan_routes(&mut self, roles: &BTreeMap<RoleName, Role>, names: &[String]) {
+        let orphans = std::mem::take(&mut self.spans.orphans);
+        for (label, route, target, span) in orphans {
+            if !roles.contains_key(&target) {
+                self.find(span, undefined(&label, route, &target), names.to_vec());
+            }
+        }
     }
 
     fn problem(&mut self, problem: &Problem, roles: &[String], starters: &[String]) {
@@ -455,20 +503,14 @@ impl<'t> Reader<'t> {
                     .entry
                     .get(&(role.clone(), *route, name.clone()))
                     .cloned(),
-                format!(
-                    "role `{role}` {} `{name}`, which the score does not define",
-                    match route {
-                        Route::Message => "may message",
-                        Route::Start => "may start",
-                    }
-                ),
+                undefined(role.as_str(), *route, name),
                 roles.to_vec(),
             ),
             Problem::Unreachable(name) => (
                 spans.role.get(name).cloned(),
                 format!(
                     "no participant can ever hold role `{name}`: the founder does not take it and \
-                     no role that can exist may start it; add it to a may_start"
+                     no role that can exist may start it with a place left in the team"
                 ),
                 starters.to_vec(),
             ),
@@ -489,6 +531,14 @@ impl<'t> Reader<'t> {
         };
         self.find(span, message, alternatives);
     }
+}
+
+fn undefined(role: &str, route: Route, name: &RoleName) -> String {
+    let verb = match route {
+        Route::Message => "may message",
+        Route::Start => "may start",
+    };
+    format!("role `{role}` {verb} `{name}`, which the score does not define")
 }
 
 fn bad_name(text: &str) -> String {

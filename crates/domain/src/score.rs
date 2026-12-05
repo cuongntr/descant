@@ -163,8 +163,12 @@ impl Score {
         // With no place at all, that is the one problem; every role being unreachable says
         // nothing more.
         if roles.contains_key(&founder) && max_participants > 0 {
-            let reachable = reachable(&founder, &roles, max_participants);
-            for role in roles.keys().filter(|role| !reachable.contains(*role)) {
+            let reachable = distances(&founder, &roles, max_participants);
+            // A role with no instance has that problem already; it is not reported twice.
+            let unreachable = roles
+                .iter()
+                .filter(|(role, r)| r.max_instances > 0 && !reachable.contains_key(*role));
+            for (role, _) in unreachable {
                 problems.insert(Problem::Unreachable(role.clone()));
             }
         }
@@ -217,29 +221,32 @@ impl Score {
     }
 }
 
-/// The roles that can come to exist in a team of at most `max_participants`: the founder's,
-/// and every role a reachable role may start. A role `d` starts away from the founder needs a
-/// participant in each role on the way, so `d + 1` places.
+/// The roles that can come to exist in a team of at most `max_participants`, each with the
+/// fewest starts it takes from the founder. A role `d` starts away needs a participant in each
+/// role on the way, so `d + 1` places; a role that allows no instance never exists, so it
+/// starts no one.
 #[must_use]
-pub fn reachable(
+pub fn distances(
     founder: &RoleName,
     roles: &BTreeMap<RoleName, Role>,
     max_participants: u32,
-) -> BTreeSet<RoleName> {
-    let mut seen = BTreeSet::new();
-    if max_participants == 0 {
+) -> BTreeMap<RoleName, u32> {
+    let mut seen = BTreeMap::new();
+    let exists = |role: &RoleName| roles.get(role).is_some_and(|r| r.max_instances > 0);
+    if max_participants == 0 || !exists(founder) {
         return seen;
     }
-    seen.insert(founder.clone());
-    // Breadth first, so each role is reached first at its shortest distance.
+    seen.insert(founder.clone(), 0);
+    // Breadth first, so each role is reached first at its fewest starts.
     let mut frontier = vec![founder.clone()];
-    let mut places = 1;
-    while !frontier.is_empty() && places < max_participants {
-        places += 1;
+    let mut starts = 0;
+    while !frontier.is_empty() && starts + 1 < max_participants {
+        starts += 1;
         let mut next = Vec::new();
         for role in &frontier {
             for started in roles.get(role).into_iter().flat_map(|r| &r.may_start) {
-                if roles.contains_key(started) && seen.insert(started.clone()) {
+                if exists(started) && !seen.contains_key(started) {
+                    seen.insert(started.clone(), starts);
                     next.push(started.clone());
                 }
             }
@@ -295,7 +302,7 @@ mod tests {
                     route: Route::Message,
                     name: name("ghost")
                 },
-                Problem::Unreachable(name("lonely")),
+                // Not also unreachable: a role with no instance has one problem.
                 Problem::NoInstances(name("lonely")),
             ]
         );
@@ -342,6 +349,28 @@ mod tests {
             [
                 Problem::Unreachable(name("b")),
                 Problem::Unreachable(name("c"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_role_with_no_instance_starts_no_one() {
+        let roles = BTreeMap::from([
+            (name("lead"), role(&[], &["peer"])),
+            (
+                name("peer"),
+                Role {
+                    max_instances: 0,
+                    ..role(&[], &["other"])
+                },
+            ),
+            (name("other"), role(&[], &[])),
+        ]);
+        assert_eq!(
+            Score::new(name("lead"), 8, roles).unwrap_err(),
+            [
+                Problem::Unreachable(name("other")),
+                Problem::NoInstances(name("peer"))
             ]
         );
     }
