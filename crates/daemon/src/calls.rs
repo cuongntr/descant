@@ -143,7 +143,7 @@ fn team_call(
     let decision = authorize::authorize(&rules, &members, membership.participant, action);
     match (decision, call) {
         (Err(refusal), _) => {
-            let detail = format!("{}: {refusal}", call.method());
+            let detail = format!("{}: {}", call.method(), refusal.for_record());
             record(store, membership, (&refusal).into(), &detail)?;
             Ok(refused(id, &refusal))
         }
@@ -193,12 +193,12 @@ fn send_mail(
                 args.client_id,
                 first.get()
             );
-            record(
-                store,
-                membership,
-                Code::ClientIdReused,
-                &format!("send: {message}"),
-            )?;
+            // The record names the first mail, not the identifier, which the caller wrote.
+            let detail = format!(
+                "send: the client id of mail {} was used again for another mail",
+                first.get()
+            );
+            record(store, membership, Code::ClientIdReused, &detail)?;
             Ok(Response::refused(Some(id), Code::ClientIdReused, message))
         }
         Err(e) => Err(e),
@@ -239,14 +239,23 @@ fn found_team(store: &mut Store, id: u64, args: &FoundArgs) -> Result<Response, 
                 bad_name(&args.score)
             )));
         }
-        // One of the first `taken.len() + 1` names is free.
-        None => (1..=taken.len() + 1)
+        // One of the first `taken.len() + 1` names is free, unless the suffix makes it too
+        // long.
+        None => match (1..=taken.len() + 1)
             .map(|n| match n {
                 1 => args.score.clone(),
                 n => format!("{}-{n}", args.score),
             })
             .find(|name| !taken.contains(name))
-            .expect("one of them is free"),
+        {
+            Some(name) if valid_team_name(&name) => name,
+            Some(_) | None => {
+                return Ok(invalid(format!(
+                    "a team named after score `{}` would be too long; give the team a name",
+                    args.score
+                )));
+            }
+        },
     };
     let founder = rules.founder();
     let (_, participant) =

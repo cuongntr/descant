@@ -82,6 +82,16 @@ fn founding_starts_the_daemon_and_names_the_team() {
         home.refused(&["team", "found", "slp", "--name", "Mine"])
             .contains("not a team name")
     );
+    // A score named at the limit founds once; the next would need a suffix past it.
+    let long = home
+        .state
+        .parent()
+        .unwrap()
+        .join(format!("a{}.toml", "b".repeat(63)));
+    std::fs::copy(fixture("four-roles.toml"), &long).unwrap();
+    home.ok(&["team", "found", long.to_str().unwrap()]);
+    let said = home.refused(&["team", "found", long.to_str().unwrap()]);
+    assert!(said.contains("too long"), "{said}");
     let said = home.refused(&["team", "found", "nowhere.toml"]);
     assert!(said.contains("slp, lead-peer, council, advisor"), "{said}");
     let status = home.ok(&["daemon", "status"]);

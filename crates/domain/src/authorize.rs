@@ -211,6 +211,31 @@ impl fmt::Display for Refusal {
     }
 }
 
+impl Refusal {
+    /// The words for the team's record. They name only what the store or the score holds
+    /// (roles, ids, limits), never what the caller wrote, which could be anything, its
+    /// credential or a mail's text included.
+    #[must_use]
+    pub fn for_record(&self) -> String {
+        match self {
+            Self::NotRegistered
+            | Self::HumanOnly(_)
+            | Self::RouteNotAllowed { .. }
+            | Self::StartNotAllowed { .. }
+            | Self::AmbiguousRecipient { .. }
+            | Self::RoleFull { .. }
+            | Self::TeamFull { .. }
+            | Self::InNoTeam => self.to_string(),
+            Self::NotAMember(_) => "the call named a team the caller is not in".into(),
+            Self::TeamNeeded(_) => "the call named no team, and the caller is in several".into(),
+            Self::UnknownRecipient(_) => {
+                "no participant or role of the team matched the recipient".into()
+            }
+            Self::UnknownRole(_) => "the call named a role the team's score does not have".into(),
+        }
+    }
+}
+
 /// Decides a method of the daemon itself: the Human's alone.
 ///
 /// # Errors
@@ -524,6 +549,20 @@ mod tests {
             start(&[human(), peer(2), peer(3)]),
             Err(Refusal::TeamFull { max: 3 })
         );
+    }
+
+    #[test]
+    fn the_record_names_nothing_the_caller_wrote() {
+        let secret = "0123456789abcdef the plan";
+        for refusal in [
+            Refusal::NotAMember(secret.into()),
+            Refusal::TeamNeeded(vec![secret.into()]),
+            Refusal::UnknownRecipient(secret.into()),
+            Refusal::UnknownRole(secret.into()),
+        ] {
+            assert!(refusal.to_string().contains(secret), "{refusal:?}");
+            assert!(!refusal.for_record().contains(secret), "{refusal:?}");
+        }
     }
 
     #[test]

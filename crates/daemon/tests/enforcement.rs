@@ -454,11 +454,35 @@ fn a_call_is_its_credentials_participant_and_no_one_elses() {
         peer.params(json!({"to": "lead", "client_id": "a", "body": "other"})),
     );
     assert_eq!(outcome(&reused), "client_id_reused");
+    // What the caller writes may be anything, a secret included: the record keeps none of it.
+    let secret = "s3cret-0123456789abcdef";
+    for (method, args) in [
+        ("send", json!({"to": secret, "client_id": "h", "body": "x"})),
+        ("start", json!({"role": secret})),
+        (
+            "send",
+            json!({"to": "lead", "client_id": "a", "body": secret}),
+        ),
+    ] {
+        c.call(method, peer.params(args));
+    }
+    let reused = c.call(
+        "send",
+        peer.params(json!({"to": "lead", "client_id": secret, "body": "1"})),
+    );
+    assert_eq!(outcome(&reused), "ok");
+    let reused = c.call(
+        "send",
+        peer.params(json!({"to": "lead", "client_id": secret, "body": "2"})),
+    );
+    assert_eq!(outcome(&reused), "client_id_reused");
     drop(c);
     drop(daemon);
 
     let store = Store::open(&state.database()).unwrap();
     let said = refusals(&store, pair.team);
+    assert!(said.iter().all(|d| !d.contains("s3cret")), "{said:#?}");
+    let said: Vec<String> = said.into_iter().take(3).collect();
     let codes: Vec<&str> = said.iter().map(|d| d.split(':').next().unwrap()).collect();
     // Refusals made within the team; those that never reached one (no credential, another
     // team, a Human's method) have no team to record them in.
