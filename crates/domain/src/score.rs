@@ -160,9 +160,10 @@ impl Score {
                 }
             }
         }
-        // With no place at all, that is the one problem; every role being unreachable says
-        // nothing more.
-        if roles.contains_key(&founder) && max_participants > 0 {
+        // With no place at all, or a founder's role that allows no instance, that is the one
+        // problem; every other role being unreachable follows from it and says nothing more.
+        let founder_exists = roles.get(&founder).is_some_and(|r| r.max_instances > 0);
+        if founder_exists && max_participants > 0 {
             let reachable = distances(&founder, &roles, max_participants);
             // A role with no instance has that problem already; it is not reported twice.
             let unreachable = roles
@@ -372,6 +373,24 @@ mod tests {
                 Problem::Unreachable(name("other")),
                 Problem::NoInstances(name("peer"))
             ]
+        );
+    }
+
+    #[test]
+    fn a_founder_role_with_no_instance_is_the_one_problem() {
+        let roles = BTreeMap::from([
+            (
+                name("lead"),
+                Role {
+                    max_instances: 0,
+                    ..role(&[], &["peer"])
+                },
+            ),
+            (name("peer"), role(&[], &[])),
+        ]);
+        assert_eq!(
+            Score::new(name("lead"), 8, roles).unwrap_err(),
+            [Problem::NoInstances(name("lead"))]
         );
     }
 

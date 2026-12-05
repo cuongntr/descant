@@ -205,3 +205,30 @@ fn the_participant_limit_decides_which_roles_can_exist() {
         "{said:#?}"
     );
 }
+
+#[test]
+fn a_badly_named_role_with_no_instance_has_both_findings() {
+    let text =
+        "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\n[roles.\"Bad\"]\nmax_instances = 0\n";
+    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(
+        said[0].starts_with("4:8: `Bad` is not a role name"),
+        "{said:#?}"
+    );
+    assert!(
+        said[1].starts_with("5:17: role `Bad` allows no instance"),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn a_founder_role_with_no_instance_gives_no_advice_about_the_limit() {
+    let text = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmax_instances = 0\nmay_start = [\"peer\"]\n[roles.peer]\n";
+    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with("4:17: role `lead` allows no instance"),
+        "{said:#?}"
+    );
+}

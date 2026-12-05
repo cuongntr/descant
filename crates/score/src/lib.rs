@@ -363,6 +363,10 @@ impl<'t> Reader<'t> {
             };
             // A badly named role is still read, for its own findings; it joins no score.
             let role = self.role(text, name.as_ref(), declared);
+            if name.is_none() && role.max_instances == 0 {
+                let span = declared.get("max_instances").and_then(Item::span);
+                self.find(span, no_instances(text), Vec::new());
+            }
             if name.is_none() {
                 for (route, names) in [
                     (Route::Message, &role.may_message),
@@ -520,7 +524,7 @@ impl<'t> Reader<'t> {
                     .get(name)
                     .cloned()
                     .or_else(|| spans.role.get(name).cloned()),
-                format!("role `{name}` allows no instance: `max_instances` must be 1 or more"),
+                no_instances(name.as_str()),
                 Vec::new(),
             ),
             Problem::NoParticipants => (
@@ -531,6 +535,10 @@ impl<'t> Reader<'t> {
         };
         self.find(span, message, alternatives);
     }
+}
+
+fn no_instances(role: &str) -> String {
+    format!("role `{role}` allows no instance: `max_instances` must be 1 or more")
 }
 
 fn undefined(role: &str, route: Route, name: &RoleName) -> String {
