@@ -151,3 +151,61 @@ fn a_call_needs_the_humans_credential_and_one_of_its_teams() {
     std::fs::remove_file(home.state.join("human.credential")).unwrap();
     assert!(send(Some("lead-peer")).contains("not_registered"));
 }
+
+/// The founder's row of the design's table ("Shipped scores"), written out again here: from the
+/// CLI the Human holds the founder's role, so these are the pairs the CLI can try. Every other
+/// row, and each at-most count, needs workers: `crates/daemon/tests/enforcement.rs` tries them
+/// on the same control channel with workers' credentials.
+/// `(score, every role, the roles the founder messages, the roles it starts)`.
+type FounderRow = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+const FOUNDER_ROWS: [FounderRow; 4] = [
+    ("slp", &["supervisor", "lead", "peer"], &["lead"], &["lead"]),
+    ("lead-peer", &["lead", "peer"], &["peer"], &["peer"]),
+    ("council", &["chair", "member"], &["member"], &["member"]),
+    (
+        "advisor",
+        &["principal", "advisor"],
+        &["advisor"],
+        &["advisor"],
+    ),
+];
+
+#[test]
+fn each_shipped_score_founds_a_team_whose_founder_row_holds() {
+    let home = Home::new();
+    for (score, roles, messages, starts) in FOUNDER_ROWS {
+        home.ok(&["team", "found", score]);
+        for role in roles {
+            let said = home.refused(&[
+                "send",
+                "--team",
+                score,
+                "--to",
+                role,
+                "--client-id",
+                role,
+                "hello",
+            ]);
+            // A route the score allows reaches nobody yet: no worker holds the role.
+            let want = if messages.contains(role) {
+                "unknown_recipient"
+            } else {
+                "route_not_allowed"
+            };
+            assert!(said.contains(want), "{score}: message {role}: {said}");
+            let said = home.refused(&["start", "--team", score, role]);
+            let want = if starts.contains(role) {
+                "does not start workers yet"
+            } else {
+                "start_not_allowed"
+            };
+            assert!(said.contains(want), "{score}: start {role}: {said}");
+        }
+    }
+}
