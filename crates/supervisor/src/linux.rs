@@ -9,6 +9,7 @@ use std::fs;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
+use std::sync::OnceLock;
 
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal};
@@ -54,11 +55,11 @@ impl Pinned {
             return Ok(None);
         };
         let text = String::from_utf8_lossy(&raw);
-        let (start, session, alive) = parse_stat(&text).ok_or_else(|| {
+        let (ticks, session, alive) = parse_stat(&text).ok_or_else(|| {
             io::Error::other(format!("unexpected /proc/{}/stat: {text}", self.pid))
         })?;
         Ok(Some(Facts {
-            start,
+            start: (boot()? << TICK_BITS) | (ticks & ((1 << TICK_BITS) - 1)),
             session,
             uid,
             alive,
@@ -104,6 +105,25 @@ impl Pinned {
     }
 }
 
+/// Bits of a start time that hold the ticks since boot: 2^40 ticks at 100 a second is 349 years.
+const TICK_BITS: u32 = 40;
+
+/// 23 bits of this boot's id, put above the ticks of every start time: ticks count from each
+/// boot, so without them a pid and start recorded before a reboot could name a process after
+/// it. Two boots share the bits once in eight million. The result stays below 2^63, so the
+/// store keeps it as a positive integer.
+fn boot() -> io::Result<u64> {
+    static BOOT: OnceLock<u64> = OnceLock::new();
+    if let Some(boot) = BOOT.get() {
+        return Ok(*boot);
+    }
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let hex: String = id.chars().filter(char::is_ascii_hexdigit).take(6).collect();
+    let bits = u64::from_str_radix(&hex, 16)
+        .map_err(|e| io::Error::other(format!("unexpected boot id {id}: {e}")))?;
+    Ok(*BOOT.get_or_init(|| bits >> 1))
+}
+
 /// The pids of this user's processes.
 pub(crate) fn own_pids() -> io::Result<Vec<u32>> {
     let uid = rustix::process::getuid().as_raw();
@@ -139,7 +159,15 @@ fn parse_stat(stat: &str) -> Option<(u64, u32, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_stat;
+    use super::{Pinned, TICK_BITS, boot, parse_stat};
+
+    #[test]
+    fn a_start_carries_the_boot_and_fits_the_store() {
+        let pinned = Pinned::open(std::process::id()).unwrap().unwrap();
+        let start = pinned.facts().unwrap().unwrap().start;
+        assert_eq!(start >> TICK_BITS, boot().unwrap());
+        assert!(i64::try_from(start).is_ok());
+    }
 
     #[test]
     fn a_name_with_spaces_and_parentheses_does_not_shift_the_fields() {

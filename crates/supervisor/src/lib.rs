@@ -38,10 +38,12 @@ pub const WORKER_ENV: &str = "DESCANT_WORKER";
 /// moment to end.
 const SWEEP_WAIT: Duration = Duration::from_secs(2);
 
-/// One process across time. A pid alone is reused; a pid with its start time is not.
+/// One process across time. A pid alone is reused; a pid with its start time is not, unless
+/// the system runs through all its pids within one tick of the start time's clock.
 ///
-/// `start` is what the system reports: clock ticks since boot on Linux, microseconds since the
-/// epoch on macOS. It is compared, never read as a time.
+/// `start` is compared, never read as a time. On macOS it is microseconds since the epoch. On
+/// Linux it is the clock ticks since boot (100 a second) with bits of the boot's id above them,
+/// so that a pid and start recorded before a reboot do not name a process after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Identity {
     pub pid: u32,
@@ -112,8 +114,9 @@ pub fn start(mut command: Command, tag: &str) -> io::Result<Worker> {
     let leader = match leader {
         Ok(leader) => leader,
         Err(e) => {
-            let _ = kill_group(child.id());
-            let _ = child.wait();
+            if kill_leader(&mut child).is_ok() {
+                let _ = child.wait();
+            }
             return Err(e);
         }
     };
@@ -135,6 +138,16 @@ pub fn start(mut command: Command, tag: &str) -> io::Result<Worker> {
         rustix::io::ioctl_fionbio(stdin, true)?;
     }
     Ok(worker)
+}
+
+/// Kills the group of `child`, which this process started and has not reaped, so that its pid
+/// still names its group; or, if that fails, `child` alone. An error means `child` may still run
+/// and must not be waited for.
+fn kill_leader(child: &mut Child) -> io::Result<()> {
+    if let Err(group) = kill_group(child.id()) {
+        child.kill().map_err(|_| group)?;
+    }
+    Ok(())
 }
 
 /// Sends `SIGKILL` to the process group `pgid`. Only for a group whose leader this process
@@ -283,10 +296,7 @@ impl Worker {
     /// inner one: the sweep may have left a process running.
     fn kill_all(&mut self) -> io::Result<io::Result<()>> {
         self.input = Input::Broken;
-        // The leader is not reaped yet, so its pid still names this worker's group.
-        if let Err(group) = kill_group(self.recorded.leader.pid) {
-            self.child.kill().map_err(|_| group)?;
-        }
+        kill_leader(&mut self.child)?;
         let swept = sweep(std::slice::from_ref(&self.recorded));
         Ok(swept.map(drop).map_err(io::Error::other))
     }

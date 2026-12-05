@@ -247,7 +247,8 @@ The guard has three layers:
 
 `supervisor` starts each worker in its own process group with the arguments `agents` gives,
 writes to its input only through a bounded queue with a timeout, records its pid with the
-process start time. Each worker starts in a new session (`setsid`), and every process of it
+process start time (on Linux with bits of the boot id, since its start times count from each
+boot; the pair names one process unless the system runs through all its pids within one tick). Each worker starts in a new session (`setsid`), and every process of it
 carries `DESCANT_WORKER=<worker id>` in its environment. After every stop, and at every daemon
 start, `supervisor` lists the user's processes and kills each one whose environment carries a
 recorded worker id, or whose session id is a recorded worker's session while that worker's
