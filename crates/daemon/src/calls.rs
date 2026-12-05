@@ -130,9 +130,10 @@ fn health(store: &Store) -> Result<Health, StoreError> {
                         .join("; ")
                 ),
                 fix: format!(
-                    "found a new team from a score that checks: `descant score check` on the \
-                     score `{}` it was founded from shows what to change. Team `{}` cannot \
-                     decide any call, and stays listed here until teams can be closed",
+                    "the findings above are of the score text the team keeps, by line and \
+                     column; correct them in a copy of score `{}`, check it with `descant score \
+                     check <file>`, and found a new team from it. Team `{}` cannot decide any \
+                     call, and stays listed here until teams can be closed",
                     team.score, team.name
                 ),
             }),
