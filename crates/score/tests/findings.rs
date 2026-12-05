@@ -153,3 +153,55 @@ fn a_role_started_only_by_an_unreachable_role_is_unreachable_too() {
     // Neither peer nor helper can exist, so only lead could start them.
     assert_eq!(found[1].alternatives, ["may_start of `lead`"]);
 }
+
+#[test]
+fn a_name_listed_twice_is_reported_at_each_place() {
+    let text = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmay_message = [\"ghost\", \"ghost\"]\n";
+    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(
+        said[0].starts_with("4:16: role `lead` may message `ghost`, which"),
+        "{said:#?}"
+    );
+    assert!(
+        said[1].starts_with("4:25: `ghost` is listed twice in `may_message`"),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn a_badly_named_role_is_still_read_for_its_own_findings() {
+    let text = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\n[roles.\"Bad\"]\nbogus = 1\n";
+    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(
+        said[0].starts_with("4:8: `Bad` is not a role name"),
+        "{said:#?}"
+    );
+    assert!(
+        said[1].starts_with("5:1: unknown key `bogus` in role `Bad`"),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn a_description_must_be_text() {
+    let text = "descant_score = 1\ndescription = { work = 1 }\nfounder = \"lead\"\n[roles.lead]\n";
+    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
+    assert_eq!(
+        said,
+        ["2:15: `description` is text, in quotes"],
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn the_participant_limit_decides_which_roles_can_exist() {
+    let text = "descant_score = 1\nfounder = \"lead\"\n[limits]\nmax_participants = 1\n[roles.lead]\nmay_start = [\"peer\"]\n[roles.peer]\n";
+    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with("7:8: no participant can ever hold role `peer`"),
+        "{said:#?}"
+    );
+}

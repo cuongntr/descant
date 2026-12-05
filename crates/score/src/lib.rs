@@ -131,6 +131,15 @@ impl<'t> Reader<'t> {
         self.unknown_keys(top, TOP_KEYS, "the score");
 
         self.format_version(top);
+        if let Some(item) = top.get("description")
+            && item.as_str().is_none()
+        {
+            self.find(
+                item.span(),
+                "`description` is text, in quotes".into(),
+                Vec::new(),
+            );
+        }
         let founder = self.founder(top);
         let max_participants = self.limits(top);
         let roles = self.roles(top);
@@ -146,7 +155,7 @@ impl<'t> Reader<'t> {
         };
         let role_names: Vec<String> = roles.keys().map(ToString::to_string).collect();
         // The roles that could start an unreachable one: those that can themselves exist.
-        let starters: Vec<String> = reachable(&founder, &roles)
+        let starters: Vec<String> = reachable(&founder, &roles, max_participants)
             .iter()
             .map(|role| format!("may_start of `{role}`"))
             .collect();
@@ -324,32 +333,38 @@ impl<'t> Reader<'t> {
         };
         for (text, item) in table.iter() {
             let key_span = table.get_key_value(text).and_then(|(k, _)| k.span());
-            let Some(name) = RoleName::new(text) else {
-                self.find(key_span, bad_name(text), Vec::new());
-                continue;
-            };
-            if let Some(span) = key_span.clone() {
-                self.spans.role.insert(name.clone(), span);
+            let name = RoleName::new(text);
+            match (&name, key_span.clone()) {
+                (None, span) => self.find(span, bad_name(text), Vec::new()),
+                (Some(name), Some(span)) => {
+                    self.spans.role.insert(name.clone(), span);
+                }
+                (Some(_), None) => {}
             }
             let Some(declared) = item.as_table_like() else {
-                self.find(key_span, format!("role `{name}` is a table"), Vec::new());
+                self.find(key_span, format!("role `{text}` is a table"), Vec::new());
                 continue;
             };
-            let role = self.role(&name, declared);
-            roles.insert(name, role);
+            // A badly named role is still read, for its own findings; it joins no score.
+            let role = self.role(text, name.as_ref(), declared);
+            if let Some(name) = name {
+                roles.insert(name, role);
+            }
         }
         roles
     }
 
-    fn role(&mut self, name: &RoleName, table: &dyn TableLike) -> Role {
-        self.unknown_keys(table, ROLE_KEYS, &format!("role `{name}`"));
+    /// Reads a role's table. `name` is `None` when `label` is not a valid role name: its
+    /// findings are still reported, and nothing about it is kept for `domain`'s problems.
+    fn role(&mut self, label: &str, name: Option<&RoleName>, table: &dyn TableLike) -> Role {
+        self.unknown_keys(table, ROLE_KEYS, &format!("role `{label}`"));
         let mut role = Role {
             may_message: self.route(name, Route::Message, table.get_key_value("may_message")),
             may_start: self.route(name, Route::Start, table.get_key_value("may_start")),
             ..Role::default()
         };
         if let Some(item) = table.get("max_instances") {
-            if let Some(span) = item.span() {
+            if let (Some(name), Some(span)) = (name, item.span()) {
                 self.spans.max_instances.insert(name.clone(), span);
             }
             role.max_instances = self.count(item, "`max_instances`").unwrap_or(1);
@@ -360,7 +375,7 @@ impl<'t> Reader<'t> {
                 Some("allow") => role.permissions = Permissions::Allow,
                 _ => self.find(
                     item.span(),
-                    format!("unknown `permissions` for role `{name}`"),
+                    format!("unknown `permissions` for role `{label}`"),
                     strings(&["refuse", "allow"]),
                 ),
             }
@@ -375,7 +390,7 @@ impl<'t> Reader<'t> {
                 ),
                 _ => self.find(
                     item.span(),
-                    format!("unknown `isolation` for role `{name}`"),
+                    format!("unknown `isolation` for role `{label}`"),
                     strings(&["none"]),
                 ),
             }
@@ -385,7 +400,7 @@ impl<'t> Reader<'t> {
 
     fn route(
         &mut self,
-        role: &RoleName,
+        role: Option<&RoleName>,
         route: Route,
         entry: Option<(&Key, &Item)>,
     ) -> std::collections::BTreeSet<RoleName> {
@@ -403,7 +418,15 @@ impl<'t> Reader<'t> {
         };
         for value in array {
             if let Some(name) = self.role_name(Some(value), value.span(), "each entry") {
-                if let Some(span) = value.span() {
+                if names.contains(&name) {
+                    self.find(
+                        value.span(),
+                        format!("`{name}` is listed twice in `{}`", key.get()),
+                        Vec::new(),
+                    );
+                    continue;
+                }
+                if let (Some(role), Some(span)) = (role, value.span()) {
                     self.spans
                         .entry
                         .insert((role.clone(), route, name.clone()), span);

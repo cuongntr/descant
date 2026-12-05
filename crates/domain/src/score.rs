@@ -107,7 +107,7 @@ pub enum Problem {
         name: RoleName,
     },
     /// No participant could ever hold the role: it is not the founder's, and no role that
-    /// can come to exist may start it.
+    /// can come to exist may start it within the team's participant limit.
     Unreachable(RoleName),
     /// A role allows no instance.
     NoInstances(RoleName),
@@ -160,8 +160,10 @@ impl Score {
                 }
             }
         }
-        if roles.contains_key(&founder) {
-            let reachable = reachable(&founder, &roles);
+        // With no place at all, that is the one problem; every role being unreachable says
+        // nothing more.
+        if roles.contains_key(&founder) && max_participants > 0 {
+            let reachable = reachable(&founder, &roles, max_participants);
             for role in roles.keys().filter(|role| !reachable.contains(*role)) {
                 problems.insert(Problem::Unreachable(role.clone()));
             }
@@ -215,17 +217,34 @@ impl Score {
     }
 }
 
-/// The roles that can come to exist: the founder's, and every role a reachable role may start.
+/// The roles that can come to exist in a team of at most `max_participants`: the founder's,
+/// and every role a reachable role may start. A role `d` starts away from the founder needs a
+/// participant in each role on the way, so `d + 1` places.
 #[must_use]
-pub fn reachable(founder: &RoleName, roles: &BTreeMap<RoleName, Role>) -> BTreeSet<RoleName> {
-    let mut seen = BTreeSet::from([founder.clone()]);
-    let mut todo = vec![founder.clone()];
-    while let Some(role) = todo.pop() {
-        for started in roles.get(&role).into_iter().flat_map(|r| &r.may_start) {
-            if roles.contains_key(started) && seen.insert(started.clone()) {
-                todo.push(started.clone());
+pub fn reachable(
+    founder: &RoleName,
+    roles: &BTreeMap<RoleName, Role>,
+    max_participants: u32,
+) -> BTreeSet<RoleName> {
+    let mut seen = BTreeSet::new();
+    if max_participants == 0 {
+        return seen;
+    }
+    seen.insert(founder.clone());
+    // Breadth first, so each role is reached first at its shortest distance.
+    let mut frontier = vec![founder.clone()];
+    let mut places = 1;
+    while !frontier.is_empty() && places < max_participants {
+        places += 1;
+        let mut next = Vec::new();
+        for role in &frontier {
+            for started in roles.get(role).into_iter().flat_map(|r| &r.may_start) {
+                if roles.contains_key(started) && seen.insert(started.clone()) {
+                    next.push(started.clone());
+                }
             }
         }
+        frontier = next;
     }
     seen
 }
@@ -267,7 +286,7 @@ mod tests {
                 },
             ),
         ]);
-        let problems = Score::new(name("lead"), 0, roles).unwrap_err();
+        let problems = Score::new(name("lead"), 8, roles.clone()).unwrap_err();
         assert_eq!(
             problems,
             [
@@ -278,8 +297,16 @@ mod tests {
                 },
                 Problem::Unreachable(name("lonely")),
                 Problem::NoInstances(name("lonely")),
-                Problem::NoParticipants,
             ]
+        );
+        // With no place at all, no role is called unreachable on top.
+        let problems = Score::new(name("lead"), 0, roles).unwrap_err();
+        assert!(problems.contains(&Problem::NoParticipants), "{problems:?}");
+        assert!(
+            !problems
+                .iter()
+                .any(|p| matches!(p, Problem::Unreachable(_))),
+            "{problems:?}"
         );
     }
 
@@ -294,6 +321,29 @@ mod tests {
         assert!(score.may_start(&name("b"), &name("c")));
         assert!(score.may_message(&name("c"), &name("a")));
         assert!(!score.may_message(&name("a"), &name("c")));
+    }
+
+    #[test]
+    fn a_role_further_than_the_participant_limit_is_unreachable() {
+        let roles = || {
+            BTreeMap::from([
+                (name("a"), role(&[], &["b"])),
+                (name("b"), role(&[], &["c"])),
+                (name("c"), role(&[], &[])),
+            ])
+        };
+        assert!(Score::new(name("a"), 3, roles()).is_ok());
+        assert_eq!(
+            Score::new(name("a"), 2, roles()).unwrap_err(),
+            [Problem::Unreachable(name("c"))]
+        );
+        assert_eq!(
+            Score::new(name("a"), 1, roles()).unwrap_err(),
+            [
+                Problem::Unreachable(name("b")),
+                Problem::Unreachable(name("c"))
+            ]
+        );
     }
 
     #[test]
