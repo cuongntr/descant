@@ -345,8 +345,9 @@ role, which lists the roles it `may_message` and `may_start` and sets `max_insta
 1), `permissions` (default `refuse`) and `isolation` (default `none`). A role name is lowercase
 letters, digits and `-`, starting with a letter, so it never reads as a participant id. Work
 rules will live in a `work` table, of the score or of a role; Phase 1 reports one as a finding
-naming it. A role no participant can ever hold (not the founder's, and not started by any role
-that can exist) is a finding. The shipped scores are in `scores/` and embedded in the binary.
+naming it. A role no participant can ever hold is a finding, of one of two kinds judged apart: no
+chain of `may_start` from the founder reaches it (the fix is a route), or the shortest chain needs
+more places than `max_participants` (the fix is the limit). The shipped scores are in `scores/` and embedded in the binary.
 
 ### Shipped scores
 

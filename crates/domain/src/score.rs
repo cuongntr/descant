@@ -106,9 +106,17 @@ pub enum Problem {
         /// The name that is not a role.
         name: RoleName,
     },
-    /// No participant could ever hold the role: it is not the founder's, and no role that
-    /// can come to exist may start it within the team's participant limit.
+    /// No participant could ever hold the role: it is not the founder's, and no chain of starts
+    /// from the founder reaches it.
     Unreachable(RoleName),
+    /// A chain of starts reaches the role, but the shortest needs more places than the team
+    /// allows.
+    BeyondLimit {
+        /// The role.
+        role: RoleName,
+        /// The places the shortest chain needs, the founder's included.
+        places: u32,
+    },
     /// A role allows no instance.
     NoInstances(RoleName),
     /// The team allows no participant.
@@ -160,17 +168,27 @@ impl Score {
                 }
             }
         }
-        // With no place at all, or a founder's role that allows no instance, that is the one
-        // problem; every other role being unreachable follows from it and says nothing more.
-        let founder_exists = roles.get(&founder).is_some_and(|r| r.max_instances > 0);
-        if founder_exists && max_participants > 0 {
-            let reachable = distances(&founder, &roles, max_participants);
-            // A role with no instance has that problem already; it is not reported twice.
-            let unreachable = roles
-                .iter()
-                .filter(|(role, r)| r.max_instances > 0 && !reachable.contains_key(*role));
-            for (role, _) in unreachable {
-                problems.insert(Problem::Unreachable(role.clone()));
+        // Routes and the limit are judged apart, each as if the other were right, so that
+        // fixing one problem never reveals another that was there all along. A role with no
+        // instance has that problem already and is not reported again.
+        if roles.contains_key(&founder) {
+            let reached = distances(&founder, &roles);
+            for (role, declared) in &roles {
+                if declared.max_instances == 0 || *role == founder {
+                    continue;
+                }
+                match reached.get(role) {
+                    None => {
+                        problems.insert(Problem::Unreachable(role.clone()));
+                    }
+                    Some(starts) if max_participants > 0 && starts + 1 > max_participants => {
+                        problems.insert(Problem::BeyondLimit {
+                            role: role.clone(),
+                            places: starts + 1,
+                        });
+                    }
+                    Some(_) => {}
+                }
             }
         }
         if problems.is_empty() {
@@ -222,26 +240,22 @@ impl Score {
     }
 }
 
-/// The roles that can come to exist in a team of at most `max_participants`, each with the
-/// fewest starts it takes from the founder. A role `d` starts away needs a participant in each
-/// role on the way, so `d + 1` places; a role that allows no instance never exists, so it
-/// starts no one.
+/// Every role a chain of starts reaches from the founder, with the fewest starts it takes.
+/// The founder's role counts as held, whatever its own count says (that is a problem of its
+/// own); any other role that allows no instance never exists, so it starts no one. A role `d`
+/// starts away needs a participant in each role on the way, so `d + 1` places.
 #[must_use]
-pub fn distances(
-    founder: &RoleName,
-    roles: &BTreeMap<RoleName, Role>,
-    max_participants: u32,
-) -> BTreeMap<RoleName, u32> {
+pub fn distances(founder: &RoleName, roles: &BTreeMap<RoleName, Role>) -> BTreeMap<RoleName, u32> {
     let mut seen = BTreeMap::new();
-    let exists = |role: &RoleName| roles.get(role).is_some_and(|r| r.max_instances > 0);
-    if max_participants == 0 || !exists(founder) {
+    if !roles.contains_key(founder) {
         return seen;
     }
     seen.insert(founder.clone(), 0);
+    let exists = |role: &RoleName| roles.get(role).is_some_and(|r| r.max_instances > 0);
     // Breadth first, so each role is reached first at its fewest starts.
     let mut frontier = vec![founder.clone()];
     let mut starts = 0;
-    while !frontier.is_empty() && starts + 1 < max_participants {
+    while !frontier.is_empty() {
         starts += 1;
         let mut next = Vec::new();
         for role in &frontier {
@@ -307,13 +321,13 @@ mod tests {
                 Problem::NoInstances(name("lonely")),
             ]
         );
-        // With no place at all, no role is called unreachable on top.
+        // With no place at all, no role is called beyond the limit on top.
         let problems = Score::new(name("lead"), 0, roles).unwrap_err();
         assert!(problems.contains(&Problem::NoParticipants), "{problems:?}");
         assert!(
             !problems
                 .iter()
-                .any(|p| matches!(p, Problem::Unreachable(_))),
+                .any(|p| matches!(p, Problem::BeyondLimit { .. })),
             "{problems:?}"
         );
     }
@@ -332,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn a_role_further_than_the_participant_limit_is_unreachable() {
+    fn a_role_further_than_the_participant_limit_is_beyond_it() {
         let roles = || {
             BTreeMap::from([
                 (name("a"), role(&[], &["b"])),
@@ -341,16 +355,17 @@ mod tests {
             ])
         };
         assert!(Score::new(name("a"), 3, roles()).is_ok());
+        let beyond = |role: &str, places| Problem::BeyondLimit {
+            role: name(role),
+            places,
+        };
         assert_eq!(
             Score::new(name("a"), 2, roles()).unwrap_err(),
-            [Problem::Unreachable(name("c"))]
+            [beyond("c", 3)]
         );
         assert_eq!(
             Score::new(name("a"), 1, roles()).unwrap_err(),
-            [
-                Problem::Unreachable(name("b")),
-                Problem::Unreachable(name("c"))
-            ]
+            [beyond("b", 2), beyond("c", 3)]
         );
     }
 

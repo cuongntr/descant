@@ -160,27 +160,21 @@ impl<'t> Reader<'t> {
             },
         };
         let role_names: Vec<String> = roles.keys().map(ToString::to_string).collect();
-        // The roles that could start an unreachable one: those that can exist with a place
-        // left for what they start. With none, the limit is what must change.
-        let starters: Vec<String> = distances(&founder, &roles, max_participants)
-            .into_iter()
-            .filter(|(_, starts)| starts + 2 <= max_participants)
-            .map(|(role, _)| format!("may_start of `{role}`"))
+        // The roles that could start an unreachable one: those a chain of starts reaches.
+        let starters: Vec<String> = distances(&founder, &roles)
+            .into_keys()
+            .map(|role| format!("may_start of `{role}`"))
             .collect();
-        let starters = if starters.is_empty() {
-            vec![format!(
-                "a `max_participants` above {max_participants}, in `[limits]`"
-            )]
-        } else {
-            starters
-        };
         self.orphan_routes(&roles, &role_names);
         match Score::new(founder, max_participants, roles) {
             Ok(score) if self.findings.is_empty() => return Ok(score),
             Ok(_) => {}
             Err(problems) => {
                 for problem in problems {
-                    let unreachable = matches!(problem, Problem::Unreachable(_));
+                    let unreachable = matches!(
+                        problem,
+                        Problem::Unreachable(_) | Problem::BeyondLimit { .. }
+                    );
                     let undefined_founder = matches!(problem, Problem::UndefinedFounder(_));
                     if guessed && (unreachable || undefined_founder) {
                         continue;
@@ -514,9 +508,20 @@ impl<'t> Reader<'t> {
                 spans.role.get(name).cloned(),
                 format!(
                     "no participant can ever hold role `{name}`: the founder does not take it and \
-                     no role that can exist may start it with a place left in the team"
+                     no chain of may_start from the founder reaches it"
                 ),
                 starters.to_vec(),
+            ),
+            Problem::BeyondLimit { role, places } => (
+                spans.role.get(role).cloned(),
+                format!(
+                    "role `{role}` takes {} starts from the founder, so {places} places, more \
+                     than `max_participants` allows",
+                    places - 1
+                ),
+                vec![format!(
+                    "`max_participants = {places}` or more, in `[limits]`"
+                )],
             ),
             Problem::NoInstances(name) => (
                 spans

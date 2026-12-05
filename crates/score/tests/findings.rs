@@ -196,17 +196,6 @@ fn a_description_must_be_text() {
 }
 
 #[test]
-fn the_participant_limit_decides_which_roles_can_exist() {
-    let text = "descant_score = 1\nfounder = \"lead\"\n[limits]\nmax_participants = 1\n[roles.lead]\nmay_start = [\"peer\"]\n[roles.peer]\n";
-    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
-    assert_eq!(said.len(), 1, "{said:#?}");
-    assert!(
-        said[0].starts_with("7:8: no participant can ever hold role `peer`"),
-        "{said:#?}"
-    );
-}
-
-#[test]
 fn a_badly_named_role_with_no_instance_has_both_findings() {
     let text =
         "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\n[roles.\"Bad\"]\nmax_instances = 0\n";
@@ -223,12 +212,73 @@ fn a_badly_named_role_with_no_instance_has_both_findings() {
 }
 
 #[test]
-fn a_founder_role_with_no_instance_gives_no_advice_about_the_limit() {
-    let text = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmax_instances = 0\nmay_start = [\"peer\"]\n[roles.peer]\n";
+fn the_participant_limit_decides_which_roles_can_exist() {
+    let text = "descant_score = 1\nfounder = \"lead\"\n[limits]\nmax_participants = 1\n[roles.lead]\nmay_start = [\"peer\"]\n[roles.peer]\n";
+    let found = findings(text);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let said = found[0].to_string();
+    assert!(
+        said.starts_with("7:8: role `peer` takes 1 starts from the founder, so 2 places"),
+        "{said}"
+    );
+    assert_eq!(
+        found[0].alternatives,
+        ["`max_participants = 2` or more, in `[limits]`"]
+    );
+}
+
+#[test]
+fn a_missing_route_and_a_route_beyond_the_limit_are_told_apart() {
+    let text = "descant_score = 1\nfounder = \"a\"\n[limits]\nmax_participants = 2\n[roles.a]\nmay_start = [\"b\"]\n[roles.b]\nmay_start = [\"c\"]\n[roles.c]\n[roles.lost]\n";
+    let found = findings(text);
+    let said: Vec<String> = found.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    // c has a route but needs a third place: the limit is the fix.
+    assert!(
+        said[0].starts_with("9:8: role `c` takes 2 starts from the founder, so 3 places"),
+        "{said:#?}"
+    );
+    assert_eq!(
+        found[0].alternatives,
+        ["`max_participants = 3` or more, in `[limits]`"]
+    );
+    // lost has no route at all: a route is the fix, from any role a chain reaches.
+    assert!(
+        said[1].starts_with("10:8: no participant can ever hold role `lost`"),
+        "{said:#?}"
+    );
+    assert_eq!(
+        found[1].alternatives,
+        ["may_start of `a`", "may_start of `b`", "may_start of `c`"]
+    );
+}
+
+#[test]
+fn a_founder_role_with_no_instance_still_has_its_routes_judged() {
+    let text = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmax_instances = 0\nmay_start = [\"peer\"]\n[roles.peer]\n[roles.lost]\n";
     let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
-    assert_eq!(said.len(), 1, "{said:#?}");
+    assert_eq!(said.len(), 2, "{said:#?}");
     assert!(
         said[0].starts_with("4:17: role `lead` allows no instance"),
         "{said:#?}"
+    );
+    assert!(
+        said[1].starts_with("7:8: no participant can ever hold role `lost`"),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn a_badly_named_roles_routes_are_checked_too() {
+    let text = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\n[roles.\"Bad\"]\nmay_message = [\"ghost\", \"lead\"]\n";
+    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(
+        said[0].starts_with("4:8: `Bad` is not a role name"),
+        "{said:#?}"
+    );
+    assert_eq!(
+        said[1],
+        "5:16: role `Bad` may message `ghost`, which the score does not define (valid: lead)"
     );
 }
