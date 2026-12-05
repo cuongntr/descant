@@ -60,7 +60,7 @@ fn stand_in() {
             let leader = worker.recorded().leader;
             std::fs::write(
                 out.unwrap().with_extension("leader"),
-                format!("{} {}", leader.pid, leader.start),
+                format!("{} {} {}", leader.pid, leader.start, leader.boot),
             )
             .unwrap();
             // Killed here, never stopping its worker.
@@ -296,8 +296,8 @@ fn a_recorded_pid_that_names_another_process_now_is_never_killed() {
     let before = Recorded {
         tag: tag(),
         leader: Identity {
-            pid: now.pid,
             start: now.start - 1,
+            ..now
         },
     };
     // Its session is the test's, not one the record names; the sweep must not take the pid
@@ -325,8 +325,8 @@ fn a_reused_session_leader_pid_leaves_that_session_alone() {
     let before = Recorded {
         tag: tag(),
         leader: Identity {
-            pid: now.pid,
             start: now.start - 1,
+            ..now
         },
     };
     assert_eq!(descant_supervisor::sweep(&[before]).unwrap(), []);
@@ -341,17 +341,23 @@ fn an_orphan_of_a_killed_daemon_is_found_and_killed() {
     // Until the leader is known, the worker's processes are found by their tag.
     let mut cleanup = SweptAtEnd(Recorded {
         tag: tag.clone(),
-        leader: Identity { pid: 0, start: 0 },
+        leader: Identity {
+            pid: 0,
+            ..identity(std::process::id())
+        },
     });
     let mut daemon = stand_in_command("daemon", Some(&out));
     daemon.arg(format!("tag={tag}"));
     let mut daemon = Started(daemon.spawn().unwrap());
     let family = members(&wait_for(&out));
     let leader = wait_for(&out.with_extension("leader"));
-    let (pid, start) = leader.split_once(' ').unwrap();
+    let [pid, start, boot] = leader.split(' ').collect::<Vec<_>>()[..] else {
+        panic!("{leader}");
+    };
     let leader = Identity {
         pid: pid.parse().unwrap(),
         start: start.parse().unwrap(),
+        boot: boot.parse().unwrap(),
     };
     let family: Vec<Identity> = family.iter().map(|(_, pid)| identity(*pid)).collect();
     let recorded = Recorded { tag, leader };
@@ -391,4 +397,36 @@ fn a_session_whose_leader_is_gone_is_not_taken_for_the_workers() {
     };
     assert_eq!(descant_supervisor::sweep(&[record]).unwrap(), []);
     assert!(running(member));
+}
+
+#[test]
+fn a_record_from_another_boot_names_no_process() {
+    // The same pid and start, in a session the record would name, but from before a reboot.
+    let stranger = Started(stand_in_command("child-session", None).spawn().unwrap());
+    let now = identity(stranger.0.id());
+    let pid = rustix::process::Pid::from_child(&stranger.0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rustix::process::getsid(Some(pid)).ok() != Some(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "the stranger never led a session"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let before = Recorded {
+        tag: tag(),
+        leader: Identity {
+            boot: now.boot ^ 1,
+            ..now
+        },
+    };
+    assert_eq!(descant_supervisor::sweep(&[before]).unwrap(), []);
+    assert!(running(now));
+    // The same record from this boot is the worker's.
+    let this_boot = Recorded {
+        tag: tag(),
+        leader: now,
+    };
+    assert_eq!(descant_supervisor::sweep(&[this_boot]).unwrap(), [now]);
+    assert!(gone(now));
 }

@@ -86,6 +86,13 @@ impl Pinned {
     }
 }
 
+/// This boot, as Linux names it. Start times here are microseconds since the epoch, which
+/// already differ from boot to boot, so one value serves every boot.
+#[allow(clippy::unnecessary_wraps)] // the same signature as on Linux
+pub(crate) fn boot() -> io::Result<u128> {
+    Ok(0)
+}
+
 /// The pids of this user's processes.
 pub(crate) fn own_pids() -> io::Result<Vec<u32>> {
     let uid = rustix::process::getuid().as_raw();

@@ -38,16 +38,17 @@ pub const WORKER_ENV: &str = "DESCANT_WORKER";
 /// moment to end.
 const SWEEP_WAIT: Duration = Duration::from_secs(2);
 
-/// One process across time. A pid alone is reused; a pid with its start time is not, unless
-/// the system runs through all its pids within one tick of the start time's clock.
+/// One process across time. A pid alone is reused; a pid with its start time, in one boot, is
+/// not, unless the system runs through all its pids within one tick of the start time's clock.
 ///
-/// `start` is compared, never read as a time. On macOS it is microseconds since the epoch. On
-/// Linux it is the clock ticks since boot (100 a second) with bits of the boot's id above them,
-/// so that a pid and start recorded before a reboot do not name a process after it.
+/// `start` is compared, never read as a time: on Linux the clock ticks since boot (100 a
+/// second), on macOS microseconds since the epoch. `boot` is the Linux boot id, since ticks
+/// count from each boot; on macOS it is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Identity {
     pub pid: u32,
     pub start: u64,
+    pub boot: u128,
 }
 
 /// What the daemon keeps of a worker so it can find its processes again, after a stop or after
@@ -69,9 +70,11 @@ pub fn identity_of(pid: u32) -> io::Result<Option<Identity>> {
     let Some(pinned) = os::Pinned::open(pid)? else {
         return Ok(None);
     };
+    let boot = os::boot()?;
     Ok(pinned.facts()?.map(|facts| Identity {
         pid,
         start: facts.start,
+        boot,
     }))
 }
 
@@ -141,13 +144,13 @@ pub fn start(mut command: Command, tag: &str) -> io::Result<Worker> {
 }
 
 /// Kills the group of `child`, which this process started and has not reaped, so that its pid
-/// still names its group; or, if that fails, `child` alone. An error means `child` may still run
-/// and must not be waited for.
+/// still names its group; then `child` itself, since the group's signal succeeds when it
+/// reaches any one process of the group. An error means `child` may still run and must not be
+/// waited for.
 fn kill_leader(child: &mut Child) -> io::Result<()> {
-    if let Err(group) = kill_group(child.id()) {
-        child.kill().map_err(|_| group)?;
-    }
-    Ok(())
+    let _ = kill_group(child.id());
+    // Succeeds on a child that has ended and is not reaped yet.
+    child.kill()
 }
 
 /// Sends `SIGKILL` to the process group `pgid`. Only for a group whose leader this process
@@ -292,7 +295,8 @@ impl Worker {
         status
     }
 
-    /// Kills the group, then sweeps. The outer error: the leader could not be signalled. The
+    /// Kills the group and the leader, then sweeps. The outer error: the leader could not be
+    /// signalled. The
     /// inner one: the sweep may have left a process running.
     fn kill_all(&mut self) -> io::Result<io::Result<()>> {
         self.input = Input::Broken;
@@ -384,13 +388,24 @@ fn wait_writable(stdin: &ChildStdin, left: Duration) -> io::Result<()> {
 /// When a process could not be read or signalled, or processes of the workers kept appearing;
 /// the sweep goes on past each such process, and the error lists them with what was killed.
 pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
+    let boot = match os::boot() {
+        Ok(boot) => boot,
+        Err(e) => {
+            return Err(SweepError {
+                killed: Vec::new(),
+                failures: vec![e],
+            });
+        }
+    };
+    // Every process of a worker recorded in another boot ended with that boot.
+    let workers: Vec<&Recorded> = workers.iter().filter(|w| w.leader.boot == boot).collect();
     let me = std::process::id();
     let deadline = Instant::now() + SWEEP_WAIT;
     let mut killed = Vec::new();
     let mut seen = HashSet::new();
     let mut failures = Vec::new();
     // Decided once, while the leaders that prove them are still there: the sweep kills them.
-    let sessions = sessions_of(workers, &mut failures);
+    let sessions = sessions_of(&workers, &mut failures);
     // A process this user started before every worker cannot be one of theirs.
     let first_start = workers.iter().map(|w| w.leader.start).min();
     loop {
@@ -403,7 +418,7 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
         };
         let mut found = false;
         for pid in pids.into_iter().filter(|pid| *pid != me) {
-            match kill_if_theirs(pid, workers, &sessions, first_start) {
+            match kill_if_theirs(pid, &workers, &sessions, first_start) {
                 Ok(Some(identity)) => {
                     found = true;
                     if seen.insert(identity) {
@@ -435,7 +450,7 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
 /// Kills `pid` if it belongs to one of `workers`, and returns what it was.
 fn kill_if_theirs(
     pid: u32,
-    workers: &[Recorded],
+    workers: &[&Recorded],
     sessions: &[u32],
     first_start: Option<u64>,
 ) -> io::Result<Option<Identity>> {
@@ -474,11 +489,12 @@ fn kill_if_theirs(
     Ok(Some(Identity {
         pid,
         start: facts.start,
+        boot: os::boot()?,
     }))
 }
 
 /// The session ids that are the workers'.
-fn sessions_of(workers: &[Recorded], failures: &mut Vec<io::Error>) -> Vec<u32> {
+fn sessions_of(workers: &[&Recorded], failures: &mut Vec<io::Error>) -> Vec<u32> {
     let mut sessions = Vec::new();
     for worker in workers {
         match session_is_theirs(&worker.leader) {

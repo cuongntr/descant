@@ -59,7 +59,7 @@ impl Pinned {
             io::Error::other(format!("unexpected /proc/{}/stat: {text}", self.pid))
         })?;
         Ok(Some(Facts {
-            start: (boot()? << TICK_BITS) | (ticks & ((1 << TICK_BITS) - 1)),
+            start: ticks,
             session,
             uid,
             alive,
@@ -105,23 +105,20 @@ impl Pinned {
     }
 }
 
-/// Bits of a start time that hold the ticks since boot: 2^40 ticks at 100 a second is 349 years.
-const TICK_BITS: u32 = 40;
-
-/// 23 bits of this boot's id, put above the ticks of every start time: ticks count from each
-/// boot, so without them a pid and start recorded before a reboot could name a process after
-/// it. Two boots share the bits once in eight million. The result stays below 2^63, so the
-/// store keeps it as a positive integer.
-fn boot() -> io::Result<u64> {
-    static BOOT: OnceLock<u64> = OnceLock::new();
+/// This boot's id. Start times count clock ticks from each boot, so they name a process only
+/// within one boot.
+pub(crate) fn boot() -> io::Result<u128> {
+    static BOOT: OnceLock<u128> = OnceLock::new();
     if let Some(boot) = BOOT.get() {
         return Ok(*boot);
     }
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-    let hex: String = id.chars().filter(char::is_ascii_hexdigit).take(6).collect();
-    let bits = u64::from_str_radix(&hex, 16)
-        .map_err(|e| io::Error::other(format!("unexpected boot id {id}: {e}")))?;
-    Ok(*BOOT.get_or_init(|| bits >> 1))
+    let hex: String = id.chars().filter(char::is_ascii_hexdigit).collect();
+    let boot = u128::from_str_radix(&hex, 16)
+        .ok()
+        .filter(|_| hex.len() == 32)
+        .ok_or_else(|| io::Error::other(format!("unexpected boot id {id}")))?;
+    Ok(*BOOT.get_or_init(|| boot))
 }
 
 /// The pids of this user's processes.
@@ -159,14 +156,13 @@ fn parse_stat(stat: &str) -> Option<(u64, u32, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pinned, TICK_BITS, boot, parse_stat};
+    use super::{boot, parse_stat};
 
     #[test]
-    fn a_start_carries_the_boot_and_fits_the_store() {
-        let pinned = Pinned::open(std::process::id()).unwrap().unwrap();
-        let start = pinned.facts().unwrap().unwrap().start;
-        assert_eq!(start >> TICK_BITS, boot().unwrap());
-        assert!(i64::try_from(start).is_ok());
+    fn the_boot_is_read_whole_and_stays_the_same() {
+        let first = boot().unwrap();
+        assert_ne!(first, 0);
+        assert_eq!(boot().unwrap(), first);
     }
 
     #[test]
