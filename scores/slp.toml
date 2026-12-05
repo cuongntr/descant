@@ -1,0 +1,21 @@
+# Supervisor, lead and peers. The Human founds the team as the supervisor, starts one lead, and
+# the lead starts up to four peers. The supervisor talks only to the lead.
+descant_score = 1
+description = "Supervisor, lead and peers"
+founder = "supervisor"
+
+[limits]
+max_participants = 8
+
+[roles.supervisor]
+may_message = ["lead"]
+may_start = ["lead"]
+
+[roles.lead]
+max_instances = 1
+may_message = ["supervisor", "peer"]
+may_start = ["peer"]
+
+[roles.peer]
+max_instances = 4
+may_message = ["lead", "peer"]

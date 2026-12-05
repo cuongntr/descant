@@ -1,0 +1,13 @@
+descant_score = 1
+founder = "lead"
+colour = "blue"
+
+[roles.lead]
+may_message = ["peer", "reviewer"]
+may_start = ["peer"]
+
+[roles.peer]
+may_message = ["lead"]
+
+[roles.auditor]
+may_message = ["lead"]

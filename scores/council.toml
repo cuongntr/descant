@@ -1,0 +1,16 @@
+# A chair and members who deliberate. The Human founds the team as the chair and starts up to
+# five members; members talk to the chair and to each other.
+descant_score = 1
+description = "A chair and a council of members"
+founder = "chair"
+
+[limits]
+max_participants = 8
+
+[roles.chair]
+may_message = ["member"]
+may_start = ["member"]
+
+[roles.member]
+max_instances = 5
+may_message = ["chair", "member"]

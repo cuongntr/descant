@@ -27,6 +27,11 @@ enum Command {
         #[command(subcommand)]
         action: DaemonAction,
     },
+    /// Check score files.
+    Score {
+        #[command(subcommand)]
+        action: ScoreAction,
+    },
     /// Send a mail as the Human.
     Send {
         /// The team; may be left out when exactly one team is open.
@@ -40,6 +45,16 @@ enum Command {
         client_id: String,
         /// The mail's text.
         body: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ScoreAction {
+    /// Report every finding of each file, with its line and the valid alternatives.
+    Check {
+        /// The score files.
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
     },
 }
 
@@ -67,8 +82,15 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<(), String> {
+    if let Command::Score {
+        action: ScoreAction::Check { files },
+    } = &command
+    {
+        return score_check(files);
+    }
     let state = StateDir::from_env().map_err(|e| e.to_string())?;
     match command {
+        Command::Score { .. } => unreachable!("answered above, without the state directory"),
         Command::Daemon { action } => match action {
             DaemonAction::Start => daemon::start(&state),
             DaemonAction::Stop => daemon::stop(&state),
@@ -98,5 +120,40 @@ fn run(command: Command) -> Result<(), String> {
             }
             Ok(())
         }
+    }
+}
+
+/// Prints each file's findings as `path:line:column: message (valid: ...)`, or that it is
+/// clean; fails when any file has a finding.
+fn score_check(files: &[std::path::PathBuf]) -> Result<(), String> {
+    let mut found = 0;
+    for file in files {
+        let shown = file.display();
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) => {
+                println!("{shown}: cannot read: {e}");
+                found += 1;
+                continue;
+            }
+        };
+        match descant_score::check(&text) {
+            Ok(score) => println!(
+                "{shown}: ok ({} roles; the founder takes `{}`)",
+                score.roles().len(),
+                score.founder()
+            ),
+            Err(findings) => {
+                found += findings.len();
+                for finding in findings {
+                    println!("{shown}:{finding}");
+                }
+            }
+        }
+    }
+    match found {
+        0 => Ok(()),
+        1 => Err("1 finding".into()),
+        n => Err(format!("{n} findings")),
     }
 }

@@ -339,6 +339,15 @@ Human's configuration file, `config.toml` in the configuration directory, not th
 `score check` reports every finding at once with its line and the valid names; unknown keys,
 including Phase 2's work rules, are findings.
 
+The file's layout, accepted by the owner on 2026-12-05: top-level `descant_score`, `description`,
+`founder`, a `[limits]` table (`max_participants`, default 8) and one `[roles.<name>]` table per
+role, which lists the roles it `may_message` and `may_start` and sets `max_instances` (default
+1), `permissions` (default `refuse`) and `isolation` (default `none`). A role name is lowercase
+letters, digits and `-`, starting with a letter, so it never reads as a participant id. Work
+rules will live in a `work` table, of the score or of a role; Phase 1 reports one as a finding
+naming it. A role no participant can ever hold (not the founder's, and not started by any role
+that can exist) is a finding. The shipped scores are in `scores/` and embedded in the binary.
+
 ### Shipped scores
 
 Accepted by the owner (brief, decision 4). "Messages" means may send mail to; each

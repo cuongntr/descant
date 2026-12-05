@@ -1,0 +1,15 @@
+# A lead and peers. The Human founds the team as the lead and starts up to four peers.
+descant_score = 1
+description = "A lead and peers"
+founder = "lead"
+
+[limits]
+max_participants = 8
+
+[roles.lead]
+may_message = ["peer"]
+may_start = ["peer"]
+
+[roles.peer]
+max_instances = 4
+may_message = ["lead", "peer"]

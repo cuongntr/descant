@@ -243,6 +243,7 @@ dependencies = [
  "descant-client",
  "descant-daemon",
  "descant-protocol",
+ "descant-score",
  "serde_json",
  "tempfile",
 ]
@@ -295,6 +296,10 @@ dependencies = [
 [[package]]
 name = "descant-score"
 version = "0.0.0"
+dependencies = [
+ "descant-domain",
+ "toml_edit",
+]
 
 [[package]]
 name = "descant-store"

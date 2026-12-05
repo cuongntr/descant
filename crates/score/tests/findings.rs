@@ -1,0 +1,155 @@
+//! What `score check` reports: every finding at once, each at its line, with the valid
+//! alternatives (AC-008).
+
+use descant_score::{Finding, check};
+
+fn fixture(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn findings(text: &str) -> Vec<Finding> {
+    check(text).expect_err("findings")
+}
+
+fn lines(found: &[Finding]) -> Vec<usize> {
+    found.iter().map(|f| f.line).collect()
+}
+
+#[test]
+fn ac_008_three_findings_each_with_its_line_and_alternatives() {
+    let found = findings(&fixture("ac-008.toml"));
+    assert_eq!(lines(&found), [3, 6, 12], "{found:#?}");
+
+    assert!(
+        found[0].message.contains("unknown key `colour`"),
+        "{}",
+        found[0]
+    );
+    assert_eq!(
+        found[0].alternatives,
+        ["descant_score", "description", "founder", "limits", "roles"]
+    );
+
+    assert!(found[1].message.contains("`reviewer`"), "{}", found[1]);
+    assert_eq!(found[1].column, 24, "{}", found[1]);
+    assert_eq!(found[1].alternatives, ["auditor", "lead", "peer"]);
+
+    assert!(found[2].message.contains("role `auditor`"), "{}", found[2]);
+    assert!(
+        found[2].message.contains("no participant can ever hold"),
+        "{}",
+        found[2]
+    );
+    // Only roles that can exist could start it: lead, and peer, which lead starts.
+    assert_eq!(
+        found[2].alternatives,
+        ["may_start of `lead`", "may_start of `peer`"]
+    );
+}
+
+#[test]
+fn a_work_rules_key_is_a_finding_naming_it() {
+    let found = findings(&fixture("work-rules.toml"));
+    assert_eq!(lines(&found), [4, 9], "{found:#?}");
+    for finding in &found {
+        assert!(
+            finding.message.contains("`work` declares work rules"),
+            "{finding}"
+        );
+        assert!(finding.message.contains("Phase 2"), "{finding}");
+    }
+}
+
+#[test]
+fn a_finding_reads_as_line_column_message_and_alternatives() {
+    let found = findings(&fixture("ac-008.toml"));
+    assert_eq!(
+        found[1].to_string(),
+        "6:24: role `lead` may message `reviewer`, which the score does not define \
+         (valid: auditor, lead, peer)"
+    );
+}
+
+#[test]
+fn every_kind_of_finding_is_reported_at_once() {
+    let text = r#"descant_score = 2
+founder = "Boss"
+
+[limits]
+max_participants = 0
+max_teams = 3
+
+[roles.lead]
+max_instances = "two"
+permissions = "maybe"
+isolation = "worktree"
+may_start = "peer"
+
+[roles.Peer]
+
+[roles.idle]
+max_instances = 0
+may_start = ["idle"]
+"#;
+    let found = findings(text);
+    let said: Vec<String> = found.iter().map(ToString::to_string).collect();
+    let expect = [
+        "1:17: this Descant reads score format 1",
+        "2:11: `Boss` is not a role name",
+        "5:20: the team allows no participant",
+        "6:1: unknown key `max_teams` in `limits` (valid: max_participants)",
+        "9:17: `max_instances` is a whole number",
+        "10:15: unknown `permissions` for role `lead` (valid: refuse, allow)",
+        "11:13: isolation `worktree` comes in a later phase; Phase 1 has `none` (valid: none)",
+        "12:13: `may_start` is a list of role names",
+        "14:8: `Peer` is not a role name",
+        "17:17: role `idle` allows no instance",
+    ];
+    assert_eq!(said.len(), expect.len(), "{said:#?}");
+    for (got, want) in said.iter().zip(expect) {
+        assert!(got.starts_with(want), "{got}\n  should start with\n{want}");
+    }
+}
+
+#[test]
+fn a_file_that_is_not_toml_is_one_finding_at_its_line() {
+    let found = findings("descant_score = 1\nfounder = \"lead\n");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].line, 2);
+    assert!(
+        found[0].message.starts_with("not valid TOML"),
+        "{}",
+        found[0]
+    );
+}
+
+#[test]
+fn missing_format_and_founder_are_findings_at_the_top() {
+    let found = findings("[roles.lead]\n");
+    let said: Vec<String> = found.iter().map(ToString::to_string).collect();
+    assert_eq!(found.len(), 2, "{said:#?}");
+    assert!(said.iter().all(|f| f.starts_with("1:1:")), "{said:#?}");
+    assert!(said[0].contains("descant_score = 1"), "{said:#?}");
+    assert!(said[1].contains("founder"), "{said:#?}");
+}
+
+#[test]
+fn an_undefined_founder_names_the_roles() {
+    let found = findings("descant_score = 1\nfounder = \"boss\"\n[roles.lead]\n");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!((found[0].line, found[0].column), (2, 11));
+    assert_eq!(found[0].alternatives, ["lead"]);
+}
+
+#[test]
+fn a_role_started_only_by_an_unreachable_role_is_unreachable_too() {
+    let found = findings(&fixture("unreachable-chain.toml"));
+    assert_eq!(lines(&found), [7, 10], "{found:#?}");
+    assert!(found[0].message.contains("role `peer`"), "{}", found[0]);
+    assert!(found[1].message.contains("role `helper`"), "{}", found[1]);
+    // Neither peer nor helper can exist, so only lead could start them.
+    assert_eq!(found[1].alternatives, ["may_start of `lead`"]);
+}

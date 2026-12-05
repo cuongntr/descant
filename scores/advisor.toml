@@ -1,0 +1,16 @@
+# A principal and one advisor. The Human founds the team as the principal and starts the
+# advisor; they talk only to each other.
+descant_score = 1
+description = "A principal and one advisor"
+founder = "principal"
+
+[limits]
+max_participants = 8
+
+[roles.principal]
+may_message = ["advisor"]
+may_start = ["advisor"]
+
+[roles.advisor]
+max_instances = 1
+may_message = ["principal"]

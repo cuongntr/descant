@@ -1,0 +1,10 @@
+descant_score = 1
+founder = "lead"
+
+[roles.lead]
+may_message = ["peer"]
+
+[roles.peer]
+may_start = ["helper"]
+
+[roles.helper]

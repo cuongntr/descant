@@ -16,6 +16,7 @@ clap = { version = "4", features = ["derive"] }
 descant-client = { path = "../client" }
 descant-daemon = { path = "../daemon" }
 descant-protocol = { path = "../protocol" }
+descant-score = { path = "../score" }
 
 [dev-dependencies]
 serde_json = "1"
