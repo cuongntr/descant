@@ -83,9 +83,9 @@ impl Pinned {
         ))
     }
 
-    /// Sends `SIGKILL` through the pin. `start` is not needed here: the pin is the check.
-    pub fn kill(&self, _start: u64) -> io::Result<()> {
-        match rustix::process::pidfd_send_signal(&self.fd, Signal::KILL) {
+    /// Sends `signal` through the pin. `start` is not needed here: the pin is the check.
+    pub fn signal(&self, _start: u64, signal: Signal) -> io::Result<()> {
+        match rustix::process::pidfd_send_signal(&self.fd, signal) {
             Ok(()) | Err(Errno::SRCH) => Ok(()),
             Err(e) => Err(e.into()),
         }

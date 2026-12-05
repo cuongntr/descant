@@ -20,6 +20,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
+use rustix::process::Signal;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -33,9 +34,8 @@ mod procargs;
 /// The environment variable every process of a worker carries; its value is the worker's tag.
 pub const WORKER_ENV: &str = "DESCANT_WORKER";
 
-/// How long [`sweep`] lists processes again while it still finds some of the workers' alive: a
-/// process of a worker may start another while it is being killed, and a killed process takes a
-/// moment to end.
+/// How long [`sweep`] lists processes again while each listing still finds one of the workers'
+/// it has not stopped: a process may start another just before it is stopped.
 const SWEEP_WAIT: Duration = Duration::from_secs(2);
 
 /// One process across time. A pid alone is reused; a pid with its start time, in one boot, is
@@ -162,7 +162,7 @@ fn kill_group(pgid: u32) -> io::Result<()> {
     else {
         return Ok(());
     };
-    match rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL) {
+    match rustix::process::kill_process_group(pgid, Signal::KILL) {
         Ok(()) | Err(Errno::SRCH) => Ok(()),
         Err(e) => Err(e.into()),
     }
@@ -371,43 +371,46 @@ fn wait_writable(stdin: &ChildStdin, left: Duration) -> io::Result<()> {
 /// Kills every process of this user that belongs to one of `workers`, and returns them.
 ///
 /// A process belongs to a worker when it carries the worker's tag in its environment, or when
-/// it is in the worker's session while the worker's leader is still there to prove the session
-/// is the worker's ([`session_is_theirs`]). A process that both started its own session and
+/// it is in the worker's session and the worker's leader is still there to prove that session
+/// is the worker's ([`leader_present`]). A process that both started its own session and
 /// cleared its environment escapes; that is a worker working around Descant on purpose (brief,
 /// decision 3).
+///
+/// The sweep stops every process of the workers (`SIGSTOP`) before it kills any, listing the
+/// processes again until a listing finds none it has not stopped, for at most [`SWEEP_WAIT`]. A
+/// stopped process starts no other, and a stopped leader is still there to prove its session at
+/// every listing. Then it kills them all.
 ///
 /// This process is never killed. A daemon started from inside a worker would carry its tag and
 /// its session; the processes above it that do are the worker's, and are killed.
 ///
 /// Called after every stop, and at every daemon start with every recorded worker: a recorded
-/// leader found in the result was an orphan of a killed daemon. The processes are listed again
-/// until a listing finds none of the workers' still alive, for at most [`SWEEP_WAIT`].
+/// leader found in the result was an orphan of a killed daemon. A worker recorded in another
+/// boot is not looked for: its processes ended with that boot.
 ///
 /// # Errors
 ///
 /// When a process could not be read or signalled, or processes of the workers kept appearing;
 /// the sweep goes on past each such process, and the error lists them with what was killed.
 pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
+    let mut failures = Vec::new();
     let boot = match os::boot() {
         Ok(boot) => boot,
         Err(e) => {
+            failures.push(e);
             return Err(SweepError {
                 killed: Vec::new(),
-                failures: vec![e],
+                failures,
             });
         }
     };
-    // Every process of a worker recorded in another boot ended with that boot.
     let workers: Vec<&Recorded> = workers.iter().filter(|w| w.leader.boot == boot).collect();
-    let me = std::process::id();
-    let deadline = Instant::now() + SWEEP_WAIT;
-    let mut killed = Vec::new();
-    let mut seen = HashSet::new();
-    let mut failures = Vec::new();
-    // Decided once, while the leaders that prove them are still there: the sweep kills them.
-    let sessions = sessions_of(&workers, &mut failures);
     // A process this user started before every worker cannot be one of theirs.
     let first_start = workers.iter().map(|w| w.leader.start).min();
+    let me = std::process::id();
+    let deadline = Instant::now() + SWEEP_WAIT;
+    let mut stopped = Vec::new();
+    let mut seen = HashSet::new();
     loop {
         let pids = match os::own_pids() {
             Ok(pids) => pids,
@@ -416,29 +419,38 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
                 break;
             }
         };
-        let mut found = false;
+        let mut new = false;
         for pid in pids.into_iter().filter(|pid| *pid != me) {
-            match kill_if_theirs(pid, &workers, &sessions, first_start) {
-                Ok(Some(identity)) => {
-                    found = true;
-                    if seen.insert(identity) {
-                        killed.push(identity);
+            match find(pid, &workers, first_start, boot) {
+                Ok(Some((identity, pinned))) if seen.insert(identity) => {
+                    match pinned.signal(identity.start, Signal::STOP) {
+                        Ok(()) => {
+                            stopped.push((identity, pinned));
+                            new = true;
+                        }
+                        Err(e) => failures.push(e),
                     }
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(e) => failures.push(e),
             }
         }
-        if !found {
+        if !new {
             break;
         }
         if Instant::now() > deadline {
             failures.push(io::Error::other(
-                "processes of the worker were still alive at the end of the sweep",
+                "processes of the worker kept appearing until the end of the sweep",
             ));
             break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut killed = Vec::new();
+    for (identity, pinned) in stopped {
+        match pinned.signal(identity.start, Signal::KILL) {
+            Ok(()) => killed.push(identity),
+            Err(e) => failures.push(e),
+        }
     }
     if failures.is_empty() {
         Ok(killed)
@@ -447,31 +459,39 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
     }
 }
 
-/// Kills `pid` if it belongs to one of `workers`, and returns what it was.
-fn kill_if_theirs(
+/// The process `pid`, pinned, if it belongs to one of `workers`.
+fn find(
     pid: u32,
     workers: &[&Recorded],
-    sessions: &[u32],
     first_start: Option<u64>,
-) -> io::Result<Option<Identity>> {
+    boot: u128,
+) -> io::Result<Option<(Identity, os::Pinned)>> {
     let Some(pinned) = os::Pinned::open(pid)? else {
         return Ok(None);
     };
     // Read through the pin: whatever the pid named when it was listed, these are the facts of
-    // the process the signal would reach.
+    // the process a signal would reach.
     let Some(facts) = pinned.facts()? else {
         return Ok(None);
     };
     if !facts.alive || facts.uid != rustix::process::getuid().as_raw() {
         return Ok(None);
     }
-    let mut theirs = sessions.contains(&facts.session);
+    let identity = Identity {
+        pid,
+        start: facts.start,
+        boot,
+    };
+    // Its session was read above; the leader looked for now was there then too.
+    if let Some(worker) = workers.iter().find(|w| w.leader.pid == facts.session)
+        && leader_present(&worker.leader)?
+    {
+        return Ok(Some((identity, pinned)));
+    }
     for worker in workers {
-        if theirs {
-            break;
-        }
-        theirs = match pinned.carries(WORKER_ENV, &worker.tag)? {
-            Some(carries) => carries,
+        match pinned.carries(WORKER_ENV, &worker.tag)? {
+            Some(true) => return Ok(Some((identity, pinned))),
+            Some(false) => {}
             // Its environment cannot be read (a process may forbid it): one that started after
             // a worker might be the worker's, so it is reported, not passed over in silence.
             None if first_start.is_some_and(|first| facts.start >= first) => {
@@ -480,44 +500,20 @@ fn kill_if_theirs(
                 )));
             }
             None => return Ok(None),
-        };
-    }
-    if !theirs {
-        return Ok(None);
-    }
-    pinned.kill(facts.start)?;
-    Ok(Some(Identity {
-        pid,
-        start: facts.start,
-        boot: os::boot()?,
-    }))
-}
-
-/// The session ids that are the workers'.
-fn sessions_of(workers: &[&Recorded], failures: &mut Vec<io::Error>) -> Vec<u32> {
-    let mut sessions = Vec::new();
-    for worker in workers {
-        match session_is_theirs(&worker.leader) {
-            Ok(true) => sessions.push(worker.leader.pid),
-            Ok(false) => {}
-            Err(e) => failures.push(e),
         }
     }
-    sessions
+    Ok(None)
 }
 
-/// Whether the session named by `leader`'s pid is the worker's: only while the recorded leader
-/// is still there, running or not yet reaped, with its start time.
+/// Whether the recorded leader is still there, running or not yet reaped, with its start time.
 ///
-/// While the leader is there its pid, which is the session's id, names nothing else. Once it is
-/// gone, the id may have been given to a new session, and its processes are not the worker's,
-/// so a worker whose leader is gone is found by its tag alone. A stop reaps the leader only
-/// after its sweep, so the session always counts there.
-///
-/// The decision holds for one sweep, which kills the leader: the id stays the worker's while
-/// any process of its session lives, and could name a new session within the sweep's
-/// [`SWEEP_WAIT`] only if all of them ended and the system's pids came round to it in that time.
-fn session_is_theirs(leader: &Identity) -> io::Result<bool> {
+/// A worker's leader started its session, so the session's id is its pid. While the leader is
+/// there that pid names nothing else and no other session can have that id; a process read in
+/// a session of that id while the leader is there is in the worker's session. Once the leader is
+/// gone the id may be given to a new session, so a worker whose leader is gone is found by its
+/// tag alone. A stop reaps the leader only after its sweep, and the sweep stops a leader before
+/// it kills it, so within a sweep the leader stays there.
+fn leader_present(leader: &Identity) -> io::Result<bool> {
     let Some(pinned) = os::Pinned::open(leader.pid)? else {
         return Ok(false);
     };

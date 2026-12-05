@@ -73,13 +73,13 @@ impl Pinned {
         ))
     }
 
-    /// Sends `SIGKILL` if the process still started at `start`.
-    pub fn kill(&self, start: u64) -> io::Result<()> {
+    /// Sends `signal` if the process still started at `start`.
+    pub fn signal(&self, start: u64, signal: Signal) -> io::Result<()> {
         match bsd_info(self.pid) {
             Some(info) if start_of(&info) == start => {}
             _ => return Ok(()),
         }
-        match rustix::process::kill_process(self.pid, Signal::KILL) {
+        match rustix::process::kill_process(self.pid, signal) {
             Ok(()) | Err(Errno::SRCH) => Ok(()),
             Err(e) => Err(e.into()),
         }

@@ -255,7 +255,9 @@ start, `supervisor` lists the user's processes and kills each one whose environm
 recorded worker id, or whose session id is a recorded worker's session while that worker's
 leader is still there (running, or not yet reaped) to prove the session is not a newer one under
 a reused pid (`/proc` on Linux, `proc_listallpids`, `proc_pidinfo` and `KERN_PROCARGS2` on
-macOS), one by one. A stop sweeps before it reaps the leader, so there the session always
+macOS), one by one: it stops each of them first (`SIGSTOP`), listing again until it finds none
+it has not stopped, then kills them all, so none starts another meanwhile and a leader stays
+there to prove its session. A stop sweeps before it reaps the leader, so there the session always
 counts; after a daemon kill, a worker whose leader is gone is found by its id alone. A process
 whose environment cannot be read and that started after a worker is reported, not passed over.
 A descendant that both starts its own session and clears its environment escapes; that is a
