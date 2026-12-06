@@ -154,13 +154,13 @@ release package; check 4 in the pi package.
 - depends: WP-011, WP-005
 - risk: contract
 
-### WP-014 — Status and the waiting view
+### WP-014 — Status, the waiting view and closing a team
 
-- outcome: `descant status` lists teams, participants with their isolation level, open mail with its state and redelivered mark, refusals, and every waiting item with its reason and acting party
-- acceptance: AC-002 with all three agents in one team; AC-022; AC-023; AC-012; AC-014 for `start` and `status`; AC-021
-- reads: design.md#waiting-view, design.md#one-binary-several-roles
+- outcome: `descant status` lists teams, participants with their isolation level, open mail with its state and redelivered mark, refusals, and every waiting item with its reason and acting party; `descant team close` (`team.close`, the Human only) stops a team's workers, after which the team takes no call, and `status` and `health` no longer report it as open, so a team whose kept score no longer checks can be put away
+- acceptance: AC-002 with all three agents in one team; AC-022; AC-023; AC-012; AC-014 for `start` and `status`; AC-021; a closed team refuses every call within it and leaves `health` passing, its record and mail kept; a worker calling `team.close` is refused with `not_registered`
+- reads: design.md#waiting-view, design.md#one-binary-several-roles, design.md#control-methods, design.md#data-model-and-migration
 - depends: WP-012, WP-013
-- risk: none
+- risk: data
 
 ### WP-018 — Terminal view
 
