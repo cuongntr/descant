@@ -78,7 +78,7 @@ pub enum Call {
     Send(Authenticated<SendArgs>),
     /// Starts a worker for a role, as the score allows. Answered with [`StartResult`]. An
     /// allowed start is answered [`rpc_error::METHOD_NOT_FOUND`] until the daemon starts workers
-    /// (FEAT-002/WP-010).
+    /// (FEAT-002/WP-019).
     #[serde(rename = "start")]
     Start(Authenticated<StartArgs>),
 }
@@ -258,7 +258,7 @@ pub struct Health {
     /// Every team the store holds.
     pub teams: Vec<TeamHealth>,
     /// Every coding agent Descant can run as a worker. Empty until the first one is supported
-    /// (FEAT-002/WP-010).
+    /// (FEAT-002/WP-019).
     pub agents: Vec<AgentHealth>,
 }
 

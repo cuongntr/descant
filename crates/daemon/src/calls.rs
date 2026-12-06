@@ -109,7 +109,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
 
 /// `health`: the daemon itself, and each team whose score no longer checks. A team is decided
 /// by the score text it keeps, so a newer Descant that reads that text differently leaves the
-/// team unable to decide anything. No agent is supported yet (FEAT-002/WP-010).
+/// team unable to decide anything. No agent is supported yet (FEAT-002/WP-020).
 fn health(store: &Store) -> Result<Health, StoreError> {
     let mut teams = Vec::new();
     for team in store.teams()? {

@@ -2,7 +2,7 @@
 //! participant from the credential and decided by the team's score, against the design's table
 //! of the shipped scores (AC-007), with each refusal in the team's record.
 //!
-//! Workers are not started yet (WP-010), so the test writes them into the store with their
+//! Workers are not started yet (WP-019), so the test writes them into the store with their
 //! credentials before the daemon starts, as the daemon will when it starts one. The daemon runs
 //! in this test binary (`common`).
 

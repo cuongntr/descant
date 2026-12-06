@@ -358,6 +358,10 @@ A score declares roles, `may_message`, `may_start`, per-role `max_instances` and
 (`refuse` or `allow`), team `limits`, the role the founding participant takes, and per-role
 `isolation` (only `none` in Phase 1). Which coding agent and model plays each role comes from the
 Human's configuration file, `config.toml` in the configuration directory, not the score.
+Its layout, accepted by the owner on 2026-12-07: a `[workers]` table sets the `agent` and
+`model` of every role, and a `[workers.roles.<role>]` table sets either for one role name, in
+any team. With no file, or a key left out, a worker runs Claude Code (`claude-code`) with the
+agent's own default model. Unknown keys and agents are findings, reported as a score's are.
 `score check` reports every finding at once with its line and the valid names; unknown keys,
 including Phase 2's work rules, are findings.
 
@@ -395,7 +399,7 @@ route listed is allowed and every other is refused. Every team has at most 8 par
 then on; the daemon checks it again. The team is named after the score, with `-2`, `-3`... when
 that is taken, or as `--name` says; a team name follows the rule of a role name. A score with
 findings or a name malformed or taken is answered with JSON-RPC's invalid-params code, a fault
-of the call rather than a refusal. Until workers start (FEAT-002/WP-010), a start the score
+of the call rather than a refusal. Until workers start (FEAT-002/WP-019), a start the score
 allows is answered as a method not served yet.
 
 `health` answers the daemon's process, version and protocol, each team with what is wrong with

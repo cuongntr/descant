@@ -2,7 +2,7 @@
 type: plan
 status: active
 owner: Repository owner
-summary: Phase 1 core in eighteen work packages, ordered so a Claude Code worker answers the Human's mail end to end by the eleventh, with release artifacts built early.
+summary: Phase 1 core in twenty work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
 feature: FEAT-002
 review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
@@ -106,12 +106,28 @@ release package; check 4 in the pi package.
 - depends: WP-001
 - risk: integration
 
-### WP-010 — Claude Code worker
+### WP-010 — Claude Code event mapping
 
-- outcome: the daemon starts a Claude Code worker for a role, with the agent and model from the Human's configuration, the launch arguments and permission behaviour of the design but not yet Descant's tools (WP-011 adds them), delivers pending mail as one batch, and settles the batch on the turn's end; a worker that stops reading is killed and its batch redelivered
-- acceptance: the daemon killed after the offer, after the write and after the acknowledgement of a worker's mail leaves the state AC-001 names; AC-010 and AC-011 for Claude Code; AC-009's delivery after restart; AC-007's allowed starts; the Claude Code part of AC-024 and AC-025; an independent review of the Claude Code event mapping (D-001); AC-003 and AC-019 for Claude Code, with its `health` row; the transcript tests for Claude Code
-- reads: design.md#workers, design.md#mail-lifecycle, design.md#credentials, ../../research/turn-events-claude-code.md, ../../research/spike-attended-sessions.md
-- depends: WP-007, WP-008, WP-009
+- outcome: `agents` gives a Claude Code worker's launch command, with the agent and model the Human's `config.toml` names for the role and the design's arguments and permission behaviour but not yet Descant's tools (WP-011 adds them), writes a batch as one stream-json user message, and maps the worker's stream to the ends of its turns
+- acceptance: the transcript tests for Claude Code, on streams recorded from the real agent (a completed turn, two turns in one process, an interrupted turn, a refused permission, the process ending mid-turn) and on forged events (a `result` with an error subtype, a duplicate completion, a completion with no turn open); the launch arguments for `refuse` and `allow`; `config.toml` read with its defaults, a per-role choice and its findings; an independent review of the Claude Code event mapping (D-001)
+- reads: design.md#workers, design.md#the-turn-proof, design.md#scores, ../../research/turn-events-claude-code.md, ../../research/spike-attended-sessions.md
+- depends: WP-002, WP-006
+- risk: contract
+
+### WP-019 — Worker runtime
+
+- outcome: the daemon serves `start` and `stop` for workers, starting a Claude Code worker through `supervisor` with WP-010's command and its credential file, delivers pending mail as one batch (offer, write, bind, each committed before the next) and settles it on the mapped end of the turn; a worker that stops reading or exits is killed and its batch redelivered; at start the daemon kills the orphans of a killed daemon and ends their open turns unfinished
+- acceptance: the daemon killed after the offer, after the write and after the acknowledgement of a worker's mail leaves the state AC-001 names; AC-009's delivery after a stop and a start again; AC-007's allowed starts; AC-010 for Claude Code, with a stand-in worker that replays WP-010's recorded streams; AC-011 for Claude Code
+- reads: design.md#workers, design.md#mail-lifecycle, design.md#participants-and-addressing, design.md#credentials, design.md#control-methods
+- depends: WP-007, WP-008, WP-009, WP-010
+- risk: integration
+
+### WP-020 — Claude Code worker against the real agent
+
+- outcome: the real Claude Code runs as a worker under WP-019's runtime, its version is checked against its tested list at start and reported by `health`, and the settings that keep the Human's configuration and sub-agents out are shown to hold
+- acceptance: AC-003 and AC-019 for Claude Code, with its `health` row; the Claude Code part of AC-024 and AC-025, its user configuration in a temporary `CLAUDE_CONFIG_DIR`; a Claude Code worker started by `start` completes a turn on the Human's mail, which is then acknowledged
+- reads: design.md#workers, design.md#control-methods, design.md#verification, ../../research/turn-events-claude-code.md
+- depends: WP-019
 - risk: integration
 
 ### WP-011 — Agent tools over MCP
@@ -119,7 +135,7 @@ release package; check 4 in the pi package.
 - outcome: `descant mcp` serves the tools `team`, `send` and `start` from `protocol`, each call authorized as the participant of its credential file; a Claude Code worker answers the Human's mail through them
 - acceptance: AC-001 in full; the Human sends mail to a started Claude Code worker, which is acknowledged only by the worker's completed turn; the worker's answer appears in `descant inbox` and stays pending; AC-006's refusals returned to a Claude Code worker with the CLI's codes; AC-018's tool part; the Claude Code half of AC-005
 - reads: design.md#agent-tools, design.md#credentials, design.md#enforcement
-- depends: WP-010
+- depends: WP-019
 - risk: auth
 
 ### WP-012 — Codex worker
@@ -127,7 +143,7 @@ release package; check 4 in the pi package.
 - outcome: Codex takes part as a worker over `app-server`, with the design's launch arguments, approval answers and Descant's tools over MCP, and its mail settled only by its completed turn
 - acceptance: AC-010 and AC-011 for Codex; AC-003, AC-019 and its `health` row for Codex; Codex and Claude Code workers exchanging mail both ways; the Codex part of AC-005, AC-006, AC-024 and AC-025; an independent review of the Codex event mapping (D-001); D-001 early check 1 with two agents supervised
 - reads: design.md#workers, design.md#agent-tools, ../../research/turn-events-codex.md, ../../research/spike-attended-sessions.md
-- depends: WP-011
+- depends: WP-011, WP-020
 - risk: integration
 
 ### WP-013 — pi worker and its extension
