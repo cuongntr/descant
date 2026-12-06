@@ -253,9 +253,23 @@ impl std::error::Error for WriteError {}
 pub struct SweepError {
     /// What it killed all the same.
     pub killed: Vec<Identity>,
-    /// Each process it could not read or signal, and a sweep cut off because processes of the
-    /// workers kept appearing.
+    /// What went wrong with the sweep itself or with a process of the workers: the processes
+    /// could not be listed, one could not be read or signalled, the sweep was cut off because
+    /// processes of the workers kept appearing, a leader ended during it.
     pub failures: Vec<io::Error>,
+    /// Processes of this user that started after a worker and whose environment could not be
+    /// read (a process that is not dumpable forbids it), so their tag is unknown: they may be a
+    /// worker's or anyone's. Left as they are, and named here.
+    pub unchecked: Vec<u32>,
+}
+
+impl SweepError {
+    /// Whether everything wrong is processes it could not check: nothing it knew to be a
+    /// worker's escaped it.
+    #[must_use]
+    pub fn only_unchecked(&self) -> bool {
+        self.failures.is_empty()
+    }
 }
 
 impl std::fmt::Display for SweepError {
@@ -264,9 +278,29 @@ impl std::fmt::Display for SweepError {
         for failure in &self.failures {
             write!(f, " {failure};")?;
         }
+        if !self.unchecked.is_empty() {
+            let pids: Vec<String> = self.unchecked.iter().map(ToString::to_string).collect();
+            write!(
+                f,
+                " the environment of process(es) {} cannot be read;",
+                pids.join(", ")
+            )?;
+        }
         Ok(())
     }
 }
+
+/// A process whose environment could not be read: its tag is unknown.
+#[derive(Debug)]
+struct Unreadable(u32);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the environment of process {} cannot be read", self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
 
 impl std::error::Error for SweepError {}
 
@@ -445,6 +479,7 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
     let boot = os::boot().map_err(|e| SweepError {
         killed: Vec::new(),
         failures: vec![e],
+        unchecked: Vec::new(),
     })?;
     let workers: Vec<&Recorded> = workers.iter().filter(|w| w.leader.boot == boot).collect();
     if workers.is_empty() {
@@ -465,10 +500,11 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
         .filter(|leader| leader_present(leader).unwrap_or(false))
         .collect();
     let mut failures = Vec::new();
+    let mut unchecked = Vec::new();
     let deadline = Instant::now() + SWEEP_WAIT;
     let mut stopped: Vec<(Identity, os::Pinned)> = Vec::new();
     let mut seen = HashSet::new();
-    while let Some(found) = search.list(&seen, &mut failures) {
+    while let Some(found) = search.list(&seen, &mut failures, &mut unchecked) {
         let mut new = Vec::new();
         for (identity, pinned) in found {
             seen.insert(identity);
@@ -516,10 +552,16 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
             }
         }
     }
-    if failures.is_empty() {
+    unchecked.sort_unstable();
+    unchecked.dedup();
+    if failures.is_empty() && unchecked.is_empty() {
         Ok(killed)
     } else {
-        Err(SweepError { killed, failures })
+        Err(SweepError {
+            killed,
+            failures,
+            unchecked,
+        })
     }
 }
 
@@ -540,6 +582,7 @@ impl Search<'_> {
         &self,
         seen: &HashSet<Identity>,
         failures: &mut Vec<io::Error>,
+        unchecked: &mut Vec<u32>,
     ) -> Option<Vec<(Identity, os::Pinned)>> {
         let pids = match os::own_pids() {
             Ok(pids) => pids,
@@ -553,7 +596,10 @@ impl Search<'_> {
             match self.find(pid, seen) {
                 Ok(Some(process)) => found.push(process),
                 Ok(None) => {}
-                Err(e) => failures.push(e),
+                Err(e) => match e.get_ref().and_then(|e| e.downcast_ref::<Unreadable>()) {
+                    Some(Unreadable(pid)) => unchecked.push(*pid),
+                    None => failures.push(e),
+                },
             }
         }
         Some(found)
@@ -594,9 +640,7 @@ impl Search<'_> {
             // Its environment cannot be read (a process may forbid it): one that started after
             // a worker might be the worker's, so it is reported, not passed over in silence.
             if facts.start >= self.first_start {
-                return Err(io::Error::other(format!(
-                    "the environment of process {pid} cannot be read"
-                )));
+                return Err(io::Error::other(Unreadable(pid)));
             }
             return Ok(None);
         };

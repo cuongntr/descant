@@ -274,6 +274,7 @@ dependencies = [
  "descant-store",
  "descant-supervisor",
  "getrandom",
+ "rustix",
  "serde_json",
  "sha2",
  "tempfile",

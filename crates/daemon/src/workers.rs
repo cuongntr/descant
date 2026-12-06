@@ -27,7 +27,7 @@ use descant_domain::score::Permissions;
 use descant_domain::turn::AbandonCause;
 use descant_protocol::StateDir;
 use descant_store::{Process, RecordKind, Store, StoreError, Worker};
-use descant_supervisor::{Identity, Recorded};
+use descant_supervisor::{Identity, Recorded, SweepError};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -161,10 +161,74 @@ fn recorded(scope: &str, worker: ParticipantId, process: Process) -> Recorded {
     }
 }
 
-/// Whether the recorded leader still exists: the worker may still run. Once the leader is gone
-/// its session holds nothing the sweep can prove to be the worker's, so a sweep that could not
-/// check some process (an environment it could not read, as a process that is not dumpable
-/// has) is reported and the worker counts as stopped.
+/// What a sweep of a worker left behind.
+#[derive(Debug)]
+enum Left {
+    /// Nothing of the worker's.
+    Nothing,
+    /// Only processes it could not check, which may be anyone's (an environment it could not
+    /// read, as a process that is not dumpable has); the worker counts as stopped, and they
+    /// are named in the team's record. On an ordinary desktop there are such processes at most
+    /// sweeps, so treating them as the worker's would keep it from ever starting again.
+    Unchecked(String),
+    /// Maybe processes of the worker: its leader still runs, or the sweep failed with a
+    /// process it knew to be the worker's, or with itself. The worker stays recorded, without
+    /// a credential, and is swept again before it or the daemon starts.
+    Maybe(String),
+}
+
+impl Left {
+    /// After a sweep that looked for `leader`'s worker.
+    fn after_sweep(swept: Result<(), &SweepError>, leader: Identity) -> Self {
+        match swept {
+            Err(e) if !e.only_unchecked() => Self::Maybe(e.to_string()),
+            _ if leader_remains(leader) => Self::Maybe("its leader still runs".into()),
+            Ok(()) => Self::Nothing,
+            Err(e) => Self::Unchecked(e.to_string()),
+        }
+    }
+
+    /// After `supervisor`'s stop of the worker whose leader is `leader`.
+    fn after_stop(stopped: &std::io::Result<std::process::ExitStatus>, leader: Identity) -> Self {
+        match stopped {
+            Ok(_) => Self::Nothing,
+            Err(e) => match e.get_ref().and_then(|e| e.downcast_ref::<SweepError>()) {
+                Some(sweep) => Self::after_sweep(Err(sweep), leader),
+                // The leader itself could not be killed.
+                None => Self::Maybe(e.to_string()),
+            },
+        }
+    }
+
+    /// Writes the worker's stop, and `why`, as what was left says.
+    fn record(
+        &self,
+        store: &mut Store,
+        team: TeamId,
+        worker: ParticipantId,
+        why: &str,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Nothing => record_stopped(store, team, worker, why),
+            Self::Unchecked(e) => {
+                let why = format!(
+                    "{why}; processes the sweep could not check, which may be anyone's: {e}"
+                );
+                record_stopped(store, team, worker, &why)
+            }
+            Self::Maybe(e) => {
+                store.clear_credential(worker)?;
+                let why = format!(
+                    "{why}; some of its processes may still run ({e}); they are looked for again \
+                     when it or the daemon starts"
+                );
+                store.append_record(team, Some(worker), RecordKind::Stop, &why)
+            }
+        }
+    }
+}
+
+/// Whether the recorded leader still runs, given a moment to end if it was just killed.
 fn leader_remains(leader: Identity) -> bool {
     // A kill takes effect in the process's own time: a leader just killed is given a moment.
     let deadline = std::time::Instant::now() + LEADER_DEATH;
@@ -338,16 +402,28 @@ impl Workers {
             .and_then(|w| w.process);
         if let Some(process) = earlier {
             let earlier = recorded(&self.scope, id, process);
-            let swept = tokio::task::spawn_blocking(move || {
+            let left = tokio::task::spawn_blocking(move || {
                 let swept = descant_supervisor::sweep(std::slice::from_ref(&earlier));
-                (swept, leader_remains(earlier.leader))
+                Left::after_sweep(swept.as_ref().map(|_| ()), earlier.leader)
             })
             .await
             .map_err(|e| e.to_string())?;
-            match swept {
-                (Ok(_), _) => {}
-                (Err(e), true) => return Err(format!("its earlier run still runs: {e}")),
-                (Err(e), false) => eprintln!("descant daemon: worker {}: {e}", id.get()),
+            let team = worker.team;
+            if let Left::Maybe(e) = &left {
+                let refusal = format!("its earlier run may still run: {e}");
+                let why = format!("worker {} did not start: {refusal}", id.get());
+                let _ = self
+                    .writer
+                    .run(move |store| store.append_record(team, Some(id), RecordKind::Stop, &why))
+                    .await;
+                return Err(refusal);
+            }
+            if matches!(left, Left::Unchecked(_)) {
+                let why = format!("worker {}: its earlier run was looked for", id.get());
+                let _ = self
+                    .writer
+                    .run(move |store| left.record(store, team, id, &why))
+                    .await;
             }
         }
 
@@ -595,26 +671,19 @@ impl Task {
     /// whose stop failed stays recorded, without a credential, for a later sweep.
     async fn end(&mut self, (cause, why): Ending) {
         let (id, team) = (self.id, self.team);
-        let mut swept = true;
-        let mut unchecked = None;
+        let mut left = Left::Nothing;
         if let Some(process) = self.process.take() {
             let leader = process.recorded().leader;
             let stopped = tokio::task::spawn_blocking(move || {
-                let stopped = process.stop().map_err(|e| e.to_string());
-                let remains = stopped.is_err() && leader_remains(leader);
-                (stopped, remains)
+                let stopped = process.stop();
+                Left::after_stop(&stopped, leader)
             })
             .await;
-            let (failed, remains) = match stopped {
-                Ok((Ok(_), _)) => (None, false),
-                Ok((Err(e), remains)) => (Some(e), remains),
-                // A panic on the blocking thread dropped the process, which killed it.
-                Err(e) => (Some(e.to_string()), false),
-            };
-            if let Some(e) = failed {
-                eprintln!("descant daemon: stopping worker {}: {e}", id.get());
-                swept = !remains;
-                unchecked = Some(e);
+            // A panic on the blocking thread dropped the process, whose drop kills it, but
+            // what it left is unknown.
+            left = stopped.unwrap_or_else(|e| Left::Maybe(e.to_string()));
+            if !matches!(left, Left::Nothing) {
+                eprintln!("descant daemon: stopping worker {}: {left:?}", id.get());
             }
         }
         let why = format!("worker {} stopped: {why}", id.get());
@@ -623,20 +692,7 @@ impl Task {
             .writer
             .run(move |store| {
                 delivery::abandon(store, team, id, cause)?;
-                if swept {
-                    let why = match unchecked {
-                        Some(e) => format!("{why}; its stop reported: {e}"),
-                        None => why,
-                    };
-                    record_stopped(store, team, id, &why)
-                } else {
-                    store.clear_credential(id)?;
-                    let why = format!(
-                        "{why}; some of its processes may still run, and are looked for again \
-                         when it or the daemon starts"
-                    );
-                    store.append_record(team, Some(id), RecordKind::Stop, &why)
-                }
+                left.record(store, team, id, &why)
             })
             .await;
         if let Some(Err(e)) = written {
@@ -687,31 +743,23 @@ pub(crate) fn reconcile(store: &mut Store, state: &StateDir) -> Result<(), Store
         .iter()
         .filter_map(|worker| Some(recorded(&scope, worker.id, worker.process?)))
         .collect();
-    if !records.is_empty() {
-        match descant_supervisor::sweep(&records) {
-            Ok(killed) if !killed.is_empty() => eprintln!(
-                "descant daemon: killed {} process(es) of workers of a daemon that was killed",
-                killed.len()
-            ),
-            Ok(_) => {}
-            Err(e) => eprintln!("descant daemon: {e}"),
-        }
+    // One sweep for all of them: a failure in it cannot be told to be one worker's.
+    let swept = descant_supervisor::sweep(&records);
+    match &swept {
+        Ok(killed) if !killed.is_empty() => eprintln!(
+            "descant daemon: killed {} process(es) of workers of a daemon that was killed",
+            killed.len()
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!("descant daemon: {e}"),
     }
-    for worker in &running {
-        let id = worker.id.get();
-        let remains = worker
-            .process
-            .is_some_and(|p| leader_remains(recorded(&scope, worker.id, p).leader));
-        if remains {
-            let why = format!(
-                "worker {id} stopped: the daemon started again after it was killed, and its \
-                 process still runs; it is looked for again when it or the daemon starts"
-            );
-            store.append_record(worker.team, Some(worker.id), RecordKind::Stop, &why)?;
-        } else {
-            let why = format!("worker {id} stopped: the daemon started again after it was killed");
-            record_stopped(store, worker.team, worker.id, &why)?;
-        }
+    for (worker, record) in running.iter().filter(|w| w.process.is_some()).zip(&records) {
+        let left = Left::after_sweep(swept.as_ref().map(|_| ()), record.leader);
+        let why = format!(
+            "worker {} stopped: the daemon started again after it was killed",
+            worker.id.get()
+        );
+        left.record(store, worker.team, worker.id, &why)?;
     }
     for turn in store.open_turns()? {
         let worker = turn.participant();
@@ -727,4 +775,69 @@ pub(crate) fn reconcile(store: &mut Store, state: &StateDir) -> Result<(), Store
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A process that does not exist: above every pid Linux and macOS hand out.
+    fn gone() -> Identity {
+        Identity {
+            pid: 0x3fff_fff0,
+            start: 1,
+            boot: 1,
+        }
+    }
+
+    fn running() -> Identity {
+        descant_supervisor::identity_of(std::process::id())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn sweep_error(failures: usize, unchecked: &[u32]) -> SweepError {
+        SweepError {
+            killed: Vec::new(),
+            failures: (0..failures)
+                .map(|_| std::io::Error::other("a process could not be signalled"))
+                .collect(),
+            unchecked: unchecked.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_worker_stays_recorded_only_while_something_of_it_may_run() {
+        let left = |swept: Option<SweepError>, leader| match swept {
+            None => Left::after_sweep(Ok(()), leader),
+            Some(e) => Left::after_sweep(Err(&e), leader),
+        };
+        assert!(matches!(left(None, gone()), Left::Nothing));
+        // Processes it could not check, which may be anyone's: reported, not kept.
+        assert!(matches!(
+            left(Some(sweep_error(0, &[7, 8])), gone()),
+            Left::Unchecked(e) if e.contains("7, 8")
+        ));
+        // A failure of the sweep itself, or with a process it knew to be the worker's.
+        assert!(matches!(
+            left(Some(sweep_error(1, &[7])), gone()),
+            Left::Maybe(_)
+        ));
+        // The leader still runs, whatever the sweep said.
+        assert!(matches!(left(None, running()), Left::Maybe(_)));
+        assert!(matches!(
+            left(Some(sweep_error(0, &[7])), running()),
+            Left::Maybe(_)
+        ));
+        // A stop whose leader could not be killed, and one whose sweep found only strangers.
+        let stop = |e: std::io::Error| Left::after_stop(&Err(e), gone());
+        assert!(matches!(
+            stop(std::io::Error::other("no such process")),
+            Left::Maybe(_)
+        ));
+        assert!(matches!(
+            stop(std::io::Error::other(sweep_error(0, &[9]))),
+            Left::Unchecked(_)
+        ));
+    }
 }

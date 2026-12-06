@@ -26,6 +26,7 @@ tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "signal", "
 
 [dev-dependencies]
 descant-daemon = { path = ".", features = ["crash-points"] }
+rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 
 [lints]

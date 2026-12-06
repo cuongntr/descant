@@ -37,9 +37,43 @@ pub fn run_if_helper() {
     if let Ok(args) = std::env::var(STAND_IN_ENV) {
         stand_in::run(&args);
     }
+    if std::env::var_os(NOT_DUMPABLE_ENV).is_some() {
+        not_dumpable();
+    }
     if let Some(root) = std::env::var_os(HELPER_ENV) {
         descant_daemon::run(&StateDir::at(root)).unwrap();
     }
+}
+
+/// Set when this binary runs as a process of the user that no one may read: [`not_dumpable`].
+const NOT_DUMPABLE_ENV: &str = "DESCANT_TEST_NOT_DUMPABLE";
+
+/// A process of this user whose environment cannot be read, as a browser's sandboxed process:
+/// it makes itself not dumpable, then waits to be killed.
+fn not_dumpable() -> ! {
+    #[cfg(target_os = "linux")]
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// Starts a process of this user whose environment cannot be read, and carries no tag.
+pub fn start_not_dumpable() -> Child {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["daemon_helper", "--exact", "--test-threads=1"])
+        .env(NOT_DUMPABLE_ENV, "1")
+        .env_remove(HELPER_ENV)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Until it has made itself so, its environment can be read.
+    let environ = format!("/proc/{}/environ", child.id());
+    eventually("the process to be not dumpable", || {
+        std::fs::read(&environ).is_err()
+    });
+    child
 }
 
 /// The directory beside the state directory where the stand-in `claude` is, with the Human's
@@ -190,9 +224,14 @@ pub fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 /// (the last again for any later one), each `result_index` set to that batch's index as
 /// Claude Code counts them. `process-ended` ends the process after its lines. A fixture name may
 /// carry a change to its `result` line: `+failed` reports the turn failed (`is_error`, an error
-/// subtype), `+stale` names a turn that is not the open one (its index plus 1000). Two more steps
-/// are no recording: `leave-child` starts a child that keeps the output open and ends the
-/// process, and `flood` writes lines without pause. Two plans are no streams: `mute` never reads
+/// subtype), `+stale` names a turn that is not the open one (its index plus 1000); `~held` waits,
+/// before the `result` line, for the test to [`release`] it; `late-` before the name first
+/// repeats the previous batch's completed `result`, as a duplicate that arrives once the next
+/// turn is open. More steps are no recording: `interrupted-during-output` is assembled from
+/// recorded lines (the start and answer text of `completed`, then the `result` of
+/// `interrupted-before-output`, whose `terminal_reason` is `aborted_streaming`);
+/// `leave-child` starts a child that keeps the output open and ends the process; `flood` writes
+/// lines without pause. Two plans are no streams: `mute` never reads
 /// its input, and `silent` reads it and says nothing. With no model it plays `completed`. A
 /// stand-in whose input ends stays until it is killed.
 ///
@@ -207,6 +246,24 @@ pub mod stand_in {
         env!("CARGO_MANIFEST_DIR"),
         "/../agents/tests/transcripts/claude-code"
     );
+
+    /// The lines of a recorded fixture, or of `interrupted-during-output`, assembled from them.
+    fn fixture_lines(fixture: &str) -> Vec<String> {
+        let read = |name: &str| {
+            std::fs::read_to_string(format!("{TRANSCRIPTS}/{name}.jsonl"))
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        };
+        if fixture == "interrupted-during-output" {
+            let mut lines: Vec<String> = read("completed").into_iter().take(2).collect();
+            lines.push(read("interrupted-before-output")[3].clone());
+            lines
+        } else {
+            read(fixture)
+        }
+    }
 
     pub fn run(args: &str) -> ! {
         let words: Vec<&str> = args.split(' ').collect();
@@ -257,11 +314,32 @@ pub mod stand_in {
                     let _ = writeln!(out, "{{\"type\":\"flood\"}}");
                 }
             }
+            let (step, held) = step
+                .strip_suffix("~held")
+                .map_or((step, false), |step| (step, true));
+            let (step, late) = step
+                .strip_prefix("late-")
+                .map_or((step, false), |step| (step, true));
             let (fixture, change) = step.split_once('+').unwrap_or((step, ""));
-            let text = std::fs::read_to_string(format!("{TRANSCRIPTS}/{fixture}.jsonl")).unwrap();
-            for event in text.lines() {
+            let lines = fixture_lines(fixture);
+            if late {
+                let previous = fixture_lines("completed")[3].replace(
+                    "\"result_index\":0",
+                    &format!("\"result_index\":{}", index.saturating_sub(1)),
+                );
+                writeln!(out, "{previous}").unwrap();
+                out.flush().unwrap();
+            }
+            for event in &lines {
                 let mut event: serde_json::Value = serde_json::from_str(event).unwrap();
                 if event.get("result_index").is_some() {
+                    if held {
+                        out.flush().unwrap();
+                        let go = given.join(format!("{tag}.go{index}"));
+                        while !go.exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    }
                     event["result_index"] = index.into();
                     match change {
                         "failed" => {
@@ -284,6 +362,16 @@ pub mod stand_in {
             std::thread::sleep(std::time::Duration::from_secs(3600));
         }
     }
+}
+
+/// Lets the stand-in of worker `participant` write the `result` of its batch `index`, held by
+/// `~held`.
+pub fn release(state: &StateDir, participant: u64, index: usize) {
+    std::fs::write(
+        beside(state).join(format!("given/{participant}.go{index}")),
+        "",
+    )
+    .unwrap();
 }
 
 /// What the stand-in of worker `participant` was given: each batch, as the JSON message

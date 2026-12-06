@@ -11,7 +11,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use descant_domain::batch::MailRow;
+use descant_domain::batch::{MailRow, TurnRow};
+use descant_domain::ids::{AgentTurnId, TurnId};
 use descant_domain::ids::{MailId, ParticipantId};
 use descant_domain::mail::MailState;
 use descant_protocol::StateDir;
@@ -21,7 +22,7 @@ use sha2::Digest;
 
 mod common;
 
-use common::{Connection, Daemon, alive, eventually, given, plan_roles, started};
+use common::{Connection, Daemon, alive, eventually, given, plan_roles, release, started};
 
 /// Not a test of its own: the daemon, or a stand-in worker, when this binary is run by
 /// [`Daemon::start`].
@@ -561,7 +562,11 @@ fn sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading() {
     };
     // The stuck worker's input is full before the sends are timed.
     let (t, stuck, _) = workers[0];
-    human(t).send(&mut c, stuck, "fill", &"x".repeat(200_000));
+    let fill = human(t).send(&mut c, stuck, "fill", &"x".repeat(200_000));
+    // Offered, so its write has begun, and cannot finish: what follows is timed while it is
+    // blocked.
+    world.wait_mail(fill, "offered", offered);
+    let blocked = Instant::now();
 
     let mut took = Vec::new();
     let mut mails = Vec::new();
@@ -575,6 +580,12 @@ fn sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading() {
             mails.push(mail);
         }
     }
+    // Still blocked at the end: the 5 s bound had not yet stopped it.
+    let measured = blocked.elapsed();
+    assert!(
+        measured < Duration::from_secs(4) && offered(&world.mail(fill)),
+        "the sends took {measured:?}: not all of them were timed while the write was blocked"
+    );
     took.sort();
     let p95 = took[took.len() * 95 / 100];
     assert!(p95 < Duration::from_millis(100), "p95 {p95:?}");
@@ -790,4 +801,122 @@ fn a_start_again_first_kills_what_an_earlier_run_left_recorded() {
     let status = killed.expect("the earlier run's process was not killed");
     assert!(!status.success(), "killed, not ended: {status:?}");
     wait_started(&world.state, peer);
+}
+
+/// The turn a mail is offered in, and its binding, read from the store.
+fn offered_turn(world: &World, mail: u64) -> (TurnId, TurnRow) {
+    let MailState::Offered(turn) = world.mail(mail).state else {
+        panic!("mail {mail} is not offered");
+    };
+    let (_, row) = world.store().turn(turn).unwrap().unwrap();
+    (turn, row)
+}
+
+fn bound(index: &str) -> TurnRow {
+    TurnRow::Open(Some(AgentTurnId::new(index)))
+}
+
+/// Each end held until the test has seen the store before it: the batch offered in a turn
+/// bound to the index its result will carry; then, after it, what that end decides. A result
+/// that repeats an earlier turn's, arriving once the next turn is open, settles nothing.
+#[test]
+fn each_end_is_seen_against_the_store_before_and_after_it() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+
+    // Interrupted during output, then completed.
+    plan_roles(
+        &world.state,
+        &[("peer", "interrupted-during-output~held,completed~held")],
+    );
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "1", "first");
+    eventually("the batch to be read", || world.batches(peer).len() == 1);
+    let (first, row) = offered_turn(&world, mail);
+    assert_eq!(row, bound("0"));
+    release(&world.state, peer, 0);
+    eventually("the second batch to be read", || {
+        world.batches(peer).len() == 2
+    });
+    let (second, row) = offered_turn(&world, mail);
+    assert_ne!(second, first);
+    assert_eq!(row, bound("1"));
+    assert!(world.mail(mail).redelivered);
+    assert!(matches!(
+        world.store().turn(first).unwrap().unwrap().1,
+        TurnRow::Unfinished(_)
+    ));
+    release(&world.state, peer, 1);
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert_eq!(row.state, MailState::Acknowledged(second));
+
+    // A duplicate of the first turn's result, once the second turn is open.
+    plan_roles(&world.state, &[("peer", "completed,late-completed~held")]);
+    let peer = human.start(&mut c, "peer");
+    let early = human.send(&mut c, peer, "2", "early");
+    let early_row = world.wait_mail(early, "acknowledged", acknowledged);
+    let strays = world.records("crew", RecordKind::StrayEnd).len();
+    let mail = human.send(&mut c, peer, "3", "after");
+    eventually("the duplicate in the record", || {
+        world.records("crew", RecordKind::StrayEnd).len() == strays + 1
+    });
+    let (turn, row) = offered_turn(&world, mail);
+    assert_eq!(row, bound("1"));
+    assert_eq!(world.mail(early), early_row);
+    release(&world.state, peer, 1);
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert_eq!(row.state, MailState::Acknowledged(turn));
+    assert!(!row.redelivered);
+}
+
+/// A sweep that finds a process of the user it cannot check (one that is not dumpable, as a
+/// browser's sandboxed process is) names it in the team's record and does not keep the worker
+/// from counting as stopped, or from starting again: at a stop, and at a daemon's start.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_the_sweep_cannot_check_is_reported_and_blocks_nothing() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "silent")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    wait_started(&world.state, peer);
+    // Started after the worker, so it might be the worker's.
+    let stranger = common::start_not_dumpable();
+
+    human.stop(&mut c, peer);
+    assert!(!world.running(peer));
+    let reported = |what: &str, stranger: u32| {
+        let stops = world.records("crew", RecordKind::Stop);
+        assert!(
+            stops
+                .last()
+                .is_some_and(|d| d.contains("could not check") && d.contains(&stranger.to_string())),
+            "{what}: {stops:?}"
+        );
+    };
+    reported("at a stop", stranger.id());
+    assert!(alive(stranger.id()), "a stranger is not killed");
+
+    // The daemon killed with the worker running, then started again.
+    human.start_again(&mut c, peer);
+    let (pid, _, _) = wait_started(&world.state, peer);
+    // Started after the worker's new process, so that sweep might take it for the worker's.
+    let later = common::start_not_dumpable();
+    drop(c);
+    daemon.kill();
+    let daemon = Daemon::start(&world.state);
+    eventually("the orphan to be killed", || !alive(pid));
+    assert!(!world.running(peer));
+    reported("at the daemon's start", later.id());
+    let mut c = daemon.connect();
+    assert_eq!(human.start_again(&mut c, peer), peer);
+
+    for mut process in [stranger, later] {
+        let _ = process.kill();
+        let _ = process.wait();
+    }
 }

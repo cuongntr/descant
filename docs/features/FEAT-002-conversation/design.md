@@ -287,10 +287,14 @@ A worker has one lifecycle at a time. A start of a running worker leaves it runn
 worker that is ending waits for its end to be recorded, then starts it afresh; a stop waits until
 the worker's end is recorded; once the daemon begins to stop, no worker starts. A worker's end is
 seen when its output closes or its leader ends, whichever comes first, since a process it left
-behind may hold its output open. A worker counts as stopped once its leader is gone; processes a
-sweep could not check (an environment it could not read, as a process that is not dumpable has)
-are reported in the team's record. A worker whose leader could not be killed keeps its process
-recorded, without a credential, and is swept again before it starts and at every daemon start.
+behind may hold its output open. A worker counts as stopped once its leader is gone and its sweep
+failed at most on processes it could not check: processes of the user that started after the
+worker and whose environment it could not read (a process that is not dumpable forbids it, as a
+browser's sandboxed processes do). They may be anyone's; they are named in the team's record and
+left running. A worker whose leader still runs, or whose sweep failed otherwise (the processes
+could not be listed, a process it knew to be the worker's could not be signalled), keeps its
+process recorded, without a credential, and is swept again before it starts, which it refuses
+while that sweep fails so, and at every daemon start.
 At daemon start every worker's credential is cleared before any call is served, so none of an
 earlier run is honoured, whatever point that run was killed at.
 
