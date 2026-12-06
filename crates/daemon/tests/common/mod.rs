@@ -231,8 +231,9 @@ pub fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 /// recorded lines (the start and answer text of `completed`, then the `result` of
 /// `interrupted-before-output`, whose `terminal_reason` is `aborted_streaming`);
 /// `leave-child` starts a child that keeps the output open and ends the process; `flood` writes
-/// lines without pause. Two plans are no streams: `mute` never reads
-/// its input, and `silent` reads it and says nothing. With no model it plays `completed`. A
+/// lines without pause. Three plans are no streams: `mute` never reads
+/// its input, `stall` reads the first 4 KiB of it, says so (`.stalled`), and reads no more, and
+/// `silent` reads it and says nothing. With no model it plays `completed`. A
 /// stand-in whose input ends stays until it is killed.
 ///
 /// Each stand-in writes, under [`beside`]`/given/<participant>`, its arguments, directory and
@@ -246,6 +247,18 @@ pub mod stand_in {
         env!("CARGO_MANIFEST_DIR"),
         "/../agents/tests/transcripts/claude-code"
     );
+
+    /// Reads no more of its input: after its first 4 KiB, saying so in `stalled`, when `stall`.
+    fn stop_reading(stall: bool, stalled: &Path) -> ! {
+        if stall {
+            let mut first = [0u8; 4096];
+            std::io::Read::read_exact(&mut std::io::stdin().lock(), &mut first).unwrap();
+            std::fs::write(stalled, "").unwrap();
+        }
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
 
     /// The lines of a recorded fixture, or of `interrupted-during-output`, assembled from them.
     fn fixture_lines(fixture: &str) -> Vec<String> {
@@ -282,10 +295,8 @@ pub mod stand_in {
             format!("{}\n{}\n{args}\n", std::process::id(), here.display()),
         )
         .unwrap();
-        if plan == "mute" {
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(3600));
-            }
+        if plan == "mute" || plan == "stall" {
+            stop_reading(plan == "stall", &given.join(format!("{tag}.stalled")));
         }
         let steps: Vec<&str> = plan.split(',').collect();
         let mut log = std::fs::OpenOptions::new()

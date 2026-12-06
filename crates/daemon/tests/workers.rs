@@ -544,7 +544,7 @@ fn a_worker_that_stops_reading_is_stopped_and_its_batch_given_again() {
 #[test]
 fn sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading() {
     let world = World::new();
-    plan_roles(&world.state, &[("stuck", "mute")]);
+    plan_roles(&world.state, &[("stuck", "stall")]);
     let daemon = Daemon::start(&world.state);
     let mut c = daemon.connect();
     let mut workers = Vec::new();
@@ -563,9 +563,10 @@ fn sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading() {
     // The stuck worker's input is full before the sends are timed.
     let (t, stuck, _) = workers[0];
     let fill = human(t).send(&mut c, stuck, "fill", &"x".repeat(200_000));
-    // Offered, so its write has begun, and cannot finish: what follows is timed while it is
-    // blocked.
-    world.wait_mail(fill, "offered", offered);
+    // The stuck worker read the first bytes of the write, then stopped: the write has begun,
+    // and cannot finish. What follows is timed while it is blocked.
+    let stalled = common::beside(&world.state).join(format!("given/{stuck}.stalled"));
+    eventually("the write to begin", || stalled.exists());
     let blocked = Instant::now();
 
     let mut took = Vec::new();
@@ -851,6 +852,27 @@ fn each_end_is_seen_against_the_store_before_and_after_it() {
     release(&world.state, peer, 1);
     let row = world.wait_mail(mail, "acknowledged", acknowledged);
     assert_eq!(row.state, MailState::Acknowledged(second));
+
+    // Cancelled during a tool call (Claude Code cancels a turn by an interrupt), then completed.
+    plan_roles(
+        &world.state,
+        &[("peer", "interrupted-in-tool-allow~held,completed")],
+    );
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "cancelled", "cancelled");
+    eventually("the batch to be read", || world.batches(peer).len() == 1);
+    let (cancelled, row) = offered_turn(&world, mail);
+    assert_eq!(row, bound("0"));
+    assert!(!world.mail(mail).redelivered);
+    release(&world.state, peer, 0);
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert!(row.redelivered);
+    assert_ne!(row.state, MailState::Acknowledged(cancelled));
+    assert!(matches!(
+        world.store().turn(cancelled).unwrap().unwrap().1,
+        TurnRow::Unfinished(_)
+    ));
+    assert_eq!(world.batches(peer)[1][0]["given_again"], true);
 
     // A duplicate of the first turn's result, once the second turn is open.
     plan_roles(&world.state, &[("peer", "completed,late-completed~held")]);

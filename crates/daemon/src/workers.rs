@@ -182,6 +182,7 @@ impl Left {
     fn after_sweep(swept: Result<(), &SweepError>, leader: Identity) -> Self {
         match swept {
             Err(e) if !e.only_unchecked() => Self::Maybe(e.to_string()),
+            Err(e) if leader_remains(leader) => Self::Maybe(format!("its leader still runs; {e}")),
             _ if leader_remains(leader) => Self::Maybe("its leader still runs".into()),
             Ok(()) => Self::Nothing,
             Err(e) => Self::Unchecked(e.to_string()),
@@ -825,9 +826,10 @@ mod tests {
         ));
         // The leader still runs, whatever the sweep said.
         assert!(matches!(left(None, running()), Left::Maybe(_)));
+        // Both are said: the leader, and what the sweep could not check.
         assert!(matches!(
             left(Some(sweep_error(0, &[7])), running()),
-            Left::Maybe(_)
+            Left::Maybe(e) if e.contains("leader still runs") && e.contains("process(es) 7")
         ));
         // A stop whose leader could not be killed, and one whose sweep found only strangers.
         let stop = |e: std::io::Error| Left::after_stop(&Err(e), gone());
