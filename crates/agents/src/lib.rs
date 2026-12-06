@@ -6,7 +6,7 @@
 //! stream becomes the [`descant_domain::turn::ReportedEnd`] that settles a turn. Its mapping is
 //! tested against transcripts recorded from the real agent, kept in `tests/transcripts/`.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use descant_domain::ids::{MailId, ParticipantId};
 use descant_domain::mail::Body;
@@ -65,28 +65,27 @@ pub struct Delivery<'a> {
     pub body: &'a Body,
 }
 
-/// A batch as one text: a line naming the batch, then each mail under a header naming its id,
-/// sender and whether it is given again.
+/// A batch as one text: a line saying what it is, then the mails as a JSON array, each with
+/// its id, sender and text, and whether it is given again. A mail's text is a JSON string in
+/// it, so no text can pass for another mail or another sender.
 #[must_use]
 pub fn batch_text(mails: &[Delivery<'_>]) -> String {
-    let mut text = match mails.len() {
-        1 => "You have 1 mail from your team in Descant.\n".to_owned(),
-        n => format!("You have {n} mails from your team in Descant.\n"),
-    };
-    for mail in mails {
-        let again = if mail.redelivered {
-            ", given again: a turn it was in did not complete"
-        } else {
-            ""
-        };
-        let _ = write!(
-            text,
-            "\n--- mail {} from {} (participant {}){again}\n{}\n",
-            mail.mail.get(),
-            mail.from_role,
-            mail.from.get(),
-            mail.body.as_str()
-        );
-    }
-    text
+    let mails: Vec<serde_json::Value> = mails
+        .iter()
+        .map(|mail| {
+            serde_json::json!({
+                "mail": mail.mail.get(),
+                "from": mail.from.get(),
+                "from_role": mail.from_role.as_str(),
+                "given_again": mail.redelivered,
+                "text": mail.body.as_str(),
+            })
+        })
+        .collect();
+    let list = serde_json::to_string_pretty(&mails).unwrap_or_default();
+    format!(
+        "Mail from your team in Descant, as JSON: each mail's id, the participant id and role \
+         of its sender, whether it is given again after a turn that did not complete, and its \
+         text.\n{list}\n"
+    )
 }

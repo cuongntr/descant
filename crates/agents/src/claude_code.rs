@@ -3,10 +3,12 @@
 //!
 //! A batch is one user message on the worker's input. The worker answers with one event per
 //! line; the turn ends with one `result`. A turn completed only when that `result` says
-//! `subtype: success` and `is_error: false`. Claude Code names no turn in it: the daemon gives a
-//! worker its next batch only after the open turn ended, so a `result` belongs to the one open
-//! turn, and one that comes while none is open settles nothing.
+//! `subtype: success`, `is_error: false` and, if it gives one, `terminal_reason: completed`.
+//! The `result` names its turn by `result_index`, which counts the prompts of one process
+//! from 0; the daemon binds the batch it writes n-th to a process to [`turn_id`]`(n - 1)`, so a
+//! `result` of another turn, a duplicate one included, settles nothing.
 
+use descant_domain::ids::AgentTurnId;
 use descant_domain::score::Permissions;
 use descant_domain::turn::{Outcome, ReportedEnd};
 use serde_json::{Value, json};
@@ -71,12 +73,20 @@ pub fn batch_line(mails: &[Delivery<'_>]) -> String {
     format!("{message}\n")
 }
 
+/// The id to bind the turn of the batch written `index`-th (from 0) to one worker process: the
+/// `result_index` its `result` will carry.
+#[must_use]
+pub fn turn_id(index: u64) -> AgentTurnId {
+    AgentTurnId::new(index.to_string())
+}
+
 /// What one line of the worker's output means to Descant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// The worker's session started (`system`/`init`); it comes again with each turn.
     Started(Started),
-    /// A turn ended, as the agent reported it.
+    /// A turn ended, as the agent reported it. A `result` without a `result_index` names no
+    /// turn, and so settles none that is bound.
     TurnEnded(ReportedEnd),
     /// The agent was refused a tool that would have prompted (`system`/`permission_denied`).
     /// Only the tool's name is kept: its input is the agent's text, which the team record
@@ -108,7 +118,10 @@ pub fn read_line(line: &str) -> Event {
     let text = |key: &str| event.get(key).and_then(Value::as_str);
     match (text("type"), text("subtype")) {
         (Some("result"), subtype) => Event::TurnEnded(ReportedEnd {
-            agent_turn: None,
+            agent_turn: event
+                .get("result_index")
+                .and_then(Value::as_u64)
+                .map(turn_id),
             outcome: outcome(subtype, event.get("is_error"), text("terminal_reason")),
         }),
         (Some("system"), Some("init")) => Event::Started(Started {
@@ -125,10 +138,13 @@ pub fn read_line(line: &str) -> Event {
     }
 }
 
-/// How a `result` ended its turn. Only `success` with `is_error: false` completed it; anything
-/// else, an unknown or missing field included, did not.
+/// How a `result` ended its turn. Only `success` with `is_error: false`, and a terminal reason
+/// that is `completed` or not given, completed it; anything else, an unknown or missing field
+/// included, did not.
 fn outcome(subtype: Option<&str>, is_error: Option<&Value>, terminal: Option<&str>) -> Outcome {
-    let completed = subtype == Some("success") && is_error == Some(&Value::Bool(false));
+    let completed = subtype == Some("success")
+        && is_error == Some(&Value::Bool(false))
+        && terminal.is_none_or(|reason| reason == "completed");
     if completed {
         Outcome::Completed
     } else if terminal.is_some_and(|reason| reason.starts_with("aborted")) {
