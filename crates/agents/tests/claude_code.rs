@@ -96,6 +96,14 @@ fn an_interrupt_before_any_output_leaves_the_turn_unfinished() {
 }
 
 #[test]
+fn the_prompt_after_an_interrupted_turn_has_the_next_index() {
+    assert_eq!(
+        replay(&transcript("interrupted-then-next"), 2),
+        [INTERRUPTED, Settled::Completed]
+    );
+}
+
+#[test]
 fn an_interrupt_during_a_tool_call_leaves_the_turn_unfinished() {
     assert_eq!(
         replay(&transcript("interrupted-in-tool-allow"), 1),
@@ -159,9 +167,10 @@ fn a_duplicate_of_the_last_completion_cannot_complete_the_next_turn() {
 }
 
 #[test]
-fn a_result_without_its_index_settles_nothing() {
+fn a_result_without_its_index_is_never_a_completion() {
     let line =
         r#"{"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed"}"#;
+    // A bound turn takes it for another turn's.
     assert_eq!(
         replay(&format!("{line}\n"), 1),
         [
@@ -169,6 +178,16 @@ fn a_result_without_its_index_settles_nothing() {
             Settled::Unfinished(UnfinishedReason::Abandoned(AbandonCause::ProcessExited))
         ]
     );
+    // A turn not bound, which the daemon never leaves open to the worker's output, ends
+    // unfinished rather than completed.
+    let Event::TurnEnded(end) = claude_code::read_line(line) else {
+        panic!("a result ends a turn");
+    };
+    let unbound = OpenTurn::restore(TurnId::new(1), ParticipantId::new(7), None);
+    let Settlement::Unfinished(turn) = unbound.settle(&end) else {
+        panic!("{end:?} completed a turn");
+    };
+    assert_eq!(turn.reason(), UnfinishedReason::Reported(Outcome::Failed));
 }
 
 #[test]
@@ -212,9 +231,26 @@ fn only_success_with_is_error_false_completes() {
             r#"{"type":"result","result_index":0,"subtype":"success","is_error":false,"terminal_reason":"max_turns"}"#,
             FAILED,
         ),
-        // Success with no terminal reason, as the design's two fields alone.
+        // Success with no terminal reason, or one that is not text.
         (
             r#"{"type":"result","result_index":0,"subtype":"success","is_error":false}"#,
+            FAILED,
+        ),
+        (
+            r#"{"type":"result","result_index":0,"subtype":"success","is_error":false,"terminal_reason":null}"#,
+            FAILED,
+        ),
+        (
+            r#"{"type":"result","result_index":0,"subtype":"success","is_error":false,"terminal_reason":0}"#,
+            FAILED,
+        ),
+        (
+            r#"{"type":"result","result_index":0,"subtype":"success","is_error":false,"terminal_reason":{"completed":true}}"#,
+            FAILED,
+        ),
+        // Every field of a completion.
+        (
+            r#"{"type":"result","result_index":0,"subtype":"success","is_error":false,"terminal_reason":"completed"}"#,
             Settled::Completed,
         ),
         (

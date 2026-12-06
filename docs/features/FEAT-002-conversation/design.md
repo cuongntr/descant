@@ -164,16 +164,16 @@ end. Delivering a batch is three steps, each committed before the next starts:
 2. **Write.** The batch is written to the worker's input, within the bounded wait.
 3. **Bind.** The agent's own turn id, when it gives one, is stored on the turn: Codex's
    `turn.id` from the `turn/start` response; for Claude Code, the `result_index` its `result`
-   will carry, which counts the prompts of one process from 0, so the batch written n-th to a
-   process is bound to `n - 1`. pi gives none.
+   will carry, which counts the prompts of one process from 0, an interrupted one included
+   (recorded), so the batch written n-th to a process is bound to `n - 1`. pi gives none.
 
 A completed signal settles the open turn only if it carries the bound id (Codex, Claude Code)
 or, for pi, is the completion of the one open turn: a `result` with `subtype: success`,
-`is_error: false` and a `terminal_reason` that is `completed` or absent, or an `agent_settled`
+`is_error: false` and `terminal_reason: completed`, or an `agent_settled`
 with `aborted: false`; any other ends it unfinished. Phase 0 observed one `result` and one
 `agent_settled` per prompt, and workers never receive a prompt while a turn is open, so pi's
 pairing holds without an id; a Claude Code `result` with another index, a duplicate one
-included, is stray.
+included, is stray, and one without an index is never a completion.
 
 If `turn/start` returns an error or a response without a turn id, nothing is bound: the turn
 ends unfinished, the batch is marked redelivered and the worker is stopped. A completion that
@@ -285,7 +285,7 @@ How each agent runs as a worker, as observed:
 | Descant's tools | `--mcp-config <file>` naming `descant mcp`, allowed with `--allowedTools` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
 | Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `-c agents.enabled=false -c features.multi_agent_v2=false`, which Codex's source names as the reliable setting (observed: no agent tool listed); the tool list is checked and `health` reports one if present | pi has none of its own |
 | A batch is given as | a user message on stdin | `turn/start` | `prompt` |
-| The turn ends with | `result` with `subtype: success`, `is_error: false` and `terminal_reason` `completed` or absent, matched by `result_index` | `turn/completed` with `status: completed`, matched by `turn.id` | `agent_settled` with `aborted: false`, for the one open turn |
+| The turn ends with | `result` with `subtype: success`, `is_error: false` and `terminal_reason: completed`, matched by `result_index` | `turn/completed` with `status: completed`, matched by `turn.id` | `agent_settled` with `aborted: false`, for the one open turn |
 
 **Permission prompts of a worker**, by the role's choice in the score (brief, decision 1):
 

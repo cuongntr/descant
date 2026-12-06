@@ -88,6 +88,13 @@ def run(scenario, repo):
         user(LONG)
         interrupt()
         until(result)
+    elif scenario == "interrupted-then-next":
+        # The same process takes the next prompt after an interrupted turn.
+        user(LONG)
+        interrupt()
+        until(result)
+        user("Reply with the single word: next")
+        until(result)
     elif scenario == "interrupted-in-tool-allow":
         user(SLOW_TOOL)
         until(tool_call)
@@ -124,7 +131,8 @@ def scrub(line, repo):
 
 def main():
     scenarios = sys.argv[1:] or ["completed", "two-turns", "interrupted",
-                                 "interrupted-before-output", "interrupted-in-tool-allow",
+                                 "interrupted-before-output", "interrupted-then-next",
+                                 "interrupted-in-tool-allow",
                                  "permission-refused", "process-ended"]
     with tempfile.TemporaryDirectory() as scratch:
         repo = os.path.join(scratch, "repo")
