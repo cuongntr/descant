@@ -51,6 +51,30 @@ pub struct Identity {
     pub boot: u128,
 }
 
+/// What [`os::Pinned::facts`] reads of a process.
+#[derive(Debug)]
+struct Facts {
+    start: u64,
+    session: u32,
+    uid: u32,
+    /// Not a zombie: a zombie has ended and only waits to be reaped.
+    alive: bool,
+    /// Stopped by a signal: it runs no code until continued.
+    stopped: bool,
+}
+
+/// The value of every `WORKER_ENV=` entry among `entries`.
+fn tags_in<'a>(entries: impl Iterator<Item = &'a [u8]>) -> Vec<Vec<u8>> {
+    entries
+        .filter_map(|entry| {
+            entry
+                .strip_prefix(WORKER_ENV.as_bytes())?
+                .strip_prefix(b"=")
+        })
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
 /// What the daemon keeps of a worker so it can find its processes again, after a stop or after
 /// the daemon itself was killed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,10 +105,9 @@ pub fn identity_of(pid: u32) -> io::Result<Option<Identity>> {
 /// A started worker. Dropping it stops it, as [`Worker::stop`] does, without the exit status.
 #[derive(Debug)]
 pub struct Worker {
+    /// Its `stdin` is `None` once a write failed part way, or the worker is being stopped.
     child: Child,
     recorded: Recorded,
-    input: Input,
-    output: Option<ChildStdout>,
     stopped: bool,
 }
 
@@ -123,21 +146,16 @@ pub fn start(mut command: Command, tag: &str) -> io::Result<Worker> {
             return Err(e);
         }
     };
-    let (Some(stdin), output) = (child.stdin.take(), child.stdout.take()) else {
-        unreachable!("`start` pipes the worker's input")
-    };
     let worker = Worker {
         recorded: Recorded {
             tag: tag.to_owned(),
             leader,
         },
         child,
-        input: Input::Open(stdin),
-        output,
         stopped: false,
     };
     // A failure here drops `worker`, which stops it.
-    if let Input::Open(stdin) = &worker.input {
+    if let Some(stdin) = &worker.child.stdin {
         rustix::io::ioctl_fionbio(stdin, true)?;
     }
     Ok(worker)
@@ -236,12 +254,6 @@ impl std::fmt::Display for SweepError {
 
 impl std::error::Error for SweepError {}
 
-#[derive(Debug)]
-enum Input {
-    Open(ChildStdin),
-    Broken,
-}
-
 impl Worker {
     /// What to keep of this worker to find its processes again.
     #[must_use]
@@ -251,7 +263,7 @@ impl Worker {
 
     /// The worker's output, once: whoever reads it owns it.
     pub fn take_output(&mut self) -> Option<ChildStdout> {
-        self.output.take()
+        self.child.stdout.take()
     }
 
     /// Writes all of `bytes` to the worker's input, waiting at most `wait` in all for it to
@@ -268,12 +280,12 @@ impl Worker {
     ///
     /// See [`WriteError`].
     pub fn write(&mut self, bytes: &[u8], wait: Duration) -> Result<(), WriteError> {
-        let Input::Open(stdin) = &self.input else {
+        let Some(stdin) = &self.child.stdin else {
             return Err(WriteError::Broken);
         };
         let result = write_within(stdin, bytes, Instant::now() + wait);
         if result.is_err() {
-            self.input = Input::Broken;
+            self.child.stdin = None;
         }
         result
     }
@@ -289,26 +301,25 @@ impl Worker {
     /// for, so the error comes back instead of a wait that would not end.
     pub fn stop(mut self) -> io::Result<ExitStatus> {
         self.stopped = true;
-        let swept = self.kill_all()?;
+        self.kill_leader()?;
+        let swept = sweep(std::slice::from_ref(&self.recorded));
         let status = self.child.wait();
-        swept?;
+        swept.map_err(io::Error::other)?;
         status
     }
 
-    /// Kills the group and the leader, then sweeps. The outer error: the leader could not be
-    /// signalled. The
-    /// inner one: the sweep may have left a process running.
-    fn kill_all(&mut self) -> io::Result<io::Result<()>> {
-        self.input = Input::Broken;
-        kill_leader(&mut self.child)?;
-        let swept = sweep(std::slice::from_ref(&self.recorded));
-        Ok(swept.map(drop).map_err(io::Error::other))
+    /// Closes the worker's input and kills its group and leader; an error means the leader
+    /// may still run.
+    fn kill_leader(&mut self) -> io::Result<()> {
+        self.child.stdin = None;
+        kill_leader(&mut self.child)
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        if !self.stopped && self.kill_all().is_ok() {
+        if !self.stopped && self.kill_leader().is_ok() {
+            let _ = sweep(std::slice::from_ref(&self.recorded));
             let _ = self.child.wait();
         }
     }
@@ -394,36 +405,37 @@ fn wait_writable(stdin: &ChildStdin, left: Duration) -> io::Result<()> {
 /// When a process could not be read or signalled, or processes of the workers kept appearing;
 /// the sweep goes on past each such process, and the error lists them with what was killed.
 pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
-    let mut failures = Vec::new();
-    let boot = match os::boot() {
-        Ok(boot) => boot,
-        Err(e) => {
-            failures.push(e);
-            return Err(SweepError {
-                killed: Vec::new(),
-                failures,
-            });
-        }
-    };
+    let boot = os::boot().map_err(|e| SweepError {
+        killed: Vec::new(),
+        failures: vec![e],
+    })?;
     let workers: Vec<&Recorded> = workers.iter().filter(|w| w.leader.boot == boot).collect();
-    // A process this user started before every worker cannot be one of theirs.
-    let first_start = workers.iter().map(|w| w.leader.start).min();
-    let present_at_start: Vec<Identity> = workers
+    if workers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let search = Search {
+        me: std::process::id(),
+        boot,
+        // A process this user started before every worker cannot be one of theirs.
+        first_start: workers.iter().map(|w| w.leader.start).min().unwrap_or(0),
+        tags: workers.iter().map(|w| w.tag.as_bytes()).collect(),
+        workers,
+    };
+    let present_at_start: Vec<Identity> = search
+        .workers
         .iter()
         .map(|w| w.leader)
         .filter(|leader| leader_present(leader).unwrap_or(false))
         .collect();
-    let me = std::process::id();
+    let mut failures = Vec::new();
     let deadline = Instant::now() + SWEEP_WAIT;
     let mut stopped: Vec<(Identity, os::Pinned)> = Vec::new();
     let mut seen = HashSet::new();
-    while let Some(found) = list(me, &workers, first_start, boot, &mut failures) {
+    while let Some(found) = search.list(&seen, &mut failures) {
         let mut new = Vec::new();
         for (identity, pinned) in found {
-            if !seen.insert(identity) {
-                continue;
-            }
-            match pinned.signal(identity.start, Signal::STOP) {
+            seen.insert(identity);
+            match pinned.signal(Signal::STOP) {
                 Ok(()) => new.push((identity, pinned)),
                 Err(e) => failures.push(e),
             }
@@ -458,11 +470,11 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
     }
     let mut killed = Vec::new();
     for (identity, pinned) in stopped {
-        match pinned.signal(identity.start, Signal::KILL) {
+        match pinned.signal(Signal::KILL) {
             Ok(()) => killed.push(identity),
             Err(e) => {
                 // Not left stopped for good: it runs again, and the error says it was not killed.
-                let _ = pinned.signal(identity.start, Signal::CONT);
+                let _ = pinned.signal(Signal::CONT);
                 failures.push(e);
             }
         }
@@ -474,31 +486,86 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
     }
 }
 
-/// Every process of the user, other than `me`, that belongs to one of `workers`; `None` when
-/// the processes cannot be listed.
-fn list(
+/// What a [`sweep`] looks for, among the processes of this user other than `me`.
+struct Search<'a> {
     me: u32,
-    workers: &[&Recorded],
-    first_start: Option<u64>,
     boot: u128,
-    failures: &mut Vec<io::Error>,
-) -> Option<Vec<(Identity, os::Pinned)>> {
-    let pids = match os::own_pids() {
-        Ok(pids) => pids,
-        Err(e) => {
-            failures.push(e);
-            return None;
+    /// The earliest start of the workers' leaders.
+    first_start: u64,
+    tags: HashSet<&'a [u8]>,
+    workers: Vec<&'a Recorded>,
+}
+
+impl Search<'_> {
+    /// Every process that belongs to one of the workers and is not in `seen`; `None` when the
+    /// processes cannot be listed.
+    fn list(
+        &self,
+        seen: &HashSet<Identity>,
+        failures: &mut Vec<io::Error>,
+    ) -> Option<Vec<(Identity, os::Pinned)>> {
+        let pids = match os::own_pids() {
+            Ok(pids) => pids,
+            Err(e) => {
+                failures.push(e);
+                return None;
+            }
+        };
+        let mut found = Vec::new();
+        for pid in pids.into_iter().filter(|pid| *pid != self.me) {
+            match self.find(pid, seen) {
+                Ok(Some(process)) => found.push(process),
+                Ok(None) => {}
+                Err(e) => failures.push(e),
+            }
         }
-    };
-    let mut found = Vec::new();
-    for pid in pids.into_iter().filter(|pid| *pid != me) {
-        match find(pid, workers, first_start, boot) {
-            Ok(Some(process)) => found.push(process),
-            Ok(None) => {}
-            Err(e) => failures.push(e),
-        }
+        Some(found)
     }
-    Some(found)
+
+    /// The process `pid`, pinned, if it belongs to one of the workers and is not in `seen`.
+    fn find(
+        &self,
+        pid: u32,
+        seen: &HashSet<Identity>,
+    ) -> io::Result<Option<(Identity, os::Pinned)>> {
+        let Some(pinned) = os::Pinned::open(pid)? else {
+            return Ok(None);
+        };
+        // Read through the pin: whatever the pid named when it was listed, these are the facts
+        // of the process a signal would reach.
+        let Some(facts) = pinned.facts()? else {
+            return Ok(None);
+        };
+        let identity = Identity {
+            pid,
+            start: facts.start,
+            boot: self.boot,
+        };
+        if !facts.alive
+            || facts.uid != rustix::process::getuid().as_raw()
+            || seen.contains(&identity)
+        {
+            return Ok(None);
+        }
+        // Its session was read above; the leader looked for now was there then too.
+        if let Some(worker) = self.workers.iter().find(|w| w.leader.pid == facts.session)
+            && leader_present(&worker.leader)?
+        {
+            return Ok(Some((identity, pinned)));
+        }
+        let Some(tags) = pinned.tags()? else {
+            // Its environment cannot be read (a process may forbid it): one that started after
+            // a worker might be the worker's, so it is reported, not passed over in silence.
+            if facts.start >= self.first_start {
+                return Err(io::Error::other(format!(
+                    "the environment of process {pid} cannot be read"
+                )));
+            }
+            return Ok(None);
+        };
+        let carries = tags.iter().any(|tag| self.tags.contains(tag.as_slice()));
+        Ok(carries.then_some((identity, pinned)))
+    }
 }
 
 /// Waits until each of `processes` has stopped or ended; false if `deadline` came first.
@@ -519,52 +586,6 @@ fn wait_stopped(processes: &[(Identity, os::Pinned)], deadline: Instant) -> bool
     }
 }
 
-/// The process `pid`, pinned, if it belongs to one of `workers`.
-fn find(
-    pid: u32,
-    workers: &[&Recorded],
-    first_start: Option<u64>,
-    boot: u128,
-) -> io::Result<Option<(Identity, os::Pinned)>> {
-    let Some(pinned) = os::Pinned::open(pid)? else {
-        return Ok(None);
-    };
-    // Read through the pin: whatever the pid named when it was listed, these are the facts of
-    // the process a signal would reach.
-    let Some(facts) = pinned.facts()? else {
-        return Ok(None);
-    };
-    if !facts.alive || facts.uid != rustix::process::getuid().as_raw() {
-        return Ok(None);
-    }
-    let identity = Identity {
-        pid,
-        start: facts.start,
-        boot,
-    };
-    // Its session was read above; the leader looked for now was there then too.
-    if let Some(worker) = workers.iter().find(|w| w.leader.pid == facts.session)
-        && leader_present(&worker.leader)?
-    {
-        return Ok(Some((identity, pinned)));
-    }
-    for worker in workers {
-        match pinned.carries(WORKER_ENV, &worker.tag)? {
-            Some(true) => return Ok(Some((identity, pinned))),
-            Some(false) => {}
-            // Its environment cannot be read (a process may forbid it): one that started after
-            // a worker might be the worker's, so it is reported, not passed over in silence.
-            None if first_start.is_some_and(|first| facts.start >= first) => {
-                return Err(io::Error::other(format!(
-                    "the environment of process {pid} cannot be read"
-                )));
-            }
-            None => return Ok(None),
-        }
-    }
-    Ok(None)
-}
-
 /// Whether the recorded leader is still there, running or not yet reaped, with its start time.
 ///
 /// A worker's leader started its session, so the session's id is its pid. While the leader is
@@ -574,10 +595,22 @@ fn find(
 /// tag alone. A stop reaps the leader only after its sweep, and the sweep stops a leader before
 /// it kills it, so within a sweep the leader stays there.
 fn leader_present(leader: &Identity) -> io::Result<bool> {
-    let Some(pinned) = os::Pinned::open(leader.pid)? else {
-        return Ok(false);
-    };
-    Ok(pinned
-        .facts()?
-        .is_some_and(|facts| facts.start == leader.start))
+    Ok(identity_of(leader.pid)? == Some(*leader))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tags_in;
+
+    #[test]
+    fn only_the_whole_name_followed_by_equals_gives_a_tag() {
+        let entries: [&[u8]; 5] = [
+            b"HOME=/h",
+            b"DESCANT_WORKER=w-1",
+            b"DESCANT_WORKERS=no",
+            b"DESCANT_WORKER",
+            b"DESCANT_WORKER=",
+        ];
+        assert_eq!(tags_in(entries.into_iter()), [b"w-1".to_vec(), Vec::new()]);
+    }
 }

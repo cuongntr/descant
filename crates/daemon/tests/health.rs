@@ -4,7 +4,6 @@
 use descant_domain::ids::ParticipantKind;
 use descant_protocol::StateDir;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 mod common;
 
@@ -71,8 +70,9 @@ fn only_the_human_may_ask() {
         .add_participant(team, "peer", ParticipantKind::Worker)
         .unwrap();
     let credential = "a-worker-credential";
-    let hash: [u8; 32] = Sha256::digest(credential.as_bytes()).into();
-    store.set_credential_hash(worker, &hash).unwrap();
+    store
+        .set_credential_hash(worker, &common::hash(credential))
+        .unwrap();
     drop(store);
 
     let daemon = Daemon::start(&state);

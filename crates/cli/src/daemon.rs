@@ -129,12 +129,17 @@ fn gone(connect: Result<Client, ClientError>) -> bool {
     matches!(connect, Err(e) if e.refusal() == Some(Refusal::DaemonUnreachable))
 }
 
+/// How `daemon status` and `health` describe a daemon that answered.
+pub(crate) fn running(pid: u32, daemon: &str, protocol: u32) -> String {
+    format!("running, pid {pid}, descant {daemon}, protocol {protocol}")
+}
+
 pub(crate) fn status(state: &StateDir) -> Result<(), String> {
     let (mut client, credential) = as_human(state)?;
     let status = client.status(&credential).map_err(|e| e.to_string())?;
     println!(
-        "daemon: running, pid {}, descant {}, protocol {}",
-        status.pid, status.daemon, status.protocol
+        "daemon: {}",
+        running(status.pid, &status.daemon, status.protocol)
     );
     if status.teams.is_empty() {
         println!("teams: none");

@@ -11,26 +11,19 @@
 use std::ffi::{c_int, c_void};
 use std::io;
 use std::mem::MaybeUninit;
+use std::sync::OnceLock;
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal};
 
-/// What [`Pinned::facts`] reads of a process.
-#[derive(Debug)]
-pub(crate) struct Facts {
-    pub start: u64,
-    pub session: u32,
-    pub uid: u32,
-    /// Not a zombie: a zombie has ended and only waits to be reaped.
-    pub alive: bool,
-    /// Stopped by a signal: it runs no code until continued.
-    pub stopped: bool,
-}
+use crate::Facts;
 
-/// One process, named by its pid; see the module's note on what that does not hold.
+/// One process, named by its pid and the start time read when it was pinned; see the module's
+/// note on what that does not hold.
 #[derive(Debug)]
 pub(crate) struct Pinned {
     pid: Pid,
+    start: u64,
 }
 
 impl Pinned {
@@ -40,7 +33,10 @@ impl Pinned {
         let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
             return Ok(None);
         };
-        Ok(bsd_info(pid).map(|_| Self { pid }))
+        Ok(bsd_info(pid).map(|info| Self {
+            pid,
+            start: start_of(&info),
+        }))
     }
 
     /// The process's start time, session, owner and state; `None` when it is gone.
@@ -62,24 +58,18 @@ impl Pinned {
         }))
     }
 
-    /// Whether the process's arguments or environment, as they were when the process started
-    /// its program, hold `name=value` ([`crate::procargs::entries`]); `None` when they cannot
-    /// be read.
+    /// The worker tags in the process's arguments or environment, as they were when the
+    /// process started its program ([`crate::procargs::entries`], [`crate::tags_in`]); `None`
+    /// when they cannot be read.
     #[allow(clippy::unnecessary_wraps)] // the same signature as on Linux
-    pub fn carries(&self, name: &str, value: &str) -> io::Result<Option<bool>> {
-        let Some(args) = proc_args(self.pid) else {
-            return Ok(None);
-        };
-        let wanted = format!("{name}={value}");
-        Ok(Some(
-            crate::procargs::entries(&args).any(|entry| entry == wanted.as_bytes()),
-        ))
+    pub fn tags(&self) -> io::Result<Option<Vec<Vec<u8>>>> {
+        Ok(proc_args(self.pid).map(|args| crate::tags_in(crate::procargs::entries(&args))))
     }
 
-    /// Sends `signal` if the process still started at `start`.
-    pub fn signal(&self, start: u64, signal: Signal) -> io::Result<()> {
+    /// Sends `signal` if the process still started when it did at the pin.
+    pub fn signal(&self, signal: Signal) -> io::Result<()> {
         match bsd_info(self.pid) {
-            Some(info) if start_of(&info) == start => {}
+            Some(info) if start_of(&info) == self.start => {}
             _ => return Ok(()),
         }
         match rustix::process::kill_process(self.pid, signal) {
@@ -169,6 +159,11 @@ fn proc_args(pid: Pid) -> Option<Vec<u8>> {
 }
 
 fn arg_max() -> Option<usize> {
+    static ARG_MAX: OnceLock<Option<usize>> = OnceLock::new();
+    *ARG_MAX.get_or_init(read_arg_max)
+}
+
+fn read_arg_max() -> Option<usize> {
     let mut value: c_int = 0;
     let mut size = size_of::<c_int>();
     let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];

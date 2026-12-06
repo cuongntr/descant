@@ -7,7 +7,7 @@
 use descant_domain::authorize::{
     self, Action, Allowed, Membership, Principal, Refusal, TeamAction,
 };
-use descant_domain::ids::{ClientId, ParticipantId};
+use descant_domain::ids::{ClientId, ParticipantId, TeamId};
 use descant_domain::mail::Body;
 use descant_domain::score::RoleName;
 use descant_domain::team;
@@ -86,7 +86,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
                 id,
                 &DaemonStatus {
                     pid: std::process::id(),
-                    daemon: env!("CARGO_PKG_VERSION").to_owned(),
+                    daemon: DAEMON_VERSION.to_owned(),
                     protocol: PROTOCOL_VERSION,
                     teams: teams
                         .into_iter()
@@ -113,14 +113,15 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
 fn health(store: &Store) -> Result<Health, StoreError> {
     let mut teams = Vec::new();
     for team in store.teams()? {
-        let problem = match store.score_text(team.id)? {
-            None => Some(Problem {
+        let problem = match team_rules(store, team.id)? {
+            Ok(_) => None,
+            Err(TeamFault::ScoreMissing) => Some(Problem {
                 what: "its score is missing from the state database".to_owned(),
                 fix: "found a new team; this one cannot decide any call, and stays listed here \
                       until teams can be closed"
                     .to_owned(),
             }),
-            Some(text) => descant_score::check(&text).err().map(|findings| Problem {
+            Err(TeamFault::ScoreFails(findings)) => Some(Problem {
                 what: format!(
                     "its score no longer checks: {}",
                     findings
@@ -146,10 +147,32 @@ fn health(store: &Store) -> Result<Health, StoreError> {
     }
     Ok(Health {
         pid: std::process::id(),
-        daemon: env!("CARGO_PKG_VERSION").to_owned(),
+        daemon: DAEMON_VERSION.to_owned(),
         protocol: PROTOCOL_VERSION,
         teams,
         agents: Vec::new(),
+    })
+}
+
+/// This daemon's version, as `daemon.status` and `health` give it.
+const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Why a team cannot decide calls.
+enum TeamFault {
+    ScoreMissing,
+    /// The score text it keeps no longer checks.
+    ScoreFails(Vec<descant_score::Finding>),
+}
+
+/// The rules of `team`, from the score text it keeps: what `health` reports on and every call
+/// within the team is decided by.
+fn team_rules(
+    store: &Store,
+    team: TeamId,
+) -> Result<Result<descant_domain::score::Score, TeamFault>, StoreError> {
+    Ok(match store.score_text(team)? {
+        None => Err(TeamFault::ScoreMissing),
+        Some(text) => descant_score::check(&text).map_err(TeamFault::ScoreFails),
     })
 }
 
@@ -161,12 +184,18 @@ fn team_call(
     action: TeamAction<'_>,
     call: &Call,
 ) -> Result<Response, StoreError> {
-    let Some(text) = store.score_text(membership.team)? else {
-        return Ok(internal(id, "the team is gone from the state database"));
-    };
-    let Ok(rules) = descant_score::check(&text) else {
-        let message = format!("the score of team `{}` no longer checks", membership.name);
-        return Ok(internal(id, &message));
+    let rules = match team_rules(store, membership.team)? {
+        Ok(rules) => rules,
+        Err(TeamFault::ScoreMissing) => {
+            return Ok(internal(id, "the team is gone from the state database"));
+        }
+        Err(TeamFault::ScoreFails(_)) => {
+            let message = format!(
+                "the score of team `{}` no longer checks; `descant health` says how to go on",
+                membership.name
+            );
+            return Ok(internal(id, &message));
+        }
     };
     let members = store.members(membership.team)?;
     let decision = authorize::authorize(&rules, &members, membership.participant, action);

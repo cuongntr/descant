@@ -14,11 +14,10 @@ use descant_domain::ids::{ParticipantId, ParticipantKind, TeamId};
 use descant_protocol::{StateDir, rpc_error};
 use descant_store::{RecordKind, Store};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 mod common;
 
-use common::{Connection, Daemon};
+use common::{Connection, Daemon, hash};
 
 /// Not a test of its own: the daemon, when this binary is run by [`Daemon::start`].
 #[test]
@@ -139,10 +138,6 @@ const DESIGN: [ShippedScore; 4] = [
         }],
     },
 ];
-
-fn hash(credential: &str) -> [u8; 32] {
-    Sha256::digest(credential.as_bytes()).into()
-}
 
 /// A team founded from a shipped score with the Human in it, and `workers` holders per role.
 struct Seeded {

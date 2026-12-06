@@ -73,9 +73,7 @@ fn stand_in() {
         "lone-session" => {
             rustix::process::setsid().unwrap();
             let child = stand_in_command("child", None).spawn().unwrap();
-            let out = out.unwrap();
-            std::fs::write(out.with_extension("tmp"), child.id().to_string()).unwrap();
-            std::fs::rename(out.with_extension("tmp"), out).unwrap();
+            publish(&out.unwrap(), child.id().to_string());
             std::mem::forget(child);
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -99,6 +97,17 @@ fn stand_in() {
     }
 }
 
+/// A record of a worker that had `now`'s pid before `now` started.
+fn record_before(now: Identity) -> Recorded {
+    Recorded {
+        tag: tag(),
+        leader: Identity {
+            start: now.start - 1,
+            ..now
+        },
+    }
+}
+
 fn sleep() {
     std::thread::sleep(Duration::from_secs(300));
 }
@@ -108,11 +117,13 @@ fn sleep() {
 fn family(out: &Path) {
     let mut listed = String::new();
     for kind in ["plain", "group", "session", "bare"] {
-        let mut command = match kind {
+        let mode = if kind == "session" {
             // Left the session; same environment.
-            "session" => stand_in_command("child-session", None),
-            _ => stand_in_command("child", None),
+            "child-session"
+        } else {
+            "child"
         };
+        let mut command = stand_in_command(mode, None);
         match kind {
             // Left the group; same session and environment.
             "group" => {
@@ -128,18 +139,31 @@ fn family(out: &Path) {
         let child = command.spawn().unwrap();
         if kind == "session" {
             // Listed once it has left the session, so that only its tag can find it.
-            let pid = rustix::process::Pid::from_child(&child);
-            while rustix::process::getsid(Some(pid)).ok() != Some(pid) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            wait_leads_session(&child);
         }
         writeln!(listed, "{kind} {}", child.id()).unwrap();
         // Never waited for: the worker's stop must find them.
         std::mem::forget(child);
     }
-    std::fs::write(out.with_extension("tmp"), listed).unwrap();
-    std::fs::rename(out.with_extension("tmp"), out).unwrap();
+    publish(out, listed);
     sleep();
+}
+
+/// Writes `text` to `out` whole: to a file beside it first, then renamed, so that a reader
+/// never sees part of it.
+fn publish(out: &Path, text: impl AsRef<[u8]>) {
+    std::fs::write(out.with_extension("tmp"), text).unwrap();
+    std::fs::rename(out.with_extension("tmp"), out).unwrap();
+}
+
+/// Waits until `child` leads its own session.
+fn wait_leads_session(child: &Child) {
+    let pid = rustix::process::Pid::from_child(child);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rustix::process::getsid(Some(pid)).ok() != Some(pid) {
+        assert!(Instant::now() < deadline, "the child never led a session");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn stand_in_command(mode: &str, out: Option<&Path>) -> Command {
@@ -321,13 +345,7 @@ fn a_recorded_pid_that_names_another_process_now_is_never_killed() {
     // A process that is no worker, and a record of a worker that had its pid before.
     let stranger = Started(stand_in_command("child", None).spawn().unwrap());
     let now = identity(stranger.0.id());
-    let before = Recorded {
-        tag: tag(),
-        leader: Identity {
-            start: now.start - 1,
-            ..now
-        },
-    };
+    let before = record_before(now);
     // Its session is the test's, not one the record names; the sweep must not take the pid
     // for the worker's.
     let killed = descant_supervisor::sweep(&[before]).unwrap();
@@ -340,23 +358,8 @@ fn a_reused_session_leader_pid_leaves_that_session_alone() {
     // A stranger that leads its own session, under a pid a recorded worker once had.
     let stranger = Started(stand_in_command("child-session", None).spawn().unwrap());
     let now = identity(stranger.0.id());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while rustix::process::getsid(Some(rustix::process::Pid::from_child(&stranger.0))).ok()
-        != rustix::process::Pid::from_raw(now.pid.try_into().unwrap())
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the stranger never led a session"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let before = Recorded {
-        tag: tag(),
-        leader: Identity {
-            start: now.start - 1,
-            ..now
-        },
-    };
+    wait_leads_session(&stranger.0);
+    let before = record_before(now);
     assert_eq!(descant_supervisor::sweep(&[before]).unwrap(), []);
     assert!(running(now));
 }
@@ -432,15 +435,7 @@ fn a_record_from_another_boot_names_no_process() {
     // The same pid and start, in a session the record would name, but from before a reboot.
     let stranger = Started(stand_in_command("child-session", None).spawn().unwrap());
     let now = identity(stranger.0.id());
-    let pid = rustix::process::Pid::from_child(&stranger.0);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while rustix::process::getsid(Some(pid)).ok() != Some(pid) {
-        assert!(
-            Instant::now() < deadline,
-            "the stranger never led a session"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_leads_session(&stranger.0);
     let before = Recorded {
         tag: tag(),
         leader: Identity {

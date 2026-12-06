@@ -14,17 +14,7 @@ use std::sync::OnceLock;
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal};
 
-/// What [`Pinned::facts`] reads of a process.
-#[derive(Debug)]
-pub(crate) struct Facts {
-    pub start: u64,
-    pub session: u32,
-    pub uid: u32,
-    /// Not a zombie: a zombie has ended and only waits to be reaped.
-    pub alive: bool,
-    /// Stopped by a signal: it runs no code until continued.
-    pub stopped: bool,
-}
+use crate::Facts;
 
 /// One process, held so that its pid cannot name another process while it is held.
 #[derive(Debug)]
@@ -69,25 +59,19 @@ impl Pinned {
         }))
     }
 
-    /// Whether the process's environment, as it was when the process started its program,
-    /// holds `name=value`; `None` when it cannot be read (a process may forbid it).
-    pub fn carries(&self, name: &str, value: &str) -> io::Result<Option<bool>> {
-        let environ = match self.read("environ") {
-            Ok(Some(environ)) => environ,
-            Ok(None) => return Ok(Some(false)),
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let wanted = format!("{name}={value}");
-        Ok(Some(
-            environ
-                .split(|byte| *byte == 0)
-                .any(|entry| entry == wanted.as_bytes()),
-        ))
+    /// The worker tags in the process's environment, as it was when the process started its
+    /// program ([`crate::tags_in`]); `None` when it cannot be read (a process may forbid it).
+    pub fn tags(&self) -> io::Result<Option<Vec<Vec<u8>>>> {
+        match self.read("environ") {
+            Ok(Some(environ)) => Ok(Some(crate::tags_in(environ.split(|byte| *byte == 0)))),
+            Ok(None) => Ok(Some(Vec::new())),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
-    /// Sends `signal` through the pin. `start` is not needed here: the pin is the check.
-    pub fn signal(&self, _start: u64, signal: Signal) -> io::Result<()> {
+    /// Sends `signal` through the pin.
+    pub fn signal(&self, signal: Signal) -> io::Result<()> {
         match rustix::process::pidfd_send_signal(&self.fd, signal) {
             Ok(()) | Err(Errno::SRCH) => Ok(()),
             Err(e) => Err(e.into()),

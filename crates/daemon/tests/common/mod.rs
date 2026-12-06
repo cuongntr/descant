@@ -11,6 +11,12 @@ use std::time::{Duration, Instant};
 
 use descant_protocol::StateDir;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+/// What the daemon keeps of `credential`.
+pub fn hash(credential: &str) -> [u8; 32] {
+    Sha256::digest(credential.as_bytes()).into()
+}
 
 const HELPER_ENV: &str = "DESCANT_TEST_DAEMON_STATE";
 

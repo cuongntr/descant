@@ -6,14 +6,10 @@
 use std::fmt::Write as _;
 
 use descant_client::{Client, ClientError, read_credential};
-use descant_protocol::{Health, PROTOCOL_VERSION, Problem, Refusal, StateDir};
+use descant_protocol::{AgentStanding, Health, PROTOCOL_VERSION, Problem, Refusal, StateDir};
 
 /// What `health` found: the daemon's own report, or why there is none.
-#[derive(Debug)]
-enum Found {
-    Report(Health),
-    NoReport(Problem),
-}
+type Found = Result<Health, Problem>;
 
 pub(crate) fn health(state: &StateDir) -> Result<(), String> {
     let found = ask(state);
@@ -26,50 +22,41 @@ pub(crate) fn health(state: &StateDir) -> Result<(), String> {
 }
 
 fn ask(state: &StateDir) -> Found {
-    let mut client = match Client::connect(state, "cli") {
-        Ok(client) => client,
-        Err(e) => return Found::NoReport(unreachable(state, &e)),
-    };
+    let mut client = Client::connect(state, "cli").map_err(|e| unreachable(state, &e))?;
     let path = state.human_credential();
-    let credential = match read_credential(&path) {
-        Ok(credential) => credential,
-        Err(e) => {
-            let fix = if path.exists() {
-                format!(
-                    "make {} readable by you alone: `chmod 600` it",
-                    path.display()
-                )
-            } else {
-                "the daemon writes the Human's credential when it starts without one: stop \
-                 the daemon's process (`descant daemon run`), since `descant daemon stop` needs \
-                 the credential, then run `descant daemon start`"
-                    .to_owned()
-            };
-            return Found::NoReport(Problem {
-                what: e.to_string(),
-                fix,
-            });
+    let credential = read_credential(&path).map_err(|e| {
+        let fix = if path.exists() {
+            format!(
+                "make {} readable by you alone: `chmod 600` it",
+                path.display()
+            )
+        } else {
+            "the daemon writes the Human's credential when it starts without one: stop the \
+             daemon's process (`descant daemon run`), since `descant daemon stop` needs the \
+             credential, then run `descant daemon start`"
+                .to_owned()
+        };
+        Problem {
+            what: e.to_string(),
+            fix,
         }
-    };
-    match client.health(&credential) {
-        Ok(health) => Found::Report(health),
-        Err(e) => {
-            let fix = if e.refusal() == Some(Refusal::NotRegistered) {
-                format!(
-                    "{} is not the credential the daemon holds for the Human; the daemon takes \
-                     the file's at start: stop the daemon's process (`descant daemon run`), then \
-                     run `descant daemon start`",
-                    path.display()
-                )
-            } else {
-                format!("see the daemon's log, {}", state.log().display())
-            };
-            Found::NoReport(Problem {
-                what: e.to_string(),
-                fix,
-            })
+    })?;
+    client.health(&credential).map_err(|e| {
+        let fix = if e.refusal() == Some(Refusal::NotRegistered) {
+            format!(
+                "{} is not the credential the daemon holds for the Human; the daemon takes the \
+                 file's at start: stop the daemon's process (`descant daemon run`), then run \
+                 `descant daemon start`",
+                path.display()
+            )
+        } else {
+            format!("see the daemon's log, {}", state.log().display())
+        };
+        Problem {
+            what: e.to_string(),
+            fix,
         }
-    }
+    })
 }
 
 /// Why the daemon could not be asked, and what to do.
@@ -102,8 +89,8 @@ fn unreachable(state: &StateDir, e: &ClientError) -> Problem {
 
 fn problems(found: &Found) -> usize {
     match found {
-        Found::NoReport(_) => 1,
-        Found::Report(health) => {
+        Err(_) => 1,
+        Ok(health) => {
             health.teams.iter().filter(|t| t.problem.is_some()).count()
                 + health.agents.iter().filter(|a| a.problem.is_some()).count()
         }
@@ -113,17 +100,14 @@ fn problems(found: &Found) -> usize {
 fn render(found: &Found) -> String {
     let mut out = String::new();
     let health = match found {
-        Found::NoReport(problem) => {
+        Err(problem) => {
             line(&mut out, "daemon", "not answering", Some(problem));
             out.push_str("teams: not known until the daemon answers\n");
             return out;
         }
-        Found::Report(health) => health,
+        Ok(health) => health,
     };
-    let daemon = format!(
-        "running, pid {}, descant {}, protocol {}",
-        health.pid, health.daemon, health.protocol
-    );
+    let daemon = crate::daemon::running(health.pid, &health.daemon, health.protocol);
     line(&mut out, "daemon", &daemon, None);
     if health.teams.is_empty() {
         out.push_str("teams: none\n");
@@ -138,12 +122,20 @@ fn render(found: &Found) -> String {
     }
     for agent in &health.agents {
         let state = match (&agent.version, agent.standing) {
-            (Some(version), Some(standing)) => format!("{version}, {standing:?}").to_lowercase(),
+            (Some(version), Some(standing)) => format!("{version}, {}", word(standing)),
             _ => "not installed".to_owned(),
         };
         line(&mut out, &agent.agent, &state, agent.problem.as_ref());
     }
     out
+}
+
+fn word(standing: AgentStanding) -> &'static str {
+    match standing {
+        AgentStanding::Tested => "tested",
+        AgentStanding::Untested => "untested",
+        AgentStanding::Breaking => "breaking",
+    }
 }
 
 /// `name: state, ok`, or `name: state, broken: what` with its fix on the next line.
@@ -160,7 +152,7 @@ fn line(out: &mut String, name: &str, state: &str, problem: Option<&Problem>) {
 
 #[cfg(test)]
 mod tests {
-    use descant_protocol::{AgentHealth, AgentStanding, TeamHealth};
+    use descant_protocol::{AgentHealth, TeamHealth};
 
     use super::*;
 
@@ -190,7 +182,7 @@ mod tests {
 
     #[test]
     fn a_broken_team_is_named_with_its_fix_and_counted() {
-        let found = Found::Report(health());
+        let found = Ok(health());
         assert_eq!(
             render(&found),
             "daemon: running, pid 7, descant 0.0.0, protocol 1, ok\n\
@@ -209,7 +201,7 @@ mod tests {
         report.agents = vec![
             AgentHealth {
                 agent: "claude-code".to_owned(),
-                version: Some("2.1.0".to_owned()),
+                version: Some("2.1.0-RC1".to_owned()),
                 standing: Some(AgentStanding::Untested),
                 problem: None,
             },
@@ -220,9 +212,9 @@ mod tests {
                 problem: None,
             },
         ];
-        let shown = render(&Found::Report(report));
+        let shown = render(&Ok(report));
         assert!(
-            shown.contains("claude-code: 2.1.0, untested, ok"),
+            shown.contains("claude-code: 2.1.0-RC1, untested, ok"),
             "{shown}"
         );
         assert!(shown.contains("codex: not installed, ok"), "{shown}");

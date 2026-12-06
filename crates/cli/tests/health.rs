@@ -4,7 +4,6 @@
 //! `crates/daemon/tests/health.rs`, which can write one into the store.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 
 use serde_json::{Value, json};
@@ -60,7 +59,7 @@ fn a_daemon_speaking_another_protocol_fails_with_its_fix() {
     common::chmod(&home.state, 0o700);
     let socket = home.state.join("daemon.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    common::chmod(&socket, 0o600);
     let other = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut line = String::new();
