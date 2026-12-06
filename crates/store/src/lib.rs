@@ -251,6 +251,37 @@ impl Store {
         one_worker(changed, worker)
     }
 
+    /// Takes a worker's credential away and keeps its process recorded: for a worker whose
+    /// processes may still run after a stop that failed, so a later sweep can find them.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the participant is not a worker; [`StoreError::Database`].
+    pub fn clear_credential(&mut self, worker: ParticipantId) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE participant SET credential_hash = NULL WHERE id = ?1 AND kind = ?2",
+            (
+                codec::sql(worker.get())?,
+                codec::kind_to_sql(ParticipantKind::Worker),
+            ),
+        )?;
+        one_worker(changed, worker)
+    }
+
+    /// Takes every worker's credential away: at daemon start, before any worker runs, so no
+    /// credential of an earlier run is honoured, whatever point that run was killed at.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn clear_worker_credentials(&mut self) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE participant SET credential_hash = NULL WHERE kind = ?1",
+            [codec::kind_to_sql(ParticipantKind::Worker)],
+        )?;
+        Ok(())
+    }
+
     /// Records a mail, unless the sender sent it before with the same client identifier.
     ///
     /// # Errors

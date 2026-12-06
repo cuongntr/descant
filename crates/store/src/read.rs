@@ -405,7 +405,7 @@ impl Store {
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn members(&self, team: TeamId) -> Result<Vec<Member>, StoreError> {
-        let query = "SELECT id, role, kind, started_by, pid IS NOT NULL FROM participant
+        let query = "SELECT id, role, kind, started_by FROM participant
                      WHERE team = ?1 ORDER BY id";
         all(&self.conn, query, [sql(team.get())?], |row| {
             let kind: String = row.get(2)?;
@@ -414,7 +414,6 @@ impl Store {
                 role: role_name(&row.get::<_, String>(1)?)?,
                 kind: codec::kind_from_sql(&kind)?,
                 started_by: participant_id(row.get(3)?)?,
-                running: row.get(4)?,
             })
         })
     }

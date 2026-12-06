@@ -482,3 +482,24 @@ fn a_worker_that_keeps_starting_processes_is_stopped_whole() {
         }
     }
 }
+
+#[test]
+fn a_leader_that_ends_is_seen_while_a_process_it_left_keeps_its_output_open() {
+    let mut command = Command::new("/bin/sh");
+    // The background `sleep` inherits the output and keeps it open after the leader exits.
+    command.args(["-c", "sleep 30 & read line; exit 0"]);
+    let mut worker = descant_supervisor::start(command, &tag()).unwrap();
+    let leader = worker.recorded().leader;
+    assert!(!worker.leader_ended().unwrap());
+    worker.write(b"go\n", Duration::from_secs(5)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !worker.leader_ended().unwrap() {
+        assert!(Instant::now() < deadline, "the leader's end was not seen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Not reaped by the check: the pid still names the leader, so the stop finds its session.
+    assert!(worker.leader_ended().unwrap());
+    assert_eq!(identity(leader.pid), leader);
+    worker.stop().unwrap();
+    assert!(gone(leader));
+}

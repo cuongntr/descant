@@ -102,6 +102,22 @@ pub fn identity_of(pid: u32) -> io::Result<Option<Identity>> {
     }))
 }
 
+/// Whether the process `identity` names still runs: it exists, is the same process, and has not
+/// ended (one that has ended but is not reaped yet runs nothing).
+///
+/// # Errors
+///
+/// When the system cannot be asked.
+pub fn runs(identity: Identity) -> io::Result<bool> {
+    let Some(pinned) = os::Pinned::open(identity.pid)? else {
+        return Ok(false);
+    };
+    let boot = os::boot()?;
+    Ok(pinned
+        .facts()?
+        .is_some_and(|facts| facts.alive && facts.start == identity.start && boot == identity.boot))
+}
+
 /// A started worker. Dropping it stops it, as [`Worker::stop`] does, without the exit status.
 #[derive(Debug)]
 pub struct Worker {
@@ -288,6 +304,27 @@ impl Worker {
             self.child.stdin = None;
         }
         result
+    }
+
+    /// Whether the worker's leader has ended. It is not reaped here, so its pid keeps naming it,
+    /// and proving its session, until [`Worker::stop`]. Its output may stay open after it ends,
+    /// held by a process it left behind, so this is how its end is seen.
+    ///
+    /// # Errors
+    ///
+    /// When the system cannot be asked.
+    pub fn leader_ended(&self) -> io::Result<bool> {
+        let Some(pid) = i32::try_from(self.child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            return Ok(false);
+        };
+        let options = rustix::process::WaitIdOptions::EXITED
+            | rustix::process::WaitIdOptions::NOHANG
+            | rustix::process::WaitIdOptions::NOWAIT;
+        let status = rustix::process::waitid(rustix::process::WaitId::Pid(pid), options)?;
+        Ok(status.is_some())
     }
 
     /// Kills the worker's process group, then each of its processes that left the group

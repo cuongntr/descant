@@ -283,6 +283,17 @@ of 5 seconds. A worker's process is recorded once it has started; a daemon kille
 start and that record leaves a process no later sweep looks for (a window of one store write).
 When the daemon stops it stops every worker, so the next start finds none of them running.
 
+A worker has one lifecycle at a time. A start of a running worker leaves it running; a start of a
+worker that is ending waits for its end to be recorded, then starts it afresh; a stop waits until
+the worker's end is recorded; once the daemon begins to stop, no worker starts. A worker's end is
+seen when its output closes or its leader ends, whichever comes first, since a process it left
+behind may hold its output open. A worker counts as stopped once its leader is gone; processes a
+sweep could not check (an environment it could not read, as a process that is not dumpable has)
+are reported in the team's record. A worker whose leader could not be killed keeps its process
+recorded, without a credential, and is swept again before it starts and at every daemon start.
+At daemon start every worker's credential is cleared before any call is served, so none of an
+earlier run is honoured, whatever point that run was killed at.
+
 Rejected: a shim process per worker that keeps its pipes open across daemon restarts. It would
 let workers survive a daemon crash but doubles the process tree to supervise. Revisit if the
 exit suite shows restart cost matters.

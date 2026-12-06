@@ -13,7 +13,7 @@ use descant_domain::score::{Permissions, Score};
 use descant_domain::team;
 use descant_protocol::{
     Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, PROTOCOL_VERSION, Problem,
-    Response, SendArgs, SendResult, StartResult, Stopping, TeamHealth, TeamSummary, rpc_error,
+    Response, SendArgs, SendResult, Stopping, TeamHealth, TeamSummary, rpc_error,
 };
 use descant_store::{NewMail, RecordKind, Sent, Store, StoreError};
 
@@ -242,17 +242,8 @@ fn team_call(
             )?;
             start_plan(store, id, &rules, worker)
         }
-        (Ok(Allowed::StartAgain(worker)), Call::Start(_)) => {
-            if members.iter().any(|m| m.id == worker && m.running) {
-                return answer(Response::result(
-                    id,
-                    &StartResult {
-                        participant: worker.get(),
-                    },
-                ));
-            }
-            start_plan(store, id, &rules, worker)
-        }
+        // A worker that runs already is left running: `workers` decides, since only it knows.
+        (Ok(Allowed::StartAgain(worker)), Call::Start(_)) => start_plan(store, id, &rules, worker),
         (Ok(Allowed::Stop(worker)), Call::Stop(_)) => Ok(Served::Stop { id, worker }),
         (Ok(_), _) => {
             unreachable!("`authorize` answers each action with its own allowance")

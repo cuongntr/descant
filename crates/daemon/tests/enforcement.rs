@@ -197,10 +197,10 @@ fn refusals(store: &Store, team: TeamId) -> Vec<String> {
 fn every_pair_of_roles_of_each_shipped_score_is_decided_as_the_design_says() {
     let dir = tempfile::tempdir().unwrap();
     let state = StateDir::at(dir.path().join("state"));
-    // The first start writes the Human's credential; the workers are written while it is down.
-    let mut daemon = Daemon::start(&state);
+    // The workers are written while it runs: a daemon that starts takes every worker's
+    // credential away, since no worker runs before it starts one.
+    let daemon = Daemon::start(&state);
     let human = daemon.human_credential();
-    drop(daemon);
 
     let mut store = Store::open(&state.database()).unwrap();
     // `open`: two holders of each role that allows two, so that a role can message another
@@ -244,7 +244,6 @@ fn every_pair_of_roles_of_each_shipped_score_is_decided_as_the_design_says() {
         ));
     }
     drop(store);
-    daemon = Daemon::start(&state);
     let mut c = daemon.connect();
 
     let mut expected_refusals: BTreeMap<String, usize> = BTreeMap::new();
@@ -344,7 +343,6 @@ fn a_call_is_its_credentials_participant_and_no_one_elses() {
     let state = StateDir::at(dir.path().join("state"));
     let daemon = Daemon::start(&state);
     let human = daemon.human_credential();
-    drop(daemon);
     let mut store = Store::open(&state.database()).unwrap();
     let pair = seed(
         &mut store,
@@ -363,7 +361,6 @@ fn a_call_is_its_credentials_participant_and_no_one_elses() {
         &[("advisor", 1)],
     );
     drop(store);
-    let daemon = Daemon::start(&state);
     let mut c = daemon.connect();
     let peer = &pair.callers["peer"][0];
     let send = |to: &str, client: &str| json!({"to": to, "client_id": client, "body": "hi"});

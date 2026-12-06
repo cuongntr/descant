@@ -83,8 +83,6 @@ pub struct Member {
     pub kind: ParticipantKind,
     /// The participant that started it; `None` for the Human.
     pub started_by: Option<ParticipantId>,
-    /// A worker whose process runs; never the Human.
-    pub running: bool,
 }
 
 /// A team a principal takes part in, and its participant there.
@@ -480,14 +478,12 @@ mod tests {
     }
 
     fn member(id: u64, role: &str, kind: ParticipantKind) -> Member {
-        let worker = kind == ParticipantKind::Worker;
         Member {
             id: ParticipantId::new(id),
             role: name(role),
             kind,
             // Workers here are started by the Human, participant 1.
-            started_by: worker.then(|| ParticipantId::new(1)),
-            running: worker,
+            started_by: (kind == ParticipantKind::Worker).then(|| ParticipantId::new(1)),
         }
     }
 

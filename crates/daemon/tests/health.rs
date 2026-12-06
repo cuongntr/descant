@@ -64,8 +64,9 @@ fn a_team_whose_score_no_longer_checks_is_named_with_its_fix() {
 fn only_the_human_may_ask() {
     let dir = tempfile::tempdir().unwrap();
     let state = StateDir::at(dir.path().join("state"));
-    drop(Daemon::start(&state));
-    // A registered worker of a team, with a credential the daemon knows.
+    // A registered worker of a team, with a credential the daemon knows: written while the
+    // daemon runs, since one that starts takes every worker's credential away.
+    let daemon = Daemon::start(&state);
     let mut store = descant_store::Store::open(&state.database()).unwrap();
     let text = descant_score::shipped("lead-peer").unwrap();
     let (team, _) = store
@@ -79,8 +80,6 @@ fn only_the_human_may_ask() {
         .set_credential_hash(worker, &common::hash(credential))
         .unwrap();
     drop(store);
-
-    let daemon = Daemon::start(&state);
     let mut connection = daemon.connect();
     // The worker is known: it may send within its team.
     let send = connection.call(

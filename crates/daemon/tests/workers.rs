@@ -17,6 +17,7 @@ use descant_domain::mail::MailState;
 use descant_protocol::StateDir;
 use descant_store::{RecordKind, Store};
 use serde_json::{Value, json};
+use sha2::Digest;
 
 mod common;
 
@@ -453,6 +454,7 @@ fn a_daemon_killed_at_each_step_of_delivery_starts_again_on_a_state_that_holds()
         let human = Human::found(&mut c, &daemon, "crew", &world.project);
         let peer = human.start(&mut c, "peer");
         let (pid, _, _) = wait_started(&world.state, peer);
+        let old_credential = std::fs::read_to_string(world.credential_file(peer)).unwrap();
         let args = json!({"to": peer.to_string(), "client_id": "1", "body": "hello"});
         // The daemon may die before the reply: then the mail may exist, pending.
         let reply = c.try_call("send", &human.params(args));
@@ -475,13 +477,21 @@ fn a_daemon_killed_at_each_step_of_delivery_starts_again_on_a_state_that_holds()
         assert!(!world.credential_file(peer).exists(), "{step}");
         let after = world.store().members(team).unwrap();
         assert_eq!(after.len(), before.len(), "{step}");
-        assert!(after.iter().all(|m| !m.running), "{step}");
+        assert!(
+            world.store().running_workers().unwrap().is_empty(),
+            "{step}"
+        );
+        let mut c = daemon.connect();
+        let answer = c.call(
+            "start",
+            &json!({"credential": old_credential.trim(), "role": "peer"}),
+        );
+        assert_eq!(refusal(&answer), "not_registered", "{step}: {answer}");
         let row = world.mail(mail);
         if step == "settle" {
             assert!(acknowledged(&row), "{step}: {row:?}");
         } else {
             assert!(pending_again(&row), "{step}: {row:?}");
-            let mut c = daemon.connect();
             human.start_again(&mut c, peer);
             world.wait_mail(mail, "acknowledged", acknowledged);
             let batches = world.batches(peer);
@@ -594,4 +604,190 @@ fn a_stop_kills_no_worker_of_another_state_directory() {
     assert!(!alive(pids[0]));
     assert!(alive(pids[1]));
     assert!(worlds[1].running(peers[1].1));
+}
+
+/// The daemon killed after a starting worker's credential is stored and before its process is:
+/// after the restart that credential names no one.
+#[test]
+fn a_daemon_killed_while_a_worker_starts_leaves_no_credential_that_works() {
+    let world = World::new();
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_CRASH_AFTER", "credential")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let answer = c.try_call("start", &human.params(json!({"role": "peer"})));
+    assert!(answer.is_none(), "{answer:?}");
+    daemon.wait_crashed();
+    let peer = 2;
+    let credential = std::fs::read_to_string(world.credential_file(peer)).unwrap();
+    assert!(
+        started(&world.state, peer).is_none(),
+        "no process was started"
+    );
+
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let answer = c.call(
+        "start",
+        &json!({"credential": credential.trim(), "role": "peer"}),
+    );
+    assert_eq!(refusal(&answer), "not_registered", "{answer}");
+    assert!(!world.credential_file(peer).exists());
+    // It starts again as itself.
+    assert_eq!(human.start_again(&mut c, peer), peer);
+    wait_started(&world.state, peer);
+}
+
+/// What an end names decides what it settles: an end of a turn that is not the open one
+/// changes nothing, and a turn the agent reports failed gives its batch again.
+#[test]
+fn an_end_settles_only_the_turn_it_names() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+
+    plan_roles(&world.state, &[("peer", "completed+failed,completed")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "failed", "failed");
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert!(row.redelivered);
+    assert_eq!(world.batches(peer)[1][0]["given_again"], true);
+
+    plan_roles(&world.state, &[("peer", "completed+stale")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "stale", "stale");
+    eventually("the stray end in the record", || {
+        !world.records("crew", RecordKind::StrayEnd).is_empty()
+    });
+    let row = world.mail(mail);
+    assert!(offered(&row), "{row:?}");
+    assert!(!row.redelivered);
+    human.stop(&mut c, peer);
+    assert!(pending_again(&world.mail(mail)));
+}
+
+/// A worker whose process ends while a child it left keeps its output open is still seen to
+/// end: its turn ends unfinished and the child is killed.
+#[test]
+fn a_worker_whose_process_ends_is_seen_to_end_though_its_output_stays_open() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "leave-child")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "1", "hello");
+    world.wait_mail(mail, "pending again", pending_again);
+    assert!(!world.running(peer));
+    let child = common::beside(&world.state).join(format!("given/{peer}.child"));
+    let child: u32 = std::fs::read_to_string(child).unwrap().parse().unwrap();
+    eventually("the child to be killed", || !alive(child));
+}
+
+/// A worker that writes without pause is stopped all the same.
+#[test]
+fn a_worker_that_floods_its_output_is_still_stopped() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "flood")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    human.send(&mut c, peer, "1", "hello");
+    eventually("the batch to be read", || world.batches(peer).len() == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let stopping = Instant::now();
+    human.stop(&mut c, peer);
+    assert!(stopping.elapsed() < Duration::from_secs(5));
+    assert!(!world.running(peer));
+}
+
+/// Starts and stops of one worker from two callers at once leave it either running with one
+/// process or stopped, never both, and a last start delivers its mail.
+#[test]
+fn starts_and_stops_at_once_leave_one_worker_in_one_state() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "silent")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let human = &human;
+    for _ in 0..15 {
+        std::thread::scope(|scope| {
+            scope.spawn(|| human.stop(&mut daemon.connect(), peer));
+            scope.spawn(|| human.start_again(&mut daemon.connect(), peer));
+            scope.spawn(|| human.start_again(&mut daemon.connect(), peer));
+        });
+        let store = world.store();
+        let worker = store.worker(ParticipantId::new(peer)).unwrap().unwrap();
+        match worker.process {
+            Some(process) => {
+                assert!(alive(process.pid));
+                assert!(world.credential_file(peer).exists());
+                // The stand-in writes its own pid once it runs.
+                eventually("the recorded process to be the one running", || {
+                    started(&world.state, peer).is_some_and(|(pid, _, _)| pid == process.pid)
+                });
+            }
+            None => assert!(!world.credential_file(peer).exists()),
+        }
+    }
+    plan_roles(&world.state, &[("peer", "completed")]);
+    human.stop(&mut c, peer);
+    human.start_again(&mut c, peer);
+    let mail = human.send(&mut c, peer, "last", "last");
+    world.wait_mail(mail, "acknowledged", acknowledged);
+}
+
+/// A worker whose earlier run left a process recorded (a stop that failed, or a sweep at
+/// daemon start that failed) has that process killed before it starts again.
+#[test]
+fn a_start_again_first_kills_what_an_earlier_run_left_recorded() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    human.stop(&mut c, peer);
+
+    // A process that carries the worker's tag, recorded as its process, as a failed stop leaves.
+    let root = world.state.root().canonicalize().unwrap();
+    let digest = sha2::Sha256::digest(root.as_os_str().as_encoded_bytes());
+    let scope = digest[..8]
+        .iter()
+        .fold(String::new(), |text, byte| text + &format!("{byte:02x}"));
+    let mut left = std::process::Command::new("sleep")
+        .arg("3600")
+        .env(descant_supervisor::WORKER_ENV, format!("{scope}-{peer}"))
+        .spawn()
+        .unwrap();
+    let identity = descant_supervisor::identity_of(left.id()).unwrap().unwrap();
+    world
+        .store()
+        .set_process(
+            ParticipantId::new(peer),
+            descant_store::Process {
+                pid: identity.pid,
+                start: identity.start,
+                boot: identity.boot,
+            },
+        )
+        .unwrap();
+
+    human.start_again(&mut c, peer);
+    let killed = (0..250).find_map(|_| {
+        let status = left.try_wait().unwrap();
+        if status.is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        status
+    });
+    if killed.is_none() {
+        let _ = left.kill();
+        let _ = left.wait();
+    }
+    let status = killed.expect("the earlier run's process was not killed");
+    assert!(!status.success(), "killed, not ended: {status:?}");
+    wait_started(&world.state, peer);
 }

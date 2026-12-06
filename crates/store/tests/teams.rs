@@ -28,7 +28,6 @@ fn founding_adds_the_human_in_the_founders_role_and_keeps_the_score() {
             role: RoleName::new("lead").unwrap(),
             kind: ParticipantKind::Human,
             started_by: None,
-            running: false,
         }]
     );
     assert_eq!(
@@ -130,8 +129,6 @@ fn a_worker_runs_in_its_teams_directory_and_its_process_comes_and_goes() {
     assert_eq!(store.running_workers().unwrap(), [running]);
     let members = store.members(team).unwrap();
     assert_eq!(members[1].started_by, Some(human));
-    assert!(members[1].running);
-    assert!(!members[0].running);
 
     // Stopped: no process, and its credential no longer names it.
     store.set_stopped(peer).unwrap();

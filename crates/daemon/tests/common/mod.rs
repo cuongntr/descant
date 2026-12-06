@@ -188,12 +188,17 @@ pub fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 /// It plays a plan, given as the model (`--model`, from [`plan_roles`]): fixture names of WP-010's
 /// recorded Claude Code streams separated by commas, the n-th played for the n-th batch it reads
 /// (the last again for any later one), each `result_index` set to that batch's index as
-/// Claude Code counts them. `process-ended` ends the process after its lines. Two plans are no
-/// streams: `mute` never reads its input, and `silent` reads it and says nothing. With no model
-/// it plays `completed`. A stand-in whose input ends stays until it is killed.
+/// Claude Code counts them. `process-ended` ends the process after its lines. A fixture name may
+/// carry a change to its `result` line: `+failed` reports the turn failed (`is_error`, an error
+/// subtype), `+stale` names a turn that is not the open one (its index plus 1000). Two more steps
+/// are no recording: `leave-child` starts a child that keeps the output open and ends the
+/// process, and `flood` writes lines without pause. Two plans are no streams: `mute` never reads
+/// its input, and `silent` reads it and says nothing. With no model it plays `completed`. A
+/// stand-in whose input ends stays until it is killed.
 ///
 /// Each stand-in writes, under [`beside`]`/given/<participant>`, its arguments, directory and
-/// process id (`.start`) and each line it reads (`.jsonl`).
+/// process id (`.start`), each line it reads (`.jsonl`), and the process id of a child it leaves
+/// (`.child`).
 pub mod stand_in {
     use std::io::{BufRead, Write};
     use std::path::Path;
@@ -239,11 +244,33 @@ pub mod stand_in {
                 continue;
             }
             let step = steps[index.min(steps.len() - 1)];
-            let text = std::fs::read_to_string(format!("{TRANSCRIPTS}/{step}.jsonl")).unwrap();
+            if step == "leave-child" {
+                let child = std::process::Command::new("sleep")
+                    .arg("3600")
+                    .spawn()
+                    .unwrap();
+                std::fs::write(given.join(format!("{tag}.child")), child.id().to_string()).unwrap();
+                std::process::exit(0);
+            }
+            if step == "flood" {
+                loop {
+                    let _ = writeln!(out, "{{\"type\":\"flood\"}}");
+                }
+            }
+            let (fixture, change) = step.split_once('+').unwrap_or((step, ""));
+            let text = std::fs::read_to_string(format!("{TRANSCRIPTS}/{fixture}.jsonl")).unwrap();
             for event in text.lines() {
                 let mut event: serde_json::Value = serde_json::from_str(event).unwrap();
                 if event.get("result_index").is_some() {
                     event["result_index"] = index.into();
+                    match change {
+                        "failed" => {
+                            event["is_error"] = true.into();
+                            event["subtype"] = "error_during_execution".into();
+                        }
+                        "stale" => event["result_index"] = (index + 1000).into(),
+                        _ => {}
+                    }
                 }
                 writeln!(out, "{event}").unwrap();
             }
