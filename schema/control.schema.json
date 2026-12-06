@@ -298,7 +298,7 @@
       "description": "The result of `health`. Whatever it reports as a [`Problem`] makes `descant health` exit\nnon-zero.",
       "properties": {
         "agents": {
-          "description": "Every coding agent Descant can run as a worker. Empty until the first one is supported\n(FEAT-002/WP-010).",
+          "description": "Every coding agent Descant can run as a worker. Empty until the first one is supported\n(FEAT-002/WP-019).",
           "items": {
             "$ref": "#/$defs/AgentHealth"
           },
@@ -575,7 +575,7 @@
           "type": "object"
         },
         {
-          "description": "Starts a worker for a role, as the score allows. Answered with [`StartResult`]. An\nallowed start is answered [`rpc_error::METHOD_NOT_FOUND`] until the daemon starts workers\n(FEAT-002/WP-010).",
+          "description": "Starts a worker for a role, as the score allows. Answered with [`StartResult`]. An\nallowed start is answered [`rpc_error::METHOD_NOT_FOUND`] until the daemon starts workers\n(FEAT-002/WP-019).",
           "properties": {
             "method": {
               "const": "start",

@@ -234,6 +234,11 @@ dependencies = [
 [[package]]
 name = "descant-agents"
 version = "0.0.0"
+dependencies = [
+ "descant-domain",
+ "serde_json",
+ "toml_edit",
+]
 
 [[package]]
 name = "descant-cli"

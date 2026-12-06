@@ -1,0 +1,156 @@
+//! Claude Code as a worker: `claude -p` reading and writing stream-json (FEAT-002 design,
+//! "Workers"; observed in `docs/research/turn-events-claude-code.md`).
+//!
+//! A batch is one user message on the worker's input. The worker answers with one event per
+//! line; the turn ends with one `result`. A turn completed only when that `result` says
+//! `subtype: success` and `is_error: false`. Claude Code names no turn in it: the daemon gives a
+//! worker its next batch only after the open turn ended, so a `result` belongs to the one open
+//! turn, and one that comes while none is open settles nothing.
+
+use descant_domain::score::Permissions;
+use descant_domain::turn::{Outcome, ReportedEnd};
+use serde_json::{Value, json};
+
+use crate::{Delivery, Launch, batch_text};
+
+/// The program, found on the daemon's `PATH`.
+pub const PROGRAM: &str = "claude";
+
+/// The tools a worker never gets: Claude Code's own sub-agents (REQ-005).
+const SUB_AGENT_TOOLS: &str = "Agent Task";
+
+/// The command that starts a Claude Code worker: stream-json both ways, no session kept on disk,
+/// none of the Human's settings, hooks or MCP servers, no sub-agents, and the permission
+/// behaviour the role's score chose. `model` is the Human's choice for the role; without one,
+/// the agent's default is used.
+#[must_use]
+pub fn launch(model: Option<&str>, permissions: Permissions) -> Launch {
+    let mut args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        // Only the working repository's settings, and none of its hooks.
+        "--setting-sources",
+        "project",
+        "--settings",
+        r#"{"disableAllHooks": true}"#,
+        // Only the MCP servers Descant names (WP-011 names its own).
+        "--strict-mcp-config",
+        "--disallowedTools",
+        SUB_AGENT_TOOLS,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    match permissions {
+        // What would prompt is denied at once, and the turn goes on.
+        Permissions::Refuse => args.extend(["--permission-prompts".into(), "none".into()]),
+        Permissions::Allow => {
+            args.extend(["--permission-mode".into(), "bypassPermissions".into()]);
+        }
+    }
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.to_owned()]);
+    }
+    Launch {
+        program: PROGRAM.to_owned(),
+        args,
+    }
+}
+
+/// A batch as the line to write to the worker's input: one user message, ending in a newline.
+#[must_use]
+pub fn batch_line(mails: &[Delivery<'_>]) -> String {
+    let message = json!({
+        "type": "user",
+        "message": {"role": "user", "content": batch_text(mails)},
+    });
+    format!("{message}\n")
+}
+
+/// What one line of the worker's output means to Descant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The worker's session started (`system`/`init`); it comes again with each turn.
+    Started(Started),
+    /// A turn ended, as the agent reported it.
+    TurnEnded(ReportedEnd),
+    /// The agent was refused a tool that would have prompted (`system`/`permission_denied`).
+    /// Only the tool's name is kept: its input is the agent's text, which the team record
+    /// does not take.
+    PermissionDenied { tool: String },
+    /// A line that is not one JSON object. It settles nothing.
+    Unreadable,
+    /// Anything else: the agent's text, tool calls, rate-limit notes and the like.
+    Other,
+}
+
+/// What a worker says of itself when its session starts, for the checks at start (WP-020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Started {
+    pub version: Option<String>,
+    pub model: Option<String>,
+    pub tools: Vec<String>,
+    /// The sub-agent types the agent lists.
+    pub agents: Vec<String>,
+    pub mcp_servers: Vec<String>,
+}
+
+/// Reads one line of the worker's output.
+#[must_use]
+pub fn read_line(line: &str) -> Event {
+    let Ok(Value::Object(event)) = serde_json::from_str::<Value>(line) else {
+        return Event::Unreadable;
+    };
+    let text = |key: &str| event.get(key).and_then(Value::as_str);
+    match (text("type"), text("subtype")) {
+        (Some("result"), subtype) => Event::TurnEnded(ReportedEnd {
+            agent_turn: None,
+            outcome: outcome(subtype, event.get("is_error"), text("terminal_reason")),
+        }),
+        (Some("system"), Some("init")) => Event::Started(Started {
+            version: text("claude_code_version").map(str::to_owned),
+            model: text("model").map(str::to_owned),
+            tools: strings(event.get("tools"), None),
+            agents: strings(event.get("agents"), None),
+            mcp_servers: strings(event.get("mcp_servers"), Some("name")),
+        }),
+        (Some("system"), Some("permission_denied")) => Event::PermissionDenied {
+            tool: text("tool_name").unwrap_or("an unnamed tool").to_owned(),
+        },
+        _ => Event::Other,
+    }
+}
+
+/// How a `result` ended its turn. Only `success` with `is_error: false` completed it; anything
+/// else, an unknown or missing field included, did not.
+fn outcome(subtype: Option<&str>, is_error: Option<&Value>, terminal: Option<&str>) -> Outcome {
+    let completed = subtype == Some("success") && is_error == Some(&Value::Bool(false));
+    if completed {
+        Outcome::Completed
+    } else if terminal.is_some_and(|reason| reason.starts_with("aborted")) {
+        // An interrupt: `aborted_streaming`, or `aborted_tools` during a tool call.
+        Outcome::Interrupted
+    } else {
+        Outcome::Failed
+    }
+}
+
+/// The strings of a JSON array, or of `field` in each of its objects; what is neither is
+/// left out.
+fn strings(array: Option<&Value>, field: Option<&str>) -> Vec<String> {
+    let items = array
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    items
+        .iter()
+        .filter_map(|item| match field {
+            None => item.as_str(),
+            Some(field) => item.get(field).and_then(Value::as_str),
+        })
+        .map(str::to_owned)
+        .collect()
+}

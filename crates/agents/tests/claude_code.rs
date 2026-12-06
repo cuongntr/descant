@@ -1,0 +1,275 @@
+//! The Claude Code mapping against streams recorded from the real agent (Claude Code 2.1.337,
+//! model `haiku`, Linux, with the worker's launch arguments) and against forged events.
+//!
+//! The recordings are in `tests/transcripts/claude-code/`, one event per line as the worker
+//! wrote it. Each `system`/`init` event is cut to the fields Descant reads, and paths are
+//! replaced, so that nothing of the recording machine is kept.
+
+use descant_agents::claude_code::{self, Event};
+use descant_agents::{Delivery, batch_text};
+use descant_domain::ids::{MailId, ParticipantId, TurnId};
+use descant_domain::mail::Body;
+use descant_domain::score::{Permissions, RoleName};
+use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, Settlement, UnfinishedReason};
+
+/// How the daemon's per-worker task would settle what the worker reported.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    Completed,
+    Unfinished(UnfinishedReason),
+    /// An end with no turn open, or naming another: it settles nothing.
+    Stray,
+}
+
+fn transcript(name: &str) -> String {
+    let path = format!(
+        "{}/tests/transcripts/claude-code/{name}.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// Replays `stream` as the per-worker task does: `batches` batches are written, each once the
+/// turn before it has ended, and each reported end is given to the open turn. A turn still open
+/// when the stream ends belongs to a process that exited.
+fn replay(stream: &str, batches: u64) -> Vec<Settled> {
+    let worker = ParticipantId::new(7);
+    let mut written = 0;
+    let mut next = || {
+        (written < batches).then(|| {
+            written += 1;
+            OpenTurn::restore(TurnId::new(written), worker, None)
+        })
+    };
+    let mut open = next();
+    let mut settled = Vec::new();
+    for line in stream.lines() {
+        let Event::TurnEnded(end) = claude_code::read_line(line) else {
+            continue;
+        };
+        let Some(turn) = open.take() else {
+            settled.push(Settled::Stray);
+            continue;
+        };
+        match turn.settle(&end) {
+            Settlement::Completed(_) => settled.push(Settled::Completed),
+            Settlement::Unfinished(turn) => settled.push(Settled::Unfinished(turn.reason())),
+            Settlement::Stray(turn) => {
+                settled.push(Settled::Stray);
+                open = Some(turn);
+                continue;
+            }
+        }
+        open = next();
+    }
+    if let Some(turn) = open {
+        let reason = turn.abandon(AbandonCause::ProcessExited).reason();
+        settled.push(Settled::Unfinished(reason));
+    }
+    settled
+}
+
+const INTERRUPTED: Settled = Settled::Unfinished(UnfinishedReason::Reported(Outcome::Interrupted));
+const FAILED: Settled = Settled::Unfinished(UnfinishedReason::Reported(Outcome::Failed));
+
+#[test]
+fn a_completed_turn_settles_its_batch_as_completed() {
+    assert_eq!(replay(&transcript("completed"), 1), [Settled::Completed]);
+}
+
+#[test]
+fn each_of_two_turns_in_one_process_completes_its_own_batch() {
+    assert_eq!(
+        replay(&transcript("two-turns"), 2),
+        [Settled::Completed, Settled::Completed]
+    );
+}
+
+#[test]
+fn an_interrupt_before_any_output_leaves_the_turn_unfinished() {
+    assert_eq!(
+        replay(&transcript("interrupted-before-output"), 1),
+        [INTERRUPTED]
+    );
+}
+
+#[test]
+fn an_interrupt_during_a_tool_call_leaves_the_turn_unfinished() {
+    assert_eq!(
+        replay(&transcript("interrupted-in-tool-allow"), 1),
+        [INTERRUPTED]
+    );
+}
+
+#[test]
+fn an_interrupt_that_comes_after_the_turn_completed_changes_nothing() {
+    // The agent had finished its answer before the interrupt reached it.
+    assert_eq!(replay(&transcript("interrupted"), 1), [Settled::Completed]);
+}
+
+#[test]
+fn a_process_that_ends_mid_turn_leaves_it_unfinished() {
+    assert_eq!(
+        replay(&transcript("process-ended"), 1),
+        [Settled::Unfinished(UnfinishedReason::Abandoned(
+            AbandonCause::ProcessExited
+        ))]
+    );
+}
+
+#[test]
+fn a_refused_permission_is_reported_and_the_turn_still_completes() {
+    let stream = transcript("permission-refused");
+    let denied: Vec<Event> = stream
+        .lines()
+        .map(claude_code::read_line)
+        .filter(|event| matches!(event, Event::PermissionDenied { .. }))
+        .collect();
+    assert_eq!(
+        denied,
+        [Event::PermissionDenied {
+            tool: "Bash".to_owned()
+        }]
+    );
+    assert_eq!(replay(&stream, 1), [Settled::Completed]);
+}
+
+#[test]
+fn a_duplicate_completion_settles_nothing() {
+    let stream = transcript("completed");
+    let result = stream.lines().last().unwrap();
+    let doubled = format!("{stream}{result}\n");
+    assert_eq!(replay(&doubled, 1), [Settled::Completed, Settled::Stray]);
+}
+
+#[test]
+fn a_completion_with_no_turn_open_settles_nothing() {
+    assert_eq!(replay(&transcript("completed"), 0), [Settled::Stray]);
+}
+
+#[test]
+fn only_success_with_is_error_false_completes() {
+    let cases = [
+        // An error subtype, even with `is_error: false`.
+        (
+            r#"{"type":"result","subtype":"error_max_turns","is_error":false}"#,
+            FAILED,
+        ),
+        // `success` that says it is an error.
+        (
+            r#"{"type":"result","subtype":"success","is_error":true}"#,
+            FAILED,
+        ),
+        // `success` with no `is_error`, or not a boolean.
+        (r#"{"type":"result","subtype":"success"}"#, FAILED),
+        (
+            r#"{"type":"result","subtype":"success","is_error":"false"}"#,
+            FAILED,
+        ),
+        // No subtype at all.
+        (r#"{"type":"result","is_error":false}"#, FAILED),
+        (
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming"}"#,
+            INTERRUPTED,
+        ),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(replay(&format!("{line}\n"), 1), [expected], "{line}");
+    }
+}
+
+#[test]
+fn a_line_that_is_not_one_json_object_settles_nothing() {
+    for line in ["not json", "[1]", r#""result""#, ""] {
+        assert_eq!(claude_code::read_line(line), Event::Unreadable, "{line}");
+    }
+    assert_eq!(replay("not json\n[1]\n", 1).len(), 1);
+}
+
+#[test]
+fn the_session_start_lists_the_version_tools_and_no_sub_agent_tool() {
+    let stream = transcript("completed");
+    let Event::Started(started) = claude_code::read_line(stream.lines().next().unwrap()) else {
+        panic!("the stream starts with its init");
+    };
+    assert_eq!(started.version.as_deref(), Some("2.1.337"));
+    assert!(started.tools.iter().any(|t| t == "Bash"), "{started:?}");
+    assert!(
+        !started.tools.iter().any(|t| t == "Agent" || t == "Task"),
+        "{started:?}"
+    );
+    assert_eq!(started.mcp_servers, Vec::<String>::new());
+}
+
+#[test]
+fn the_launch_keeps_the_humans_configuration_out_and_sets_the_permission_behaviour() {
+    let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|w| w == pair);
+    for permissions in [Permissions::Refuse, Permissions::Allow] {
+        let launch = claude_code::launch(Some("haiku"), permissions);
+        assert_eq!(launch.program, "claude");
+        let args = &launch.args;
+        assert!(has(args, ["--input-format", "stream-json"]));
+        assert!(has(args, ["--output-format", "stream-json"]));
+        assert!(has(args, ["--setting-sources", "project"]));
+        assert!(has(args, ["--settings", r#"{"disableAllHooks": true}"#]));
+        assert!(has(args, ["--disallowedTools", "Agent Task"]));
+        assert!(has(args, ["--model", "haiku"]));
+        for flag in [
+            "-p",
+            "--verbose",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+        ] {
+            assert!(args.iter().any(|a| a == flag), "{flag} in {args:?}");
+        }
+        let refuses = has(args, ["--permission-prompts", "none"]);
+        let allows = has(args, ["--permission-mode", "bypassPermissions"]);
+        assert_eq!(
+            (refuses, allows),
+            (
+                permissions == Permissions::Refuse,
+                permissions == Permissions::Allow
+            ),
+            "{args:?}"
+        );
+    }
+    let default_model = claude_code::launch(None, Permissions::Refuse);
+    assert!(!default_model.args.iter().any(|a| a == "--model"));
+}
+
+#[test]
+fn a_batch_is_one_user_message_on_one_line() {
+    let lead = RoleName::new("lead").unwrap();
+    let first = Body::new("line one\nline \"two\"");
+    let second = Body::new("again");
+    let mails = [
+        Delivery {
+            mail: MailId::new(12),
+            from: ParticipantId::new(3),
+            from_role: &lead,
+            redelivered: false,
+            body: &first,
+        },
+        Delivery {
+            mail: MailId::new(13),
+            from: ParticipantId::new(3),
+            from_role: &lead,
+            redelivered: true,
+            body: &second,
+        },
+    ];
+    let line = claude_code::batch_line(&mails);
+    assert!(line.ends_with('\n'));
+    assert_eq!(line.matches('\n').count(), 1, "{line}");
+    let message: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(message["type"], "user");
+    assert_eq!(message["message"]["role"], "user");
+    assert_eq!(message["message"]["content"], batch_text(&mails));
+    assert_eq!(
+        batch_text(&mails),
+        "You have 2 mails from your team in Descant.\n\
+         \n--- mail 12 from lead (participant 3)\nline one\nline \"two\"\n\
+         \n--- mail 13 from lead (participant 3), given again: a turn it was in did not complete\n\
+         again\n"
+    );
+}
