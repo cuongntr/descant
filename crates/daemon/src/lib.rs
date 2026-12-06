@@ -5,9 +5,12 @@
 //! control channel on the socket until `daemon.stop` or a signal.
 
 mod calls;
+mod config;
 mod credential;
+mod delivery;
 mod server;
 mod state;
+mod workers;
 mod writer;
 
 use std::fmt;
@@ -76,6 +79,18 @@ impl From<StoreError> for DaemonError {
     fn from(e: StoreError) -> Self {
         Self::Store(e)
     }
+}
+
+/// Ends the daemon at once, as a kill would, right after `step` of delivery when a test asks
+/// for it with `DESCANT_CRASH_AFTER=<step>`; only in a build with the `crash-points` feature.
+pub(crate) fn crash_point(step: &str) {
+    #[cfg(feature = "crash-points")]
+    if std::env::var("DESCANT_CRASH_AFTER").is_ok_and(|at| at == step) {
+        eprintln!("descant daemon: crashing after {step}, as the test asked");
+        std::process::abort();
+    }
+    #[cfg(not(feature = "crash-points"))]
+    let _ = step;
 }
 
 /// Runs the daemon in the calling thread until it is stopped.

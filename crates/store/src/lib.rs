@@ -25,7 +25,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
-pub use read::{Delivery, DeliveryOutcome, RecordEntry, Team};
+pub use read::{Delivery, DeliveryOutcome, OfferedMail, RecordEntry, Team, Worker};
 pub use schema::VERSION;
 
 /// The state database.
@@ -58,6 +58,14 @@ pub enum Sent {
     Repeated(MailId),
 }
 
+/// A running worker's process, as `supervisor` names it: pid, start time and boot id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    pub start: u64,
+    pub boot: u128,
+}
+
 /// What kind of entry the team record holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordKind {
@@ -71,6 +79,8 @@ pub enum RecordKind {
     StrayEnd,
     /// A turn Descant ended itself, and why.
     Abandoned,
+    /// A worker's agent was refused a tool that would have prompted.
+    PermissionDenied,
 }
 
 impl Store {
@@ -109,12 +119,13 @@ impl Store {
         name: &str,
         score: &str,
         score_text: &str,
+        directory: &str,
     ) -> Result<TeamId, StoreError> {
-        insert_team(&self.conn, name, score, score_text)
+        insert_team(&self.conn, name, score, score_text, directory)
     }
 
-    /// Founds a team: creates it and adds the Human as its participant in the founder's role,
-    /// in one transaction.
+    /// Founds a team: creates it, with the directory its workers run in, and adds the Human as
+    /// its participant in the founder's role, in one transaction.
     ///
     /// # Errors
     ///
@@ -125,11 +136,12 @@ impl Store {
         score: &str,
         score_text: &str,
         founder: &str,
+        directory: &str,
     ) -> Result<(TeamId, ParticipantId), StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let team = insert_team(&tx, name, score, score_text)?;
+        let team = insert_team(&tx, name, score, score_text, directory)?;
         let human = insert_participant(&tx, team, founder, ParticipantKind::Human)?;
         tx.commit()?;
         Ok((team, human))
@@ -153,14 +165,7 @@ impl Store {
                 codec::kind_to_sql(ParticipantKind::Worker),
             ),
         )?;
-        if changed == 1 {
-            Ok(())
-        } else {
-            Err(StoreError::Corrupt(format!(
-                "participant {} is not a worker",
-                participant.get()
-            )))
-        }
+        one_worker(changed, participant)
     }
 
     /// Adds a participant to a team.
@@ -175,6 +180,75 @@ impl Store {
         kind: ParticipantKind,
     ) -> Result<ParticipantId, StoreError> {
         insert_participant(&self.conn, team, role, kind)
+    }
+
+    /// Adds a stopped worker for `role`, running `agent`, started by `started_by`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`], including when the team does not exist.
+    pub fn add_worker(
+        &mut self,
+        team: TeamId,
+        role: &str,
+        agent: &str,
+        started_by: ParticipantId,
+    ) -> Result<ParticipantId, StoreError> {
+        self.conn.execute(
+            "INSERT INTO participant (team, role, kind, agent, started_by, isolation)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'none')",
+            (
+                codec::sql(team.get())?,
+                role,
+                codec::kind_to_sql(ParticipantKind::Worker),
+                agent,
+                codec::sql(started_by.get())?,
+            ),
+        )?;
+        Ok(ParticipantId::new(codec::id(
+            self.conn.last_insert_rowid(),
+        )?))
+    }
+
+    /// Records the process a worker runs as, once it has started.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the participant is not a worker; [`StoreError::Database`].
+    pub fn set_process(
+        &mut self,
+        worker: ParticipantId,
+        process: Process,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE participant SET pid = ?2, pid_start = ?3, pid_boot = ?4
+             WHERE id = ?1 AND kind = ?5",
+            (
+                codec::sql(worker.get())?,
+                process.pid,
+                codec::sql(process.start)?,
+                format!("{:032x}", process.boot),
+                codec::kind_to_sql(ParticipantKind::Worker),
+            ),
+        )?;
+        one_worker(changed, worker)
+    }
+
+    /// Records that a worker stopped: no process, and no credential, which dies with it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the participant is not a worker; [`StoreError::Database`].
+    pub fn set_stopped(&mut self, worker: ParticipantId) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE participant SET pid = NULL, pid_start = NULL, pid_boot = NULL,
+             credential_hash = NULL WHERE id = ?1 AND kind = ?2",
+            (
+                codec::sql(worker.get())?,
+                codec::kind_to_sql(ParticipantKind::Worker),
+            ),
+        )?;
+        one_worker(changed, worker)
     }
 
     /// Records a mail, unless the sender sent it before with the same client identifier.
@@ -246,15 +320,28 @@ impl Store {
     }
 }
 
+/// An update that should have changed one worker's row.
+fn one_worker(changed: usize, participant: ParticipantId) -> Result<(), StoreError> {
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::Corrupt(format!(
+            "participant {} is not a worker",
+            participant.get()
+        )))
+    }
+}
+
 fn insert_team(
     conn: &Connection,
     name: &str,
     score: &str,
     score_text: &str,
+    directory: &str,
 ) -> Result<TeamId, StoreError> {
     conn.execute(
-        "INSERT INTO team (name, score, score_text) VALUES (?1, ?2, ?3)",
-        (name, score, score_text),
+        "INSERT INTO team (name, score, score_text, directory) VALUES (?1, ?2, ?3, ?4)",
+        (name, score, score_text, directory),
     )?;
     Ok(TeamId::new(codec::id(conn.last_insert_rowid())?))
 }

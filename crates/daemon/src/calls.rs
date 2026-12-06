@@ -9,42 +9,53 @@ use descant_domain::authorize::{
 };
 use descant_domain::ids::{ClientId, ParticipantId, TeamId};
 use descant_domain::mail::Body;
-use descant_domain::score::RoleName;
+use descant_domain::score::{Permissions, Score};
 use descant_domain::team;
 use descant_protocol::{
     Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, PROTOCOL_VERSION, Problem,
-    Response, SendArgs, SendResult, Stopping, TeamHealth, TeamSummary, rpc_error,
+    Response, SendArgs, SendResult, StartResult, Stopping, TeamHealth, TeamSummary, rpc_error,
 };
 use descant_store::{NewMail, RecordKind, Sent, Store, StoreError};
 
+use crate::config;
 use crate::credential;
+use crate::workers::StartPlan;
 
-/// The answer to a call after `hello`.
-pub(crate) fn serve(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Response {
+/// What serving a call decided, on the writer's thread. Starting and stopping a worker go
+/// on outside it, in `workers`, and are answered from there.
+#[derive(Debug)]
+pub(crate) enum Served {
+    /// The answer.
+    Answer(Response),
+    /// The answer, and `worker` may have mail to be offered.
+    Deliver(Response, ParticipantId),
+    /// Start this worker, then answer with its id.
+    Start { id: u64, plan: StartPlan },
+    /// Stop this worker, then answer.
+    Stop { id: u64, worker: ParticipantId },
+}
+
+/// What a call after `hello` decided.
+pub(crate) fn serve(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Served {
     match decide(store, human, id, call) {
-        Ok(response) => response,
-        Err(e) => internal(id, &format!("the state database: {e}")),
+        Ok(served) => served,
+        Err(e) => Served::Answer(internal(id, &format!("the state database: {e}"))),
     }
 }
 
-fn decide(
-    store: &mut Store,
-    human: &[u8; 32],
-    id: u64,
-    call: &Call,
-) -> Result<Response, StoreError> {
+fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<Served, StoreError> {
     let Some(principal) = principal(store, human, call.credential())? else {
-        return Ok(refused(id, &Refusal::NotRegistered));
+        return Ok(Served::Answer(refused(id, &Refusal::NotRegistered)));
     };
     match call.action() {
-        Action::Open => Ok(Response::fault(
+        Action::Open => Ok(Served::Answer(Response::fault(
             Some(id),
             rpc_error::INVALID_REQUEST,
             "hello was already said on this connection",
-        )),
+        ))),
         Action::Daemon(action) => match authorize::authorize_daemon(&principal, action) {
-            Err(refusal) => Ok(refused(id, &refusal)),
-            Ok(()) => daemon_call(store, id, call),
+            Err(refusal) => Ok(Served::Answer(refused(id, &refusal))),
+            Ok(()) => daemon_call(store, id, call).map(Served::Answer),
         },
         Action::Team { team, action } => {
             let mine = match principal {
@@ -53,7 +64,7 @@ fn decide(
             };
             let membership = match authorize::choose_team(team, &mine) {
                 Ok(membership) => membership,
-                Err(refusal) => return Ok(refused(id, &refusal)),
+                Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
             };
             team_call(store, id, membership, action, call)
         }
@@ -101,7 +112,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         Call::DaemonStop(_) => Ok(Response::result(id, &Stopping {})),
         Call::Health(_) => health(store).map(|health| Response::result(id, &health)),
         Call::TeamFound(found) => found_team(store, id, &found.args),
-        Call::Hello(_) | Call::Send(_) | Call::Start(_) => {
+        Call::Hello(_) | Call::Send(_) | Call::Start(_) | Call::Stop(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }
@@ -183,32 +194,95 @@ fn team_call(
     membership: &Membership,
     action: TeamAction<'_>,
     call: &Call,
-) -> Result<Response, StoreError> {
+) -> Result<Served, StoreError> {
+    let answer = |response| Ok(Served::Answer(response));
+    if let Call::Start(start) = call
+        && start.args.role.is_some() == start.args.participant.is_some()
+    {
+        return answer(Response::fault(
+            Some(id),
+            rpc_error::INVALID_PARAMS,
+            "`start` takes a role to start a new worker for, or a stopped worker's participant \
+             id to start it again: one of the two",
+        ));
+    }
     let rules = match team_rules(store, membership.team)? {
         Ok(rules) => rules,
         Err(TeamFault::ScoreMissing) => {
-            return Ok(internal(id, "the team is gone from the state database"));
+            return answer(internal(id, "the team is gone from the state database"));
         }
         Err(TeamFault::ScoreFails(_)) => {
             let message = format!(
                 "the score of team `{}` no longer checks; `descant health` says how to go on",
                 membership.name
             );
-            return Ok(internal(id, &message));
+            return answer(internal(id, &message));
         }
     };
     let members = store.members(membership.team)?;
     let decision = authorize::authorize(&rules, &members, membership.participant, action);
     match (decision, call) {
-        (Err(refusal), _) => refuse_in_team(store, id, membership, call, &refusal),
-        (Ok(Allowed::Send(recipient)), Call::Send(send)) => {
-            send_mail(store, id, membership, recipient, call, &send.args)
+        (Err(refusal), _) => {
+            refuse_in_team(store, id, membership, call, &refusal).map(Served::Answer)
         }
-        (Ok(Allowed::Start(role)), Call::Start(_)) => Ok(start_not_served(id, &role)),
+        (Ok(Allowed::Send(recipient)), Call::Send(send)) => {
+            let response = send_mail(store, id, membership, recipient, call, &send.args)?;
+            Ok(Served::Deliver(response, recipient))
+        }
+        (Ok(Allowed::Start(role)), Call::Start(_)) => {
+            let choice = match config::load() {
+                Ok(config) => config.worker(&role),
+                Err(e) => return answer(internal(id, &e)),
+            };
+            let worker = store.add_worker(
+                membership.team,
+                role.as_str(),
+                choice.agent.name(),
+                membership.participant,
+            )?;
+            start_plan(store, id, &rules, worker)
+        }
+        (Ok(Allowed::StartAgain(worker)), Call::Start(_)) => {
+            if members.iter().any(|m| m.id == worker && m.running) {
+                return answer(Response::result(
+                    id,
+                    &StartResult {
+                        participant: worker.get(),
+                    },
+                ));
+            }
+            start_plan(store, id, &rules, worker)
+        }
+        (Ok(Allowed::Stop(worker)), Call::Stop(_)) => Ok(Served::Stop { id, worker }),
         (Ok(_), _) => {
-            unreachable!("`authorize` answers a send with a send and a start with a start")
+            unreachable!("`authorize` answers each action with its own allowance")
         }
     }
+}
+
+/// What starting `worker` needs: its row and the permission behaviour its role chose.
+fn start_plan(
+    store: &Store,
+    id: u64,
+    rules: &Score,
+    worker: ParticipantId,
+) -> Result<Served, StoreError> {
+    let Some(worker) = store.worker(worker)? else {
+        return Ok(Served::Answer(internal(
+            id,
+            "the worker is gone from the state database",
+        )));
+    };
+    let permissions = rules
+        .role(&worker.role)
+        .map_or(Permissions::Refuse, |role| role.permissions);
+    Ok(Served::Start {
+        id,
+        plan: StartPlan {
+            worker,
+            permissions,
+        },
+    })
 }
 
 fn send_mail(
@@ -247,14 +321,6 @@ fn send_mail(
     ))
 }
 
-/// An allowed start, until the daemon starts workers.
-fn start_not_served(id: u64, role: &RoleName) -> Response {
-    let message = format!(
-        "the score allows starting role `{role}`, but this daemon does not start workers yet"
-    );
-    Response::fault(Some(id), rpc_error::METHOD_NOT_FOUND, message)
-}
-
 fn found_team(store: &mut Store, id: u64, args: &FoundArgs) -> Result<Response, StoreError> {
     let invalid = |message: String| Response::fault(Some(id), rpc_error::INVALID_PARAMS, message);
     let rules = match descant_score::check(&args.score_text) {
@@ -273,9 +339,20 @@ fn found_team(store: &mut Store, id: u64, args: &FoundArgs) -> Result<Response, 
         Ok(name) => name,
         Err(fault) => return Ok(invalid(fault.to_string())),
     };
+    if !std::path::Path::new(&args.directory).is_absolute() {
+        return Ok(invalid(format!(
+            "the team's directory must be an absolute path, not `{}`",
+            args.directory
+        )));
+    }
     let founder = rules.founder();
-    let (_, participant) =
-        store.found_team(&name, &args.score, &args.score_text, founder.as_str())?;
+    let (_, participant) = store.found_team(
+        &name,
+        &args.score,
+        &args.score_text,
+        founder.as_str(),
+        &args.directory,
+    )?;
     Ok(Response::result(
         id,
         &FoundResult {

@@ -76,6 +76,10 @@
           ],
           "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
         },
+        "directory": {
+          "description": "The directory the team's workers run in: an absolute path, the caller's working\ndirectory.",
+          "type": "string"
+        },
         "name": {
           "description": "The team's name; the score's name when left out, with `-2`, `-3`... if that is taken.",
           "type": [
@@ -94,7 +98,8 @@
       },
       "required": [
         "score",
-        "score_text"
+        "score_text",
+        "directory"
       ],
       "type": "object"
     },
@@ -170,9 +175,51 @@
           ],
           "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
         },
+        "participant": {
+          "description": "The stopped worker to start again, with its id, role and pending mail.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "role": {
-          "description": "The role to start a worker for.",
-          "type": "string"
+          "description": "The role to start a new worker for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Authenticated_StopArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+        },
+        "participant": {
+          "description": "The worker to stop.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "team": {
           "description": "The team, by name; may be left out when the caller is in exactly one.",
@@ -183,7 +230,7 @@
         }
       },
       "required": [
-        "role"
+        "participant"
       ],
       "type": "object"
     },
@@ -575,7 +622,7 @@
           "type": "object"
         },
         {
-          "description": "Starts a worker for a role, as the score allows. Answered with [`StartResult`]. An\nallowed start is answered [`rpc_error::METHOD_NOT_FOUND`] until the daemon starts workers\n(FEAT-002/WP-019).",
+          "description": "Starts a worker for a role, as the score allows, or starts a stopped worker again.\nAnswered with [`StartResult`].",
           "properties": {
             "method": {
               "const": "start",
@@ -583,6 +630,23 @@
             },
             "params": {
               "$ref": "#/$defs/Authenticated_StartArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops a worker: the Human, or the participant that started it. Answered with\n[`StopResult`].",
+          "properties": {
+            "method": {
+              "const": "stop",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_StopArgs"
             }
           },
           "required": [
@@ -677,10 +741,10 @@
       "type": "object"
     },
     "StartResult": {
-      "description": "The result of `start`.",
+      "description": "The result of `start`: the worker's process has started.",
       "properties": {
         "participant": {
-          "description": "The new participant's id.",
+          "description": "The worker's participant id: new, or the one started again.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -689,6 +753,10 @@
       "required": [
         "participant"
       ],
+      "type": "object"
+    },
+    "StopResult": {
+      "description": "The result of `stop`: the worker's process has ended, and its open turn with it.",
       "type": "object"
     },
     "Stopping": {
@@ -774,6 +842,9 @@
     },
     "start": {
       "$ref": "#/$defs/StartResult"
+    },
+    "stop": {
+      "$ref": "#/$defs/StopResult"
     },
     "team.found": {
       "$ref": "#/$defs/FoundResult"

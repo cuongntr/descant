@@ -22,15 +22,21 @@ pub(crate) fn found(state: &StateDir, score: &str, name: Option<String>) -> Resu
         daemon::start(state)?;
     }
     let (mut client, credential) = daemon::as_human(state)?;
+    // The team's workers run where it is founded.
+    let here = std::env::current_dir().map_err(|e| format!("reading this directory: {e}"))?;
     let args = FoundArgs {
         score: score_name,
         score_text: text,
+        directory: here.to_string_lossy().into_owned(),
         name,
     };
     let founded = client.found(&credential, args).map_err(|e| e.to_string())?;
     println!(
-        "team {} founded from {score}; you are participant {} in role `{}`",
-        founded.team, founded.participant, founded.role
+        "team {} founded from {score} in {}; you are participant {} in role `{}`",
+        founded.team,
+        here.display(),
+        founded.participant,
+        founded.role
     );
     Ok(())
 }

@@ -71,7 +71,10 @@ pub fn check(metadata: &Value) -> Result<Vec<String>, String> {
         };
         for dep in package["dependencies"].as_array().into_iter().flatten() {
             let dep_name = dep["name"].as_str().ok_or("a dependency without a name")?;
-            if workspace.contains(&dep_name) {
+            // A crate's own name: a test turning on one of its own features, as the daemon's
+            // tests do for crash points. No arrow between crates.
+            let itself = dep_name == name && dep["kind"].as_str() == Some("dev");
+            if workspace.contains(&dep_name) && !itself {
                 if !allowed.contains(&short_name(dep_name)) {
                     violations.push(format!(
                         "{name} -> {dep_name}: against the design's dependency direction"
@@ -162,6 +165,20 @@ mod tests {
         let found = check(&meta).unwrap();
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found.iter().all(|line| line.contains("reserved to store")));
+    }
+
+    #[test]
+    fn a_crates_tests_may_take_the_crate_itself_and_only_its_tests() {
+        let meta = workspace(&json!([
+            {
+                "name": "descant-daemon",
+                "dependencies": [{ "name": "descant-daemon", "kind": "dev" }]
+            },
+            package("descant-store", &["descant-store"]),
+        ]));
+        let found = check(&meta).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("descant-store -> descant-store"));
     }
 
     #[test]

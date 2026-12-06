@@ -2,16 +2,17 @@
 //! participant from the credential and decided by the team's score, against the design's table
 //! of the shipped scores (AC-007), with each refusal in the team's record.
 //!
-//! Workers are not started yet (WP-019), so the test writes them into the store with their
-//! credentials before the daemon starts, as the daemon will when it starts one. The daemon runs
-//! in this test binary (`common`).
+//! The workers who call are written into the store with their credentials before the daemon
+//! starts, so that every role can be a caller at once, at any count; a start the score allows
+//! starts a stand-in worker (`common`), which then counts against its role's limit. The daemon
+//! runs in this test binary.
 
 #![allow(clippy::too_many_lines)]
 
 use std::collections::BTreeMap;
 
 use descant_domain::ids::{ParticipantId, ParticipantKind, TeamId};
-use descant_protocol::{StateDir, rpc_error};
+use descant_protocol::StateDir;
 use descant_store::{RecordKind, Store};
 use serde_json::{Value, json};
 
@@ -25,14 +26,13 @@ fn daemon_helper() {
     common::run_if_helper();
 }
 
-/// What an answer says: `ok`, `not served` for a start the score allows, or the refusal code.
+/// What an answer says: `ok`, or the refusal code.
 fn outcome(answer: &Value) -> String {
     if answer.get("result").is_some() {
         return "ok".into();
     }
     match answer["error"]["data"]["refusal"].as_str() {
         Some(code) => code.to_owned(),
-        None if answer["error"]["code"] == rpc_error::METHOD_NOT_FOUND => "not served".into(),
         None => panic!("{answer}"),
     }
 }
@@ -155,7 +155,7 @@ fn seed(
     workers: &[(&'static str, u32)],
 ) -> Seeded {
     let text = descant_score::shipped(score).unwrap();
-    let (team, human_id) = db.found_team(name, score, text, founder).unwrap();
+    let (team, human_id) = db.found_team(name, score, text, founder, "/").unwrap();
     let mut callers: BTreeMap<&'static str, Vec<Caller>> = BTreeMap::new();
     callers.entry(founder).or_default().push(Caller {
         id: human_id,
@@ -249,6 +249,12 @@ fn every_pair_of_roles_of_each_shipped_score_is_decided_as_the_design_says() {
 
     let mut expected_refusals: BTreeMap<String, usize> = BTreeMap::new();
     for (row, team) in DESIGN.iter().zip(&open) {
+        // Each role's participants, those started here included: a started worker counts.
+        let mut held: BTreeMap<&str, usize> = team
+            .callers
+            .iter()
+            .map(|(role, c)| (*role, c.len()))
+            .collect();
         let ShippedScore {
             score,
             roles,
@@ -280,11 +286,15 @@ fn every_pair_of_roles_of_each_shipped_score_is_decided_as_the_design_says() {
                 let allowed = starts.iter().find(|s| s.from == *from && s.role == *to);
                 let want = match allowed {
                     None => "start_not_allowed",
-                    Some(s) if team.callers[to].len() >= s.max as usize => "limit_reached",
-                    Some(_) => "not served",
+                    Some(s) if held[to] >= s.max as usize => "limit_reached",
+                    // Every shipped score sets eight as the team's limit.
+                    Some(_) if held.values().sum::<usize>() >= 8 => "limit_reached",
+                    Some(_) => "ok",
                 };
                 assert_eq!(got, want, "{score}: {from} starts {to}");
-                if want != "not served" {
+                if want == "ok" {
+                    *held.get_mut(to).unwrap() += 1;
+                } else {
                     *expected_refusals.entry(team.name.clone()).or_default() += 1;
                 }
             }
@@ -407,7 +417,7 @@ fn a_call_is_its_credentials_participant_and_no_one_elses() {
         assert_eq!(outcome(&answer), "not_registered", "{method}");
     }
     let found = json!({"credential": peer.credential, "score": "slp",
-        "score_text": descant_score::SHIPPED[0].1});
+        "score_text": descant_score::SHIPPED[0].1, "directory": "/"});
     assert_eq!(outcome(&c.call("team.found", &found)), "not_registered");
     // A client identifier used again: the same mail is repeated, another is refused.
     let again = c.call("send", &peer.params(send("lead", "a")));
@@ -476,29 +486,14 @@ fn the_team_limit_counts_every_participant() {
                 [roles.lead]\nmay_start = [\"peer\"]\n[roles.peer]\nmax_instances = 3\n";
     let found = c.call(
         "team.found",
-        &json!({"credential": human, "score": "small", "score_text": text}),
+        &json!({"credential": human, "score": "small", "score_text": text, "directory": "/"}),
     );
     assert_eq!(found["result"]["team"], "small", "{found}");
-    drop(c);
-    drop(daemon);
-    let mut store = Store::open(&state.database()).unwrap();
-    let team = store.teams().unwrap()[0].id;
     let starts = |c: &mut Connection| {
         outcome(&c.call("start", &json!({"credential": human, "role": "peer"})))
     };
-    drop(store);
-    let daemon = Daemon::start(&state);
-    let mut c = daemon.connect();
-    assert_eq!(starts(&mut c), "not served");
-    drop(c);
-    drop(daemon);
-    store = Store::open(&state.database()).unwrap();
-    store
-        .add_participant(team, "peer", ParticipantKind::Worker)
-        .unwrap();
-    drop(store);
-    let daemon = Daemon::start(&state);
-    let mut c = daemon.connect();
+    // The Human and one worker: the second worker would be the third participant.
+    assert_eq!(starts(&mut c), "ok");
     let answer = c.call("start", &json!({"credential": human, "role": "peer"}));
     assert_eq!(outcome(&answer), "limit_reached", "{answer}");
     assert!(

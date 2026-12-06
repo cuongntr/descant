@@ -195,6 +195,33 @@ impl StateDir {
     pub fn human_credential(&self) -> PathBuf {
         self.root.join("human.credential")
     }
+
+    /// The directory of the running workers' credential files.
+    #[must_use]
+    pub fn workers(&self) -> PathBuf {
+        self.root.join("workers")
+    }
+
+    /// A worker's credential file, while it runs.
+    #[must_use]
+    pub fn worker_credential(&self, participant: u64) -> PathBuf {
+        self.workers().join(format!("{participant}.credential"))
+    }
+}
+
+/// The Human's configuration file: `config.toml` in `DESCANT_CONFIG_DIR` when set, else in
+/// `$XDG_CONFIG_HOME/descant`, else in `$HOME/.config/descant`; `None` when none is set.
+#[must_use]
+pub fn config_file() -> Option<PathBuf> {
+    let var = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let dir = var("DESCANT_CONFIG_DIR")
+        .or_else(|| var("XDG_CONFIG_HOME").map(|p| p.join("descant")))
+        .or_else(|| var("HOME").map(|p| p.join(".config/descant")))?;
+    Some(dir.join("config.toml"))
 }
 
 /// What [`walk_checked`] does with a component that does not exist.

@@ -24,10 +24,15 @@ fn a_team_whose_score_no_longer_checks_is_named_with_its_fix() {
     drop(Daemon::start(&state));
     let mut store = descant_store::Store::open(&state.database()).unwrap();
     store
-        .create_team("old", "mine", "descant_score = 1\nfounder = \"lead\"\n")
+        .create_team(
+            "old",
+            "mine",
+            "descant_score = 1\nfounder = \"lead\"\n",
+            "/",
+        )
         .unwrap();
     let sound = descant_score::shipped("lead-peer").unwrap();
-    store.create_team("sound", "lead-peer", sound).unwrap();
+    store.create_team("sound", "lead-peer", sound, "/").unwrap();
     drop(store);
 
     let daemon = Daemon::start(&state);
@@ -64,7 +69,7 @@ fn only_the_human_may_ask() {
     let mut store = descant_store::Store::open(&state.database()).unwrap();
     let text = descant_score::shipped("lead-peer").unwrap();
     let (team, _) = store
-        .found_team("lead-peer", "lead-peer", text, "lead")
+        .found_team("lead-peer", "lead-peer", text, "lead", "/")
         .unwrap();
     let worker = store
         .add_participant(team, "peer", ParticipantKind::Worker)

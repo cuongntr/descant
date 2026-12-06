@@ -42,13 +42,29 @@ fn a_score_that_ships_in_no_release_founds_a_team_whose_routes_hold() {
         &["send", "--to", "ghost", "--client-id", "2", "hello"],
         "unknown_recipient",
     );
-    // Inside them: the route holds, but nobody holds the role yet, and starting waits for the
-    // worker packages.
+    // Inside them: the route holds, but nobody holds the role until a worker is started.
     refused(
         &["send", "--to", "builder", "--client-id", "3", "hello"],
         "unknown_recipient",
     );
-    refused(&["start", "builder"], "does not start workers yet");
+    let started = home.ok(&["start", "builder"]);
+    let id = started
+        .trim()
+        .strip_prefix("participant ")
+        .unwrap()
+        .to_owned();
+    home.ok(&["send", "--to", "builder", "--client-id", "3", "hello"]);
+    // Stopped, then started again as the same participant.
+    assert_eq!(
+        home.ok(&["stop", &id]).trim(),
+        format!("participant {id} stopped")
+    );
+    assert_eq!(
+        home.ok(&["start", "--again", &id]).trim(),
+        format!("participant {id}")
+    );
+    let said = home.refused(&["start", "builder", "--again", &id]);
+    assert!(said.contains("cannot be used with"), "{said}");
 }
 
 #[test]
@@ -199,13 +215,15 @@ fn each_shipped_score_founds_a_team_whose_founder_row_holds() {
                 "route_not_allowed"
             };
             assert!(said.contains(want), "{score}: message {role}: {said}");
-            let said = home.refused(&["start", "--team", score, role]);
-            let want = if starts.contains(role) {
-                "does not start workers yet"
+            if starts.contains(role) {
+                home.ok(&["start", "--team", score, role]);
             } else {
-                "start_not_allowed"
-            };
-            assert!(said.contains(want), "{score}: start {role}: {said}");
+                let said = home.refused(&["start", "--team", score, role]);
+                assert!(
+                    said.contains("start_not_allowed"),
+                    "{score}: start {role}: {said}"
+                );
+            }
         }
     }
 }

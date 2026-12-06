@@ -10,7 +10,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use descant_protocol::{
-    Call, HelloResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, StateDir, rpc_error,
+    Call, HelloResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, StartResult,
+    StateDir, StopResult, rpc_error,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -18,7 +19,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, watch};
 
+use crate::calls::Served;
 use crate::state::Prepared;
+use crate::workers::Workers;
 use crate::writer::Writer;
 use crate::{DaemonError, calls};
 
@@ -40,6 +43,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug)]
 struct Shared {
     writer: Writer,
+    workers: Arc<Workers>,
     human: [u8; 32],
     stop: watch::Sender<bool>,
 }
@@ -74,9 +78,11 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
         .map_err(DaemonError::io(format!("protecting {}", socket.display())))?;
 
     let (writer, writer_thread) = Writer::start(store);
+    let workers = Workers::new(writer.clone(), state.clone());
     let (stop, mut stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
         writer,
+        workers: Arc::clone(&workers),
         human,
         stop,
     });
@@ -105,9 +111,12 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
     }
 
     eprintln!("descant daemon: stopping");
-    // The socket file stays until the store is closed: `daemon stop` waits for it to go.
+    // No new call is served, then every worker is stopped while the store still takes writes.
     drop(listener);
+    workers.stop_all().await;
+    // The socket file stays until the store is closed: `daemon stop` waits for it to go.
     drop(shared);
+    drop(workers);
     Ok(Draining {
         socket,
         writer: writer_thread,
@@ -230,12 +239,13 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
     }
 }
 
-/// Serves a call after `hello`, on the writer's thread: deciding and writing happen in one
-/// place, one call at a time, so no other call changes the facts in between.
+/// Serves a call after `hello`: decided on the writer's thread, so deciding and writing happen
+/// in one place, one call at a time, and no other call changes the facts in between; a start or
+/// stop of a worker is carried out after, by `workers`.
 async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
     let human = shared.human;
     let stop = matches!(call, Call::DaemonStop(_));
-    let Some(response) = shared
+    let Some(served) = shared
         .writer
         .run(move |store| calls::serve(store, &human, id, &call))
         .await
@@ -244,6 +254,26 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
             calls::internal(id, "the daemon is stopping"),
             After::Continue,
         );
+    };
+    let response = match served {
+        Served::Answer(response) => response,
+        Served::Deliver(response, worker) => {
+            shared.workers.deliver(worker);
+            response
+        }
+        Served::Start { id, plan } => match shared.workers.start(plan).await {
+            Ok(worker) => Response::result(
+                id,
+                &StartResult {
+                    participant: worker.get(),
+                },
+            ),
+            Err(e) => calls::internal(id, &format!("the worker did not start: {e}")),
+        },
+        Served::Stop { id, worker } => {
+            shared.workers.stop(worker).await;
+            Response::result(id, &StopResult {})
+        }
     };
     let after = if stop && matches!(response.outcome, Outcome::Result(_)) {
         After::StopDaemon

@@ -13,7 +13,8 @@ use std::time::Duration;
 use descant_protocol::{
     Authenticated, Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Hello,
     HelloResult, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request, Response,
-    SendArgs, SendResult, StartArgs, StartResult, StateDir, Stopping, UnsafeState,
+    SendArgs, SendResult, StartArgs, StartResult, StateDir, StopArgs, StopResult, Stopping,
+    UnsafeState,
 };
 use serde::de::DeserializeOwned;
 
@@ -215,6 +216,19 @@ impl Client {
         args: StartArgs,
     ) -> Result<StartResult, ClientError> {
         self.call(Call::Start(authenticated(credential, args)))
+    }
+
+    /// `stop`: stops a worker.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn stop_worker(
+        &mut self,
+        credential: &Credential,
+        args: StopArgs,
+    ) -> Result<StopResult, ClientError> {
+        self.call(Call::Stop(authenticated(credential, args)))
     }
 
     /// `send`.

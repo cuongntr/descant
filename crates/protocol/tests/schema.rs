@@ -68,6 +68,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "team.found",
         "send",
         "start",
+        "stop",
     ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
@@ -89,6 +90,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::Health(_)
         | Call::TeamFound(_)
         | Call::Send(_)
-        | Call::Start(_) => {}
+        | Call::Start(_)
+        | Call::Stop(_) => {}
     };
 }

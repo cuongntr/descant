@@ -13,12 +13,13 @@ CREATE TABLE human (
 ) STRICT;
 
 -- `score` is the name it was founded from; `score_text` the score itself, as it was then, which
--- every later call in the team is decided by.
+-- every later call in the team is decided by; `directory` where its workers run.
 CREATE TABLE team (
     id         INTEGER PRIMARY KEY,
     name       TEXT NOT NULL UNIQUE,
     score      TEXT NOT NULL,
-    score_text TEXT NOT NULL
+    score_text TEXT NOT NULL,
+    directory  TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE participant (
@@ -27,10 +28,16 @@ CREATE TABLE participant (
     role            TEXT NOT NULL,
     kind            TEXT NOT NULL CHECK (kind IN ('human', 'worker')),
     agent           TEXT,
+    -- The participant that started this worker; NULL for the Human.
+    started_by      INTEGER REFERENCES participant (id),
     credential_hash BLOB,
+    -- A running worker's process: its pid, start time and boot id (supervisor's `Identity`;
+    -- the boot id as 32 hex digits). All three NULL while the worker is stopped.
     pid             INTEGER,
     pid_start       INTEGER,
-    isolation       TEXT
+    pid_boot        TEXT,
+    isolation       TEXT,
+    CHECK ((pid IS NULL) = (pid_start IS NULL) AND (pid IS NULL) = (pid_boot IS NULL))
 ) STRICT;
 
 -- A call's credential is looked up by its hash; no two participants share one.

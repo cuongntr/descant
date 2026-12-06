@@ -34,10 +34,10 @@ fn a_killed_daemon_starts_again_on_what_the_store_holds() {
     for file in [state.socket(), state.database(), state.human_credential()] {
         assert_eq!(mode(&file), 0o600, "{}", file.display());
     }
-    drop(first);
+    first.kill();
     // What the store holds: a team, written while no daemon runs.
     let mut store = descant_store::Store::open(&state.database()).unwrap();
-    store.create_team("kept", "pair", "").unwrap();
+    store.create_team("kept", "pair", "", "/").unwrap();
     drop(store);
 
     // The killed daemon left its socket file; the lock it held went with it.

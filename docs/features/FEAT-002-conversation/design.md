@@ -254,7 +254,9 @@ writes to its input only through a bounded queue with a timeout, records its pid
 process start time and, on Linux, the boot id, since start times there count from each boot. A
 worker recorded in another boot is not looked for; the three name one process unless the system
 runs through all its pids within one tick of the start time's clock. Each worker starts in a new session (`setsid`), and every process of it
-carries `DESCANT_WORKER=<worker id>` in its environment. After every stop, and at every daemon
+carries `DESCANT_WORKER=<scope>-<worker id>` in its environment, the scope being the first 16
+hex digits of the SHA-256 of the state directory's path: worker ids are unique only within one
+state directory, and the sweep kills any process of the user that carries the tag. After every stop, and at every daemon
 start, `supervisor` lists the user's processes and kills each one whose environment carries a
 recorded worker id, or whose session id is a recorded worker's session while that worker's
 leader is still there (running, or not yet reaped) to prove the session is not a newer one under
@@ -271,6 +273,15 @@ and the remaining window is accepted and noted in the code. On daemon
 start, a recorded worker whose pid and start time still match is an orphan from a killed daemon:
 it is killed and its open turn ends unfinished. Phase 1 restarts nothing by itself; the waiting
 view shows the worker stopped and who may start it again.
+
+**Where and how a worker runs**, accepted by the owner on 2026-12-07. A team keeps the directory
+it was founded in (`team.found` carries the CLI's working directory), and every worker of the
+team runs there. A worker is started again, with its id, role and pending mail, by `start`
+naming the stopped participant; whoever may stop it may start it again, and it counts once
+against its role's limit, as it did while stopped. The daemon writes a batch with a bounded wait
+of 5 seconds. A worker's process is recorded once it has started; a daemon killed between the
+start and that record leaves a process no later sweep looks for (a window of one store write).
+When the daemon stops it stops every worker, so the next start finds none of them running.
 
 Rejected: a shim process per worker that keeps its pipes open across daemon restarts. It would
 let workers survive a daemon crash but doubles the process tree to supervise. Revisit if the
@@ -397,7 +408,7 @@ route listed is allowed and every other is refused. Every team has at most 8 par
 |---|---|
 | `team.found`, `team.close`, `inbox`, `status`, `view`, `health` | the Human |
 | `team.describe`, `send`, `start` | any participant, as its score allows |
-| `stop` | the Human, or the participant that started the worker |
+| `stop`, and `start` of a stopped worker | the Human, or the participant that started the worker |
 
 `team.found` takes the score's name and its text, which the team keeps and is decided by from
 then on; the daemon checks it again. The team is named after the score, with `-2`, `-3`... when
@@ -428,7 +439,7 @@ All are new; in Phase 1 every consumer ships in this repository, except the codi
 | Control channel | `crates/protocol`, `schema/control.schema.json` | `client` (the CLI, the view, `mcp`), the pi extension | a client sends its protocol version on connect; Phase 1 requires an exact match and `health` reports a mismatch; a stable external version is REQ-032, Phase 4 | regenerating the schema shows no diff; a pi-extension test against a real daemon |
 | Agent tools | `crates/protocol`, [Agent tools](#agent-tools) | the three coding agents | names, parameters and refusal codes identical for every agent | brief, AC-005 |
 | Score file | `crates/score`; `scores/` | score authors | `descant_score = 1`; a later format raises it and Phase 1 refuses it by name | `score check` on the shipped scores and on the finding fixtures |
-| Human configuration | `crates/cli` | the Human | unknown keys are findings | parse tests |
+| Human configuration | `crates/agents` (`config.toml` in `DESCANT_CONFIG_DIR`, else `$XDG_CONFIG_HOME/descant`, else `$HOME/.config/descant`) | the Human | unknown keys are findings | parse tests |
 | State database | `crates/store` migrations | the daemon only | forward-only; a database newer than the binary is refused before opening | migration tests |
 
 ## Data model and migration

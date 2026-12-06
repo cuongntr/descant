@@ -82,7 +82,7 @@ fn mail_waits_for_a_worker_with_no_turn_across_a_reopen() {
 #[test]
 fn mail_between_teams_is_refused() {
     let mut t = common::fixture();
-    let elsewhere = t.store.create_team("u", "advisor", "").unwrap();
+    let elsewhere = t.store.create_team("u", "advisor", "", "/").unwrap();
     let stranger = t
         .store
         .add_participant(elsewhere, "advisor", ParticipantKind::Worker)

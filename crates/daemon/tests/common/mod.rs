@@ -1,11 +1,19 @@
 //! A daemon for the tests of this crate: it runs in the test binary itself, started again with
 //! the `daemon_helper` test selected, so a test can kill it like any process. Each test file
 //! declares that test and calls [`run_if_helper`] from it.
+//!
+//! The daemon finds a stand-in `claude` first on its `PATH`: the same test binary again, which
+//! plays recorded Claude Code streams back (WP-010's transcripts) instead of running the agent
+//! ([`stand_in`]). What each stand-in is given is kept beside the state directory, so a test can
+//! read what a worker was sent.
 
 #![allow(dead_code)]
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -20,14 +28,39 @@ pub fn hash(credential: &str) -> [u8; 32] {
 
 const HELPER_ENV: &str = "DESCANT_TEST_DAEMON_STATE";
 
-/// Runs the daemon when this binary was started by [`Daemon::start`]; does nothing otherwise.
+/// Set, to the stand-in's arguments, when this binary runs as a stand-in `claude`.
+const STAND_IN_ENV: &str = "DESCANT_TEST_STAND_IN";
+
+/// Runs the daemon when this binary was started by [`Daemon::start`], or a stand-in worker
+/// when the daemon started it as `claude`; does nothing otherwise.
 pub fn run_if_helper() {
+    if let Ok(args) = std::env::var(STAND_IN_ENV) {
+        stand_in::run(&args);
+    }
     if let Some(root) = std::env::var_os(HELPER_ENV) {
         descant_daemon::run(&StateDir::at(root)).unwrap();
     }
 }
 
-/// A daemon process; killed when dropped.
+/// The directory beside the state directory where the stand-in `claude` is, with the Human's
+/// `config.toml`, and where each stand-in keeps what it was given.
+pub fn beside(state: &StateDir) -> PathBuf {
+    state.root().parent().unwrap().join("test")
+}
+
+/// Writes the Human's `config.toml`: for each `(role, plan)`, the stand-in plays `plan` for that
+/// role's workers ([`stand_in`]); it is given as the role's model.
+pub fn plan_roles(state: &StateDir, roles: &[(&str, &str)]) {
+    let dir = beside(state);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut text = String::new();
+    for (role, plan) in roles {
+        let _ = writeln!(text, "[workers.roles.{role}]\nmodel = \"{plan}\"");
+    }
+    std::fs::write(dir.join("config.toml"), text).unwrap();
+}
+
+/// A daemon process; stopped as `SIGTERM` stops it when dropped, so its workers stop too.
 pub struct Daemon {
     pub child: Child,
     state: StateDir,
@@ -36,11 +69,40 @@ pub struct Daemon {
 impl Daemon {
     /// Starts the daemon of `state` and waits until it answers on its socket.
     pub fn start(state: &StateDir) -> Self {
+        Self::start_with(state, &[])
+    }
+
+    /// [`Daemon::start`] with more environment, such as `DESCANT_CRASH_AFTER`.
+    pub fn start_with(state: &StateDir, env: &[(&str, &str)]) -> Self {
+        let test = beside(state);
+        std::fs::create_dir_all(test.join("given")).unwrap();
+        let claude = test.join("claude");
+        let script = format!(
+            "#!/bin/sh\nexec env -u {HELPER_ENV} {STAND_IN_ENV}=\"$*\" '{}' daemon_helper --exact \
+             --test-threads=1 --nocapture --quiet\n",
+            std::env::current_exe().unwrap().display()
+        );
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            test.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        // What the daemon and its workers report, for a test that fails.
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(test.join("daemon.log"))
+            .unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["daemon_helper", "--exact", "--test-threads=1"])
             .env(HELPER_ENV, state.root())
+            .env("PATH", path)
+            .env("DESCANT_CONFIG_DIR", &test)
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(log)
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -75,11 +137,160 @@ impl Daemon {
     }
 }
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
+impl Daemon {
+    /// Kills the daemon with `SIGKILL`, leaving its workers running.
+    pub fn kill(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    /// Waits for the daemon to end by itself, as it does at a crash point.
+    pub fn wait_crashed(mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the daemon did not crash");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.child.try_wait().ok().flatten().is_none() {
+            if Instant::now() > deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Waits up to 20 seconds for `ready`, polling.
+pub fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A stand-in `claude` for the daemon to run as a worker.
+///
+/// It plays a plan, given as the model (`--model`, from [`plan_roles`]): fixture names of WP-010's
+/// recorded Claude Code streams separated by commas, the n-th played for the n-th batch it reads
+/// (the last again for any later one), each `result_index` set to that batch's index as
+/// Claude Code counts them. `process-ended` ends the process after its lines. Two plans are no
+/// streams: `mute` never reads its input, and `silent` reads it and says nothing. With no model
+/// it plays `completed`. A stand-in whose input ends stays until it is killed.
+///
+/// Each stand-in writes, under [`beside`]`/given/<participant>`, its arguments, directory and
+/// process id (`.start`) and each line it reads (`.jsonl`).
+pub mod stand_in {
+    use std::io::{BufRead, Write};
+    use std::path::Path;
+
+    const TRANSCRIPTS: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../agents/tests/transcripts/claude-code"
+    );
+
+    pub fn run(args: &str) -> ! {
+        let words: Vec<&str> = args.split(' ').collect();
+        let plan = words
+            .iter()
+            .position(|w| *w == "--model")
+            .map_or("completed", |i| words[i + 1]);
+        // `<scope>-<participant id>`.
+        let tag = std::env::var(descant_supervisor::WORKER_ENV).unwrap();
+        let tag = tag.rsplit('-').next().unwrap();
+        let config = std::env::var("DESCANT_CONFIG_DIR").unwrap();
+        let given = Path::new(&config).join("given");
+        let here = std::env::current_dir().unwrap();
+        std::fs::write(
+            given.join(format!("{tag}.start")),
+            format!("{}\n{}\n{args}\n", std::process::id(), here.display()),
+        )
+        .unwrap();
+        if plan == "mute" {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        let steps: Vec<&str> = plan.split(',').collect();
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(given.join(format!("{tag}.jsonl")))
+            .unwrap();
+        let mut out = std::io::stdout().lock();
+        for (index, line) in std::io::stdin().lock().lines().enumerate() {
+            let line = line.unwrap();
+            writeln!(log, "{line}").unwrap();
+            if plan == "silent" {
+                continue;
+            }
+            let step = steps[index.min(steps.len() - 1)];
+            let text = std::fs::read_to_string(format!("{TRANSCRIPTS}/{step}.jsonl")).unwrap();
+            for event in text.lines() {
+                let mut event: serde_json::Value = serde_json::from_str(event).unwrap();
+                if event.get("result_index").is_some() {
+                    event["result_index"] = index.into();
+                }
+                writeln!(out, "{event}").unwrap();
+            }
+            out.flush().unwrap();
+            if step == "process-ended" {
+                std::process::exit(0);
+            }
+        }
+        // Its input closed: it stays, as an agent's leftover child would, until it is killed.
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
+}
+
+/// What the stand-in of worker `participant` was given: each batch, as the JSON message
+/// Claude Code reads.
+pub fn given(state: &StateDir, participant: u64) -> Vec<Value> {
+    let path = beside(state).join(format!("given/{participant}.jsonl"));
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The stand-in of worker `participant` as it last started: its process id, directory and
+/// arguments.
+pub fn started(state: &StateDir, participant: u64) -> Option<(u32, PathBuf, String)> {
+    let text =
+        std::fs::read_to_string(beside(state).join(format!("given/{participant}.start"))).ok()?;
+    let mut lines = text.lines();
+    Some((
+        lines.next()?.parse().ok()?,
+        PathBuf::from(lines.next()?),
+        lines.next()?.to_owned(),
+    ))
+}
+
+/// Whether process `pid` still exists. Once the daemon that started it is gone its parent
+/// reaps it, so a process killed with its daemon is not left a zombie for long.
+pub fn alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// One connection to the daemon, speaking JSON lines.
@@ -91,12 +302,18 @@ pub struct Connection {
 impl Connection {
     /// Calls `method` with `params` and returns the whole response.
     pub fn call(&mut self, method: &str, params: &Value) -> Value {
+        self.try_call(method, params)
+            .unwrap_or_else(|| panic!("the daemon closed the connection before answering {method}"))
+    }
+
+    /// [`Connection::call`], or `None` when the daemon ended before answering.
+    pub fn try_call(&mut self, method: &str, params: &Value) -> Option<Value> {
         let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        self.writer
-            .write_all(format!("{line}\n").as_bytes())
-            .unwrap();
+        self.writer.write_all(format!("{line}\n").as_bytes()).ok()?;
         let mut answer = String::new();
-        self.reader.read_line(&mut answer).unwrap();
-        serde_json::from_str(&answer).unwrap()
+        match self.reader.read_line(&mut answer) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(serde_json::from_str(&answer).unwrap()),
+        }
     }
 }

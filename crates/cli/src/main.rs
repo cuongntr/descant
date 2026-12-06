@@ -8,7 +8,7 @@ mod team;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use descant_protocol::{MailText, SendArgs, StartArgs, StateDir};
+use descant_protocol::{MailText, SendArgs, StartArgs, StateDir, StopArgs};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -41,13 +41,25 @@ enum Command {
     /// Report the health of the daemon, each team and each agent, with a fix for each problem;
     /// fails when there is one.
     Health,
-    /// Start a worker for a role, as the Human.
+    /// Start a worker for a role, or a stopped worker again, as the Human.
     Start {
         /// The team; may be left out when exactly one team is open.
         #[arg(long)]
         team: Option<String>,
-        /// The role.
-        role: String,
+        /// The role to start a new worker for.
+        #[arg(required_unless_present = "again", conflicts_with = "again")]
+        role: Option<String>,
+        /// A stopped worker's participant id, to start it again with its pending mail.
+        #[arg(long)]
+        again: Option<u64>,
+    },
+    /// Stop a worker, as the Human.
+    Stop {
+        /// The team; may be left out when exactly one team is open.
+        #[arg(long)]
+        team: Option<String>,
+        /// The worker's participant id.
+        participant: u64,
     },
     /// Send a mail as the Human.
     Send {
@@ -130,12 +142,23 @@ fn run(command: Command) -> Result<(), String> {
         Command::Team {
             action: TeamAction::Found { score, name },
         } => team::found(&state, &score, name),
-        Command::Start { team, role } => {
+        Command::Start { team, role, again } => {
             let (mut client, credential) = daemon::as_human(&state)?;
-            let started = client
-                .start(&credential, StartArgs { team, role })
-                .map_err(|e| e.to_string())?;
+            let args = StartArgs {
+                team,
+                role,
+                participant: again,
+            };
+            let started = client.start(&credential, args).map_err(|e| e.to_string())?;
             println!("participant {}", started.participant);
+            Ok(())
+        }
+        Command::Stop { team, participant } => {
+            let (mut client, credential) = daemon::as_human(&state)?;
+            client
+                .stop_worker(&credential, StopArgs { team, participant })
+                .map_err(|e| e.to_string())?;
+            println!("participant {participant} stopped");
             Ok(())
         }
         Command::Send {

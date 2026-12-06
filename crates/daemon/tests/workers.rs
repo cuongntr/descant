@@ -1,0 +1,597 @@
+//! Workers run by the daemon (FEAT-002/WP-019): started through `supervisor` in their team's
+//! directory, given their pending mail as one batch, which only a completed turn acknowledges
+//! and any other end gives again; stopped, started again, and swept after a killed daemon.
+//!
+//! The workers are stand-ins that play WP-010's recorded Claude Code streams back (`common`),
+//! each role its own plan through the Human's `config.toml`.
+
+#![allow(clippy::too_many_lines)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use descant_domain::batch::MailRow;
+use descant_domain::ids::{MailId, ParticipantId};
+use descant_domain::mail::MailState;
+use descant_protocol::StateDir;
+use descant_store::{RecordKind, Store};
+use serde_json::{Value, json};
+
+mod common;
+
+use common::{Connection, Daemon, alive, eventually, given, plan_roles, started};
+
+/// Not a test of its own: the daemon, or a stand-in worker, when this binary is run by
+/// [`Daemon::start`].
+#[test]
+fn daemon_helper() {
+    common::run_if_helper();
+}
+
+/// The Human leads; peers complete turns and may start peers; `stuck` is for a worker that
+/// stops reading.
+const SCORE: &str = "descant_score = 1\nfounder = \"lead\"\n[limits]\nmax_participants = 40\n\
+    [roles.lead]\nmay_message = [\"peer\", \"stuck\"]\nmay_start = [\"peer\", \"stuck\"]\n\
+    [roles.peer]\nmax_instances = 30\nmay_message = [\"lead\"]\nmay_start = [\"peer\"]\n\
+    [roles.stuck]\nmay_message = [\"lead\"]\n";
+
+/// A state directory and a project directory for the team to run in.
+struct World {
+    _dir: tempfile::TempDir,
+    state: StateDir,
+    project: PathBuf,
+}
+
+impl Drop for World {
+    /// A failed test shows what the daemon and its workers reported.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let mut text = std::fs::read_to_string(self.state.log()).unwrap_or_default();
+            let beside = common::beside(&self.state).join("daemon.log");
+            text.push_str(&std::fs::read_to_string(beside).unwrap_or_default());
+            let tail: Vec<&str> = text.lines().rev().take(40).collect();
+            eprintln!("daemon.log, last lines:");
+            for line in tail.into_iter().rev() {
+                eprintln!("  {line}");
+            }
+        }
+    }
+}
+
+impl World {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::at(dir.path().join("state"));
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let project = project.canonicalize().unwrap();
+        Self {
+            _dir: dir,
+            state,
+            project,
+        }
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.state.database()).unwrap()
+    }
+
+    fn mail(&self, id: u64) -> MailRow {
+        self.store().mail(MailId::new(id)).unwrap().unwrap().row()
+    }
+
+    /// Waits until mail `id` is as `ready` says, and returns it.
+    fn wait_mail(&self, id: u64, what: &str, ready: fn(&MailRow) -> bool) -> MailRow {
+        eventually(&format!("mail {id} {what}"), || ready(&self.mail(id)));
+        self.mail(id)
+    }
+
+    fn running(&self, worker: u64) -> bool {
+        let worker = self.store().worker(ParticipantId::new(worker)).unwrap();
+        worker.unwrap().process.is_some()
+    }
+
+    fn credential_file(&self, worker: u64) -> PathBuf {
+        self.state.workers().join(format!("{worker}.credential"))
+    }
+
+    /// The mails of each batch the stand-in of `worker` was given, in order.
+    fn batches(&self, worker: u64) -> Vec<Vec<Value>> {
+        given(&self.state, worker)
+            .iter()
+            .map(|line| {
+                let text = line["message"]["content"].as_str().unwrap();
+                serde_json::from_str(&text[text.find('[').unwrap()..]).unwrap()
+            })
+            .collect()
+    }
+
+    /// The team's record entries of `kind`.
+    fn records(&self, team: &str, kind: RecordKind) -> Vec<String> {
+        let store = self.store();
+        let team = store
+            .teams()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == team)
+            .unwrap()
+            .id;
+        store
+            .records(team)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| r.detail)
+            .collect()
+    }
+}
+
+/// The Human's calls in one team.
+struct Human {
+    credential: String,
+    team: String,
+}
+
+impl Human {
+    fn found(c: &mut Connection, daemon: &Daemon, team: &str, project: &Path) -> Self {
+        let credential = daemon.human_credential();
+        let answer = c.call(
+            "team.found",
+            &json!({"credential": credential, "score": "crew", "score_text": SCORE,
+                "directory": project, "name": team}),
+        );
+        assert_eq!(answer["result"]["team"], team, "{answer}");
+        Self {
+            credential,
+            team: team.to_owned(),
+        }
+    }
+
+    fn params(&self, mut args: Value) -> Value {
+        args["credential"] = json!(self.credential);
+        args["team"] = json!(self.team);
+        args
+    }
+
+    fn start(&self, c: &mut Connection, role: &str) -> u64 {
+        participant(&c.call("start", &self.params(json!({"role": role}))))
+    }
+
+    fn start_again(&self, c: &mut Connection, worker: u64) -> u64 {
+        participant(&c.call("start", &self.params(json!({"participant": worker}))))
+    }
+
+    fn stop(&self, c: &mut Connection, worker: u64) {
+        let answer = c.call("stop", &self.params(json!({"participant": worker})));
+        assert!(answer.get("result").is_some(), "{answer}");
+    }
+
+    fn send(&self, c: &mut Connection, to: u64, client_id: &str, body: &str) -> u64 {
+        let args = json!({"to": to.to_string(), "client_id": client_id, "body": body});
+        let answer = c.call("send", &self.params(args));
+        answer["result"]["mail"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{answer}"))
+    }
+}
+
+fn participant(answer: &Value) -> u64 {
+    answer["result"]["participant"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{answer}"))
+}
+
+fn refusal(answer: &Value) -> &str {
+    answer["error"]["data"]["refusal"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"))
+}
+
+fn acknowledged(row: &MailRow) -> bool {
+    matches!(row.state, MailState::Acknowledged(_))
+}
+
+/// Back to pending after a turn that did not complete, to be given again.
+fn pending_again(row: &MailRow) -> bool {
+    row.state == MailState::Recorded && row.redelivered
+}
+
+fn offered(row: &MailRow) -> bool {
+    matches!(row.state, MailState::Offered(_))
+}
+
+/// The stand-in of `worker` as it last started: process id, directory, arguments.
+fn wait_started(state: &StateDir, worker: u64) -> (u32, PathBuf, String) {
+    eventually(&format!("worker {worker} to start"), || {
+        started(state, worker).is_some()
+    });
+    started(state, worker).unwrap()
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn a_started_worker_runs_in_its_teams_directory_and_its_completed_turn_acknowledges_its_mail() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+
+    let peer = human.start(&mut c, "peer");
+    let (pid, directory, args) = wait_started(&world.state, peer);
+    assert_eq!(directory, world.project);
+    for arg in [
+        "-p --input-format stream-json --output-format stream-json",
+        "--permission-prompts none",
+    ] {
+        assert!(args.contains(arg), "{args}");
+    }
+    assert!(world.running(peer));
+    assert_eq!(mode(&world.credential_file(peer)), 0o600);
+    assert_eq!(mode(&world.state.workers()), 0o700);
+
+    let mail = human.send(&mut c, peer, "1", "hello");
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert!(!row.redelivered);
+    let batches = world.batches(peer);
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0][0]["mail"], mail);
+    assert_eq!(batches[0][0]["from_role"], "lead");
+    assert_eq!(batches[0][0]["text"], "hello");
+    assert_eq!(batches[0][0]["given_again"], false);
+
+    // Stopped: its process gone, its credential with it.
+    human.stop(&mut c, peer);
+    assert!(!alive(pid));
+    assert!(!world.running(peer));
+    assert!(!world.credential_file(peer).exists());
+    let stops = world.records("crew", RecordKind::Stop);
+    assert!(
+        stops.iter().any(|d| d.contains("it was stopped")),
+        "{stops:?}"
+    );
+
+    // The daemon stops every worker when it stops.
+    let other = human.start(&mut c, "peer");
+    let (other_pid, _, _) = wait_started(&world.state, other);
+    drop(c);
+    drop(daemon);
+    assert!(!alive(other_pid));
+    assert!(!world.running(other));
+    assert!(!world.credential_file(other).exists());
+}
+
+#[test]
+fn mail_to_a_stopped_worker_is_delivered_when_it_is_started_again() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+
+    let peer = human.start(&mut c, "peer");
+    let (first_pid, _, _) = wait_started(&world.state, peer);
+    human.stop(&mut c, peer);
+    let mail = human.send(&mut c, peer, "1", "while you were out");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(world.mail(mail).state, MailState::Recorded);
+
+    assert_eq!(human.start_again(&mut c, peer), peer);
+    eventually("a new process", || {
+        started(&world.state, peer).is_some_and(|(pid, _, _)| pid != first_pid)
+    });
+    let (pid, _, _) = started(&world.state, peer).unwrap();
+    world.wait_mail(mail, "acknowledged", acknowledged);
+    assert_eq!(world.batches(peer)[0][0]["mail"], mail);
+    // Started again while it runs: the same process goes on.
+    assert_eq!(human.start_again(&mut c, peer), peer);
+    assert_eq!(started(&world.state, peer).unwrap().0, pid);
+    // Once more counts once against the role's limit: nothing was added.
+    assert_eq!(
+        world
+            .store()
+            .members(world.store().teams().unwrap()[0].id)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_worker_is_stopped_and_started_again_by_the_human_or_by_the_worker_that_started_it() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "silent")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let first = human.start(&mut c, "peer");
+    let second = human.start(&mut c, "peer");
+    let credential = |worker: u64| {
+        std::fs::read_to_string(world.credential_file(worker))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let (first_credential, second_credential) = (credential(first), credential(second));
+    let as_worker = |credential: &str, args: Value| {
+        let mut args = args;
+        args["credential"] = json!(credential);
+        args
+    };
+
+    // The first peer starts a third, with its own credential file.
+    let third = participant(&c.call(
+        "start",
+        &as_worker(&first_credential, json!({"role": "peer"})),
+    ));
+    wait_started(&world.state, third);
+    // Another peer may neither stop it nor start it again.
+    for method in ["stop", "start"] {
+        let answer = c.call(
+            method,
+            &as_worker(&second_credential, json!({"participant": third})),
+        );
+        assert_eq!(refusal(&answer), "start_not_allowed", "{method}: {answer}");
+    }
+    assert!(world.running(third));
+    // Its starter may do both; so may the Human.
+    let answer = c.call(
+        "stop",
+        &as_worker(&first_credential, json!({"participant": third})),
+    );
+    assert!(answer.get("result").is_some(), "{answer}");
+    assert!(!world.running(third));
+    let answer = c.call(
+        "start",
+        &as_worker(&first_credential, json!({"participant": third})),
+    );
+    assert_eq!(participant(&answer), third);
+    eventually("the third peer to run", || world.running(third));
+    human.stop(&mut c, third);
+    assert_eq!(human.start_again(&mut c, third), third);
+    // A credential belongs to one process of a worker: the stopped one's no longer counts.
+    human.stop(&mut c, first);
+    let answer = c.call(
+        "start",
+        &as_worker(&first_credential, json!({"role": "peer"})),
+    );
+    assert_eq!(refusal(&answer), "not_registered", "{answer}");
+    // Both a role and a participant, or neither: the call is malformed.
+    for args in [json!({"role": "peer", "participant": first}), json!({})] {
+        let answer = c.call("start", &human.params(args));
+        assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    }
+    // An id that is no participant of the team.
+    let answer = c.call("stop", &human.params(json!({"participant": 999})));
+    assert_eq!(refusal(&answer), "unknown_recipient", "{answer}");
+}
+
+/// AC-010 for Claude Code: each way a turn ends other than completing leaves its batch to be
+/// given again, marked, and only the completed turn that follows acknowledges it.
+#[test]
+fn a_turn_that_does_not_complete_gives_its_batch_again() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+
+    // An interrupt that reaches the agent after its turn completed changes nothing.
+    plan_roles(&world.state, &[("peer", "interrupted")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "late", "late");
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert!(!row.redelivered);
+    assert_eq!(world.batches(peer).len(), 1);
+
+    // Ended by the agent: interrupted before any output, and during a tool call.
+    for first in ["interrupted-before-output", "interrupted-in-tool-allow"] {
+        plan_roles(&world.state, &[("peer", &format!("{first},completed"))]);
+        let peer = human.start(&mut c, "peer");
+        let mail = human.send(&mut c, peer, first, first);
+        let row = world.wait_mail(mail, "acknowledged", acknowledged);
+        assert!(row.redelivered, "{first}");
+        let batches = world.batches(peer);
+        assert_eq!(batches.len(), 2, "{first}");
+        assert_eq!(batches[0][0]["given_again"], false, "{first}");
+        assert_eq!(batches[1][0]["mail"], mail, "{first}");
+        assert_eq!(batches[1][0]["given_again"], true, "{first}");
+    }
+    let abandoned = world.records("crew", RecordKind::Abandoned);
+    assert_eq!(abandoned.len(), 2, "{abandoned:?}");
+
+    // The process ends mid-turn: the worker is stopped, and its mail waits for it.
+    plan_roles(&world.state, &[("peer", "process-ended")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "ended", "ended");
+    world.wait_mail(mail, "pending again", pending_again);
+    eventually("the worker to be stopped", || !world.running(peer));
+    plan_roles(&world.state, &[("peer", "completed")]);
+    human.start_again(&mut c, peer);
+    world.wait_mail(mail, "acknowledged", acknowledged);
+    assert_eq!(world.batches(peer)[1][0]["given_again"], true);
+
+    // The process is killed mid-turn.
+    plan_roles(&world.state, &[("peer", "silent")]);
+    let peer = human.start(&mut c, "peer");
+    let (pid, _, _) = wait_started(&world.state, peer);
+    let mail = human.send(&mut c, peer, "killed", "killed");
+    world.wait_mail(mail, "offered", offered);
+    eventually("the batch to be read", || world.batches(peer).len() == 1);
+    std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .unwrap();
+    world.wait_mail(mail, "pending again", pending_again);
+    eventually("the worker to be stopped", || !world.running(peer));
+    plan_roles(&world.state, &[("peer", "completed")]);
+    human.start_again(&mut c, peer);
+    world.wait_mail(mail, "acknowledged", acknowledged);
+
+    // A tool refused for permission is in the record; the turn still completes.
+    plan_roles(&world.state, &[("peer", "permission-refused")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "refused", "refused");
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert!(!row.redelivered);
+    let denied = world.records("crew", RecordKind::PermissionDenied);
+    assert!(
+        denied.len() == 1 && denied[0].contains("`Bash`"),
+        "{denied:?}"
+    );
+}
+
+/// AC-001 for delivery: the daemon killed right after the offer, after the write and after
+/// the acknowledgement commits; the daemon killed is the turn's other ending in AC-010.
+#[test]
+fn a_daemon_killed_at_each_step_of_delivery_starts_again_on_a_state_that_holds() {
+    for step in ["offer", "write", "settle"] {
+        let world = World::new();
+        let daemon = Daemon::start_with(&world.state, &[("DESCANT_CRASH_AFTER", step)]);
+        let mut c = daemon.connect();
+        let human = Human::found(&mut c, &daemon, "crew", &world.project);
+        let peer = human.start(&mut c, "peer");
+        let (pid, _, _) = wait_started(&world.state, peer);
+        let args = json!({"to": peer.to_string(), "client_id": "1", "body": "hello"});
+        // The daemon may die before the reply: then the mail may exist, pending.
+        let reply = c.try_call("send", &human.params(args));
+        daemon.wait_crashed();
+        let mail = 1;
+        if let Some(reply) = reply {
+            assert_eq!(reply["result"]["mail"], mail, "{step}: {reply}");
+        }
+        let store = world.store();
+        let team = store.teams().unwrap()[0].id;
+        let before = store.members(team).unwrap();
+        drop(store);
+        assert!(alive(pid), "{step}: the worker outlives its killed daemon");
+
+        let start = Instant::now();
+        let daemon = Daemon::start(&world.state);
+        assert!(start.elapsed() < Duration::from_secs(10), "{step}");
+        eventually("the orphan to be killed", || !alive(pid));
+        assert!(!world.running(peer), "{step}");
+        assert!(!world.credential_file(peer).exists(), "{step}");
+        let after = world.store().members(team).unwrap();
+        assert_eq!(after.len(), before.len(), "{step}");
+        assert!(after.iter().all(|m| !m.running), "{step}");
+        let row = world.mail(mail);
+        if step == "settle" {
+            assert!(acknowledged(&row), "{step}: {row:?}");
+        } else {
+            assert!(pending_again(&row), "{step}: {row:?}");
+            let mut c = daemon.connect();
+            human.start_again(&mut c, peer);
+            world.wait_mail(mail, "acknowledged", acknowledged);
+            let batches = world.batches(peer);
+            assert_eq!(batches.last().unwrap()[0]["given_again"], true, "{step}");
+        }
+    }
+}
+
+/// A worker that stops reading its input is stopped once a batch has waited 5 seconds to be
+/// written, and its batch is given again when it starts again; no send waits for it.
+#[test]
+fn a_worker_that_stops_reading_is_stopped_and_its_batch_given_again() {
+    let world = World::new();
+    plan_roles(&world.state, &[("stuck", "mute")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let stuck = human.start(&mut c, "stuck");
+    let (pid, _, _) = wait_started(&world.state, stuck);
+
+    // More than a pipe holds, so the write cannot finish.
+    let sent = Instant::now();
+    let big = human.send(&mut c, stuck, "1", &"x".repeat(200_000));
+    let small = human.send(&mut c, stuck, "2", "after");
+    assert!(sent.elapsed() < Duration::from_secs(1));
+    world.wait_mail(big, "pending again", pending_again);
+    assert!(!alive(pid));
+    assert!(!world.running(stuck));
+    let abandoned = world.records("crew", RecordKind::Abandoned);
+    assert!(
+        abandoned
+            .iter()
+            .any(|d| d.contains("did not read its input")),
+        "{abandoned:?}"
+    );
+
+    plan_roles(&world.state, &[("stuck", "completed")]);
+    human.start_again(&mut c, stuck);
+    world.wait_mail(small, "acknowledged", acknowledged);
+    let batch = &world.batches(stuck)[0];
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[0]["given_again"], true);
+    assert_eq!(batch[1]["given_again"], false);
+}
+
+/// AC-011: 10 open teams, 30 running workers, one of which has stopped reading; a send
+/// returns within 100 ms at the 95th percentile over 1,000 sends, and every mail to a worker
+/// that reads is acknowledged.
+#[test]
+fn sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading() {
+    let world = World::new();
+    plan_roles(&world.state, &[("stuck", "mute")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let mut workers = Vec::new();
+    for t in 0..10 {
+        let human = Human::found(&mut c, &daemon, &format!("t{t}"), &world.project);
+        for w in 0..3 {
+            let role = if t == 0 && w == 0 { "stuck" } else { "peer" };
+            let worker = human.start(&mut c, role);
+            workers.push((t, worker, role));
+        }
+    }
+    let human = |t: usize| Human {
+        credential: daemon.human_credential(),
+        team: format!("t{t}"),
+    };
+    // The stuck worker's input is full before the sends are timed.
+    let (t, stuck, _) = workers[0];
+    human(t).send(&mut c, stuck, "fill", &"x".repeat(200_000));
+
+    let mut took = Vec::new();
+    let mut mails = Vec::new();
+    for n in 0..1000 {
+        let (t, worker, role) = workers[n % workers.len()];
+        let human = human(t);
+        let sent = Instant::now();
+        let mail = human.send(&mut c, worker, &n.to_string(), "hello");
+        took.push(sent.elapsed());
+        if role == "peer" {
+            mails.push(mail);
+        }
+    }
+    took.sort();
+    let p95 = took[took.len() * 95 / 100];
+    assert!(p95 < Duration::from_millis(100), "p95 {p95:?}");
+    for mail in mails {
+        world.wait_mail(mail, "acknowledged", acknowledged);
+    }
+}
+
+/// Worker ids are unique only within one state directory: stopping a worker of one daemon
+/// leaves the worker of the same id of another daemon running.
+#[test]
+fn a_stop_kills_no_worker_of_another_state_directory() {
+    let worlds = [World::new(), World::new()];
+    let daemons: Vec<Daemon> = worlds.iter().map(|w| Daemon::start(&w.state)).collect();
+    let mut pids = Vec::new();
+    let mut peers = Vec::new();
+    for (world, daemon) in worlds.iter().zip(&daemons) {
+        let mut c = daemon.connect();
+        let human = Human::found(&mut c, daemon, "crew", &world.project);
+        let peer = human.start(&mut c, "peer");
+        pids.push(wait_started(&world.state, peer).0);
+        peers.push((human, peer));
+    }
+    assert_eq!(peers[0].1, peers[1].1, "the same id in both");
+    let (human, peer) = &peers[0];
+    human.stop(&mut daemons[0].connect(), *peer);
+    assert!(!alive(pids[0]));
+    assert!(alive(pids[1]));
+    assert!(worlds[1].running(peers[1].1));
+}

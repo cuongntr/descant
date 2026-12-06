@@ -60,6 +60,16 @@ pub enum TeamAction<'a> {
         /// The role as the caller wrote it.
         role: &'a str,
     },
+    /// Start a stopped worker again, with its id, role and pending mail.
+    StartAgain {
+        /// The participant id as the caller wrote it.
+        participant: u64,
+    },
+    /// Stop a worker.
+    Stop {
+        /// The participant id as the caller wrote it.
+        participant: u64,
+    },
 }
 
 /// One participant of a team, as the store holds it.
@@ -71,6 +81,10 @@ pub struct Member {
     pub role: RoleName,
     /// The Human or a worker.
     pub kind: ParticipantKind,
+    /// The participant that started it; `None` for the Human.
+    pub started_by: Option<ParticipantId>,
+    /// A worker whose process runs; never the Human.
+    pub running: bool,
 }
 
 /// A team a principal takes part in, and its participant there.
@@ -91,6 +105,10 @@ pub enum Allowed {
     Send(ParticipantId),
     /// Start a worker for this role.
     Start(RoleName),
+    /// Start this stopped worker again; nothing to do when it runs.
+    StartAgain(ParticipantId),
+    /// Stop this worker; nothing to do when it is stopped.
+    Stop(ParticipantId),
 }
 
 /// Why a call is refused. Each maps to one stable code of the control channel; the words are
@@ -131,6 +149,11 @@ pub enum Refusal {
         from: RoleName,
         /// The role to start.
         role: RoleName,
+    },
+    /// The caller may not stop, or start again, a worker it did not start.
+    NotItsStarter {
+        /// The worker.
+        participant: ParticipantId,
     },
     /// The role already has as many participants as the score allows.
     RoleFull {
@@ -206,6 +229,12 @@ impl fmt::Display for Refusal {
                     "the score does not let role `{from}` start role `{role}`"
                 )
             }
+            Self::NotItsStarter { participant } => write!(
+                f,
+                "participant {} is not a worker you started; only the Human and whoever started \
+                 a worker may stop it or start it again",
+                participant.get()
+            ),
             Self::RoleFull { role, max } => write!(
                 f,
                 "role `{role}` has its {max} participant(s) already, as many as the score allows"
@@ -235,6 +264,7 @@ impl Refusal {
             | Self::HumanOnly(_)
             | Self::RouteNotAllowed { .. }
             | Self::StartNotAllowed { .. }
+            | Self::NotItsStarter { .. }
             | Self::AmbiguousRecipient { .. }
             | Self::RoleFull { .. }
             | Self::TeamFull { .. }
@@ -316,6 +346,36 @@ pub fn authorize(
     match action {
         TeamAction::Send { to } => send(score, members, me, to).map(Allowed::Send),
         TeamAction::Start { role } => start(score, members, me, role).map(Allowed::Start),
+        TeamAction::StartAgain { participant } => {
+            started_by_me(members, me, participant).map(Allowed::StartAgain)
+        }
+        TeamAction::Stop { participant } => {
+            started_by_me(members, me, participant).map(Allowed::Stop)
+        }
+    }
+}
+
+/// The worker `participant`, if `me` may stop it or start it again: the Human may, for any
+/// worker of its team, and so may the participant that started it.
+fn started_by_me(
+    members: &[Member],
+    me: &Member,
+    participant: u64,
+) -> Result<ParticipantId, Refusal> {
+    let worker = members
+        .iter()
+        .find(|m| m.id.get() == participant)
+        .ok_or_else(|| Refusal::UnknownRecipient(participant.to_string()))?;
+    let mine = match me.kind {
+        ParticipantKind::Human => worker.kind == ParticipantKind::Worker,
+        ParticipantKind::Worker => worker.started_by == Some(me.id),
+    };
+    if mine {
+        Ok(worker.id)
+    } else {
+        Err(Refusal::NotItsStarter {
+            participant: worker.id,
+        })
     }
 }
 
@@ -420,10 +480,14 @@ mod tests {
     }
 
     fn member(id: u64, role: &str, kind: ParticipantKind) -> Member {
+        let worker = kind == ParticipantKind::Worker;
         Member {
             id: ParticipantId::new(id),
             role: name(role),
             kind,
+            // Workers here are started by the Human, participant 1.
+            started_by: worker.then(|| ParticipantId::new(1)),
+            running: worker,
         }
     }
 
@@ -625,6 +689,52 @@ mod tests {
         assert_eq!(
             choose_team(Some("c"), &two),
             Err(Refusal::NotAMember("c".into()))
+        );
+    }
+
+    #[test]
+    fn the_human_and_a_workers_starter_may_stop_it_or_start_it_again() {
+        let mut started = peer(3);
+        started.started_by = Some(ParticipantId::new(2));
+        let members = [human(), peer(2), started];
+        let decide =
+            |actor: u64, action| authorize(&score(), &members, ParticipantId::new(actor), action);
+        for action in [
+            TeamAction::Stop { participant: 3 },
+            TeamAction::StartAgain { participant: 3 },
+        ] {
+            let allowed = if matches!(action, TeamAction::Stop { .. }) {
+                Allowed::Stop(ParticipantId::new(3))
+            } else {
+                Allowed::StartAgain(ParticipantId::new(3))
+            };
+            // The Human, and peer 2, which started it.
+            assert_eq!(decide(1, action), Ok(allowed.clone()));
+            assert_eq!(decide(2, action), Ok(allowed));
+            // Not the worker itself, nor anyone else.
+            assert_eq!(
+                decide(3, action),
+                Err(Refusal::NotItsStarter {
+                    participant: ParticipantId::new(3)
+                })
+            );
+        }
+        // The Human is no worker to stop; a worker no one has is unknown.
+        assert_eq!(
+            decide(2, TeamAction::Stop { participant: 1 }),
+            Err(Refusal::NotItsStarter {
+                participant: ParticipantId::new(1)
+            })
+        );
+        assert_eq!(
+            decide(1, TeamAction::Stop { participant: 1 }),
+            Err(Refusal::NotItsStarter {
+                participant: ParticipantId::new(1)
+            })
+        );
+        assert_eq!(
+            decide(1, TeamAction::Stop { participant: 9 }),
+            Err(Refusal::UnknownRecipient("9".into()))
         );
     }
 }

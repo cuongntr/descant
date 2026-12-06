@@ -3,14 +3,14 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use descant_protocol::StateDir;
 use descant_store::Store;
 
 use crate::DaemonError;
-use crate::credential;
+use crate::{credential, workers};
 
 /// What [`prepare`] leaves the server: the lock it must hold while it runs, the store, and the
 /// hash of the Human's credential.
@@ -48,6 +48,8 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     create_private(&database)?;
     let mut store = Store::open(&database)?;
     let human = credential::human(&state.human_credential(), &mut store)?;
+    create_private_dir(&state.workers())?;
+    workers::reconcile(&mut store, state)?;
     Ok(Prepared { lock, store, human })
 }
 
@@ -92,6 +94,15 @@ pub(crate) fn refuse_wider(path: &Path) -> Result<(), DaemonError> {
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(DaemonError::io(format!("reading {}", path.display()))(e)),
+    }
+}
+
+/// Creates a directory with mode 0700 unless it exists, and refuses one open to others.
+fn create_private_dir(path: &Path) -> Result<(), DaemonError> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => refuse_wider(path),
+        Err(e) => Err(DaemonError::io(format!("creating {}", path.display()))(e)),
     }
 }
 

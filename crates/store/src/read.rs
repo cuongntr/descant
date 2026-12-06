@@ -12,7 +12,7 @@ use descant_domain::turn::OpenTurn;
 use rusqlite::{Connection, OptionalExtension, Params, Row};
 
 use crate::codec::{self, sql};
-use crate::{RecordKind, Store, StoreError};
+use crate::{Process, RecordKind, Store, StoreError};
 
 /// One entry of a team's record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,32 @@ pub struct Team {
     pub score: String,
 }
 
+/// A worker as the store holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worker {
+    pub id: ParticipantId,
+    pub team: TeamId,
+    pub role: RoleName,
+    /// The agent's name, as `config.toml` gives it.
+    pub agent: String,
+    /// The participant that started it.
+    pub started_by: Option<ParticipantId>,
+    /// Its process while it runs.
+    pub process: Option<Process>,
+    /// Its team's directory, where it runs.
+    pub directory: String,
+}
+
+/// A mail offered in a turn, with what the worker is given of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedMail {
+    pub mail: MailId,
+    pub from: ParticipantId,
+    pub from_role: RoleName,
+    pub redelivered: bool,
+    pub body: Body,
+}
+
 /// How an offer of a mail in a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryOutcome {
@@ -54,6 +80,43 @@ pub struct Delivery {
     pub turn: TurnId,
     /// How that turn ended for it; `None` while the turn is open.
     pub outcome: Option<DeliveryOutcome>,
+}
+
+/// The columns [`worker_row`] reads, for the workers of kind `?1`.
+const WORKER: &str = "SELECT p.id, p.team, p.role, p.agent, p.started_by, p.pid, p.pid_start,
+                             p.pid_boot, t.directory
+                      FROM participant p JOIN team t ON t.id = p.team WHERE p.kind = ?1";
+
+fn worker_row(row: &Row<'_>) -> Result<Worker, StoreError> {
+    let pid: Option<u32> = row.get(5)?;
+    let start: Option<i64> = row.get(6)?;
+    let boot: Option<String> = row.get(7)?;
+    let process = match (pid, start, boot) {
+        (Some(pid), Some(start), Some(boot)) => Some(Process {
+            pid,
+            start: codec::id(start)?,
+            boot: u128::from_str_radix(&boot, 16)
+                .map_err(|_| StoreError::Corrupt(format!("boot id {boot:?}")))?,
+        }),
+        _ => None,
+    };
+    Ok(Worker {
+        id: ParticipantId::new(codec::id(row.get(0)?)?),
+        team: TeamId::new(codec::id(row.get(1)?)?),
+        role: role_name(&row.get::<_, String>(2)?)?,
+        agent: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        started_by: participant_id(row.get(4)?)?,
+        process,
+        directory: row.get(8)?,
+    })
+}
+
+fn role_name(text: &str) -> Result<RoleName, StoreError> {
+    RoleName::new(text).ok_or_else(|| StoreError::Corrupt(format!("role name {text:?}")))
+}
+
+fn participant_id(value: Option<i64>) -> Result<Option<ParticipantId>, StoreError> {
+    Ok(value.map(codec::id).transpose()?.map(ParticipantId::new))
 }
 
 /// Runs a query and decodes every row, stopping at the first error.
@@ -342,15 +405,58 @@ impl Store {
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn members(&self, team: TeamId) -> Result<Vec<Member>, StoreError> {
-        let query = "SELECT id, role, kind FROM participant WHERE team = ?1 ORDER BY id";
+        let query = "SELECT id, role, kind, started_by, pid IS NOT NULL FROM participant
+                     WHERE team = ?1 ORDER BY id";
         all(&self.conn, query, [sql(team.get())?], |row| {
-            let role: String = row.get(1)?;
             let kind: String = row.get(2)?;
             Ok(Member {
                 id: ParticipantId::new(codec::id(row.get(0)?)?),
-                role: RoleName::new(&role)
-                    .ok_or_else(|| StoreError::Corrupt(format!("role name {role:?}")))?,
+                role: role_name(&row.get::<_, String>(1)?)?,
                 kind: codec::kind_from_sql(&kind)?,
+                started_by: participant_id(row.get(3)?)?,
+                running: row.get(4)?,
+            })
+        })
+    }
+
+    /// The worker `id`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn worker(&self, id: ParticipantId) -> Result<Option<Worker>, StoreError> {
+        let query = format!("{WORKER} AND p.id = ?2");
+        let worker = codec::kind_to_sql(ParticipantKind::Worker);
+        first(&self.conn, &query, (worker, sql(id.get())?), worker_row)
+    }
+
+    /// Every worker whose process was recorded as running.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn running_workers(&self) -> Result<Vec<Worker>, StoreError> {
+        let query = format!("{WORKER} AND p.pid IS NOT NULL ORDER BY p.id");
+        let worker = codec::kind_to_sql(ParticipantKind::Worker);
+        all(&self.conn, &query, [worker], worker_row)
+    }
+
+    /// The mails offered in `turn`, oldest first, with their senders and text.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn offered_mails(&self, turn: TurnId) -> Result<Vec<OfferedMail>, StoreError> {
+        let query = "SELECT m.id, m.sender, s.role, m.redelivered, m.body
+                     FROM mail m JOIN participant s ON s.id = m.sender
+                     WHERE m.turn = ?1 AND m.state = 'offered' ORDER BY m.id";
+        all(&self.conn, query, [sql(turn.get())?], |row| {
+            Ok(OfferedMail {
+                mail: MailId::new(codec::id(row.get(0)?)?),
+                from: ParticipantId::new(codec::id(row.get(1)?)?),
+                from_role: role_name(&row.get::<_, String>(2)?)?,
+                redelivered: row.get(3)?,
+                body: Body::new(row.get::<_, String>(4)?),
             })
         })
     }

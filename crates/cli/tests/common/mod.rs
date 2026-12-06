@@ -14,13 +14,25 @@ use serde_json::{Value, json};
 pub struct Home {
     _dir: tempfile::TempDir,
     pub state: PathBuf,
+    /// Found first on the daemon's `PATH`: a stand-in `claude` that reads its input and says
+    /// nothing, so no test runs the real agent.
+    bin: PathBuf,
 }
 
 impl Home {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");
-        Self { _dir: dir, state }
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\nexec cat >/dev/null\n").unwrap();
+        chmod(&claude, 0o755);
+        Self {
+            _dir: dir,
+            state,
+            bin,
+        }
     }
 
     /// Runs `descant`, and fails the test if it has not exited within 30 seconds (a `daemon
@@ -35,6 +47,8 @@ impl Home {
             .current_dir(dir)
             .args(args)
             .env("DESCANT_STATE_DIR", &self.state)
+            .env("DESCANT_CONFIG_DIR", &self.bin)
+            .env("PATH", self.path())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -49,6 +63,15 @@ impl Home {
             std::thread::sleep(Duration::from_millis(10));
         }
         child.wait_with_output().unwrap()
+    }
+
+    fn path(&self) -> std::ffi::OsString {
+        let mut path = self.bin.clone().into_os_string();
+        if let Some(rest) = std::env::var_os("PATH") {
+            path.push(":");
+            path.push(rest);
+        }
+        path
     }
 
     pub fn ok(&self, args: &[&str]) -> String {

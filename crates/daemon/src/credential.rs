@@ -28,7 +28,7 @@ pub(crate) fn matches(credential: &Credential, expected: &[u8; 32]) -> bool {
 }
 
 /// A new credential from the operating system's random source.
-fn generate() -> Result<Credential, DaemonError> {
+pub(crate) fn generate() -> Result<Credential, DaemonError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| DaemonError::Io {
         doing: "drawing a random credential".into(),

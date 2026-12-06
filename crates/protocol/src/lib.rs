@@ -22,7 +22,7 @@ use descant_domain::authorize::{self, Action, DaemonAction, TeamAction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use paths::{MustExist, StateDir, StateDirError, UnsafeState};
+pub use paths::{MustExist, StateDir, StateDirError, UnsafeState, config_file};
 pub use secret::{Credential, MailText};
 
 /// The protocol version this build speaks. Client and daemon must be equal in Phase 1.
@@ -76,11 +76,14 @@ pub enum Call {
     /// Sends a mail, as the score allows. Answered with [`SendResult`].
     #[serde(rename = "send")]
     Send(Authenticated<SendArgs>),
-    /// Starts a worker for a role, as the score allows. Answered with [`StartResult`]. An
-    /// allowed start is answered [`rpc_error::METHOD_NOT_FOUND`] until the daemon starts workers
-    /// (FEAT-002/WP-019).
+    /// Starts a worker for a role, as the score allows, or starts a stopped worker again.
+    /// Answered with [`StartResult`].
     #[serde(rename = "start")]
     Start(Authenticated<StartArgs>),
+    /// Stops a worker: the Human, or the participant that started it. Answered with
+    /// [`StopResult`].
+    #[serde(rename = "stop")]
+    Stop(Authenticated<StopArgs>),
 }
 
 impl Call {
@@ -95,6 +98,7 @@ impl Call {
             Self::TeamFound(_) => "team.found",
             Self::Send(_) => "send",
             Self::Start(_) => "start",
+            Self::Stop(_) => "stop",
         }
     }
 
@@ -112,8 +116,17 @@ impl Call {
             },
             Self::Start(call) => Action::Team {
                 team: call.args.team.as_deref(),
-                action: TeamAction::Start {
-                    role: &call.args.role,
+                action: match (call.args.participant, &call.args.role) {
+                    (Some(participant), _) => TeamAction::StartAgain { participant },
+                    (None, role) => TeamAction::Start {
+                        role: role.as_deref().unwrap_or_default(),
+                    },
+                },
+            },
+            Self::Stop(call) => Action::Team {
+                team: call.args.team.as_deref(),
+                action: TeamAction::Stop {
+                    participant: call.args.participant,
                 },
             },
         }
@@ -130,6 +143,7 @@ impl Call {
             Self::TeamFound(call) => call.credential.as_ref(),
             Self::Send(call) => call.credential.as_ref(),
             Self::Start(call) => call.credential.as_ref(),
+            Self::Stop(call) => call.credential.as_ref(),
         }
     }
 }
@@ -181,20 +195,42 @@ pub struct FoundArgs {
     pub score: String,
     /// The score itself, as TOML; the team is decided by it from now on.
     pub score_text: String,
+    /// The directory the team's workers run in: an absolute path, the caller's working
+    /// directory.
+    pub directory: String,
     /// The team's name; the score's name when left out, with `-2`, `-3`... if that is taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
-/// The params of `start`.
+/// The params of `start`: a role to start a new worker for, or a stopped worker to start
+/// again; exactly one of the two.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StartArgs {
     /// The team, by name; may be left out when the caller is in exactly one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
-    /// The role to start a worker for.
-    pub role: String,
+    /// The role to start a new worker for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// The stopped worker to start again, with its id, role and pending mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant: Option<u64>,
 }
+
+/// The params of `stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StopArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The worker to stop.
+    pub participant: u64,
+}
+
+/// The result of `stop`: the worker's process has ended, and its open turn with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct StopResult {}
 
 /// The result of `team.found`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -207,10 +243,10 @@ pub struct FoundResult {
     pub role: String,
 }
 
-/// The result of `start`.
+/// The result of `start`: the worker's process has started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StartResult {
-    /// The new participant's id.
+    /// The worker's participant id: new, or the one started again.
     pub participant: u64,
 }
 
@@ -437,7 +473,7 @@ impl From<&authorize::Refusal> for Refusal {
             R::AmbiguousRecipient { .. } => Self::AmbiguousRecipient,
             R::UnknownRole(_) => Self::UnknownRole,
             R::RouteNotAllowed { .. } => Self::RouteNotAllowed,
-            R::StartNotAllowed { .. } => Self::StartNotAllowed,
+            R::StartNotAllowed { .. } | R::NotItsStarter { .. } => Self::StartNotAllowed,
             R::RoleFull { .. } | R::TeamFull { .. } => Self::LimitReached,
             R::ClientIdReused { .. } => Self::ClientIdReused,
         }

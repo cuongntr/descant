@@ -266,10 +266,13 @@ dependencies = [
 name = "descant-daemon"
 version = "0.0.0"
 dependencies = [
+ "descant-agents",
+ "descant-daemon",
  "descant-domain",
  "descant-protocol",
  "descant-score",
  "descant-store",
+ "descant-supervisor",
  "getrandom",
  "serde_json",
  "sha2",

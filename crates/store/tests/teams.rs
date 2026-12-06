@@ -2,9 +2,12 @@
 //! gives `domain::authorize`.
 
 use descant_domain::authorize::{Member, Membership};
+use descant_domain::ids::{ClientId, TurnId};
 use descant_domain::ids::{ParticipantId, ParticipantKind};
+use descant_domain::mail::{Body, Mail};
 use descant_domain::score::RoleName;
-use descant_store::Store;
+use descant_domain::turn::OpenTurn;
+use descant_store::{NewMail, OfferedMail, Process, Sent, Store, Worker};
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -16,7 +19,7 @@ fn store() -> (tempfile::TempDir, Store) {
 fn founding_adds_the_human_in_the_founders_role_and_keeps_the_score() {
     let (_dir, mut store) = store();
     let (team, human) = store
-        .found_team("pair", "lead-peer", "the score's text", "lead")
+        .found_team("pair", "lead-peer", "the score's text", "lead", "/")
         .unwrap();
     assert_eq!(
         store.members(team).unwrap(),
@@ -24,6 +27,8 @@ fn founding_adds_the_human_in_the_founders_role_and_keeps_the_score() {
             id: human,
             role: RoleName::new("lead").unwrap(),
             kind: ParticipantKind::Human,
+            started_by: None,
+            running: false,
         }]
     );
     assert_eq!(
@@ -43,10 +48,12 @@ fn founding_adds_the_human_in_the_founders_role_and_keeps_the_score() {
 #[test]
 fn a_name_taken_founds_nothing() {
     let (_dir, mut store) = store();
-    store.found_team("pair", "lead-peer", "", "lead").unwrap();
+    store
+        .found_team("pair", "lead-peer", "", "lead", "/")
+        .unwrap();
     assert!(
         store
-            .found_team("pair", "advisor", "", "principal")
+            .found_team("pair", "advisor", "", "principal", "/")
             .is_err()
     );
     assert_eq!(store.teams().unwrap().len(), 1);
@@ -56,7 +63,9 @@ fn a_name_taken_founds_nothing() {
 #[test]
 fn a_worker_is_found_by_its_credential_and_only_a_worker() {
     let (_dir, mut store) = store();
-    let (team, human) = store.found_team("pair", "lead-peer", "", "lead").unwrap();
+    let (team, human) = store
+        .found_team("pair", "lead-peer", "", "lead", "/")
+        .unwrap();
     let worker = store
         .add_participant(team, "peer", ParticipantKind::Worker)
         .unwrap();
@@ -82,4 +91,88 @@ fn a_worker_is_found_by_its_credential_and_only_a_worker() {
             .is_err()
     );
     assert_eq!(store.worker_by_credential(&[9; 32]).unwrap(), None);
+}
+
+#[test]
+fn a_worker_runs_in_its_teams_directory_and_its_process_comes_and_goes() {
+    let (_dir, mut store) = store();
+    let (team, human) = store
+        .found_team("pair", "lead-peer", "", "lead", "/work/repo")
+        .unwrap();
+    let peer = store
+        .add_worker(team, "peer", "claude-code", human)
+        .unwrap();
+    let stopped = Worker {
+        id: peer,
+        team,
+        role: RoleName::new("peer").unwrap(),
+        agent: "claude-code".into(),
+        started_by: Some(human),
+        process: None,
+        directory: "/work/repo".into(),
+    };
+    assert_eq!(store.worker(peer).unwrap(), Some(stopped.clone()));
+    assert_eq!(store.worker(human).unwrap(), None);
+    assert_eq!(store.running_workers().unwrap(), []);
+
+    // The largest values each column holds: a macOS start time, a full boot id.
+    let process = Process {
+        pid: 4_194_304,
+        start: 1_796_000_000_000_000,
+        boot: u128::MAX - 1,
+    };
+    store.set_credential_hash(peer, &[7; 32]).unwrap();
+    store.set_process(peer, process).unwrap();
+    let running = Worker {
+        process: Some(process),
+        ..stopped.clone()
+    };
+    assert_eq!(store.running_workers().unwrap(), [running]);
+    let members = store.members(team).unwrap();
+    assert_eq!(members[1].started_by, Some(human));
+    assert!(members[1].running);
+    assert!(!members[0].running);
+
+    // Stopped: no process, and its credential no longer names it.
+    store.set_stopped(peer).unwrap();
+    assert_eq!(store.worker(peer).unwrap(), Some(stopped));
+    assert_eq!(store.worker_by_credential(&[7; 32]).unwrap(), None);
+    assert!(store.set_process(human, process).is_err());
+    assert!(store.set_stopped(human).is_err());
+}
+
+#[test]
+fn the_mails_offered_in_a_turn_come_with_their_senders_and_text() {
+    let (_dir, mut store) = store();
+    let (team, human) = store
+        .found_team("pair", "lead-peer", "", "lead", "/")
+        .unwrap();
+    let peer = store
+        .add_worker(team, "peer", "claude-code", human)
+        .unwrap();
+    let Sent::Recorded(mail) = store
+        .send(&NewMail {
+            team,
+            sender: human,
+            recipient: peer,
+            client_id: ClientId::new("1"),
+            body: Body::new("hello"),
+        })
+        .unwrap()
+    else {
+        panic!("a first send records");
+    };
+    let pending: Vec<Mail> = store.pending_for(peer).unwrap();
+    let (turn, batch) = OpenTurn::open(TurnId::new(1), peer, None, &pending).unwrap();
+    store.apply(&batch).unwrap();
+    assert_eq!(
+        store.offered_mails(turn.id()).unwrap(),
+        [OfferedMail {
+            mail,
+            from: human,
+            from_role: RoleName::new("lead").unwrap(),
+            redelivered: false,
+            body: Body::new("hello"),
+        }]
+    );
 }
