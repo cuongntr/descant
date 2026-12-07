@@ -34,10 +34,19 @@ pub const VERSION_ENV: &str = "DESCANT_TEST_CLAUDE_VERSION";
 /// Set, to the stand-in's arguments, when this binary runs as a stand-in `claude`.
 const STAND_IN_ENV: &str = "DESCANT_TEST_STAND_IN";
 
+/// Set when the stand-in is `codex` rather than `claude`.
+const STAND_IN_CODEX_ENV: &str = "DESCANT_TEST_STAND_IN_CODEX";
+
+/// The version a stand-in `codex` gives, when a test sets it in the daemon's environment.
+pub const CODEX_VERSION_ENV: &str = "DESCANT_TEST_CODEX_VERSION";
+
 /// Runs the daemon when this binary was started by [`Daemon::start`], or a stand-in worker
 /// when the daemon started it as `claude`; does nothing otherwise.
 pub fn run_if_helper() {
     if let Ok(args) = std::env::var(STAND_IN_ENV) {
+        if std::env::var_os(STAND_IN_CODEX_ENV).is_some() {
+            stand_in_codex::run(&args);
+        }
         stand_in::run(&args);
     }
     if std::env::var_os(NOT_DUMPABLE_ENV).is_some() {
@@ -91,15 +100,30 @@ pub fn beside(state: &StateDir) -> PathBuf {
 }
 
 /// Writes the Human's `config.toml`: for each `(role, plan)`, the stand-in plays `plan` for that
-/// role's workers ([`stand_in`]); it is given as the role's model.
+/// role's workers ([`stand_in`]); it is given as the role's model. A plan `codex:<plan>` sets
+/// the role's agent to Codex, whose stand-in plays `<plan>` ([`stand_in_codex`]).
 pub fn plan_roles(state: &StateDir, roles: &[(&str, &str)]) {
     let dir = beside(state);
     std::fs::create_dir_all(&dir).unwrap();
     let mut text = String::new();
     for (role, plan) in roles {
-        let _ = writeln!(text, "[workers.roles.{role}]\nmodel = \"{plan}\"");
+        let _ = writeln!(text, "[workers.roles.{role}]");
+        let plan = match plan.strip_prefix("codex:") {
+            Some(plan) => {
+                let _ = writeln!(text, "agent = \"codex\"");
+                plan
+            }
+            None => plan,
+        };
+        let _ = writeln!(text, "model = \"{plan}\"");
     }
     std::fs::write(dir.join("config.toml"), text).unwrap();
+}
+
+/// The Human's Codex home the daemon of the tests is given (`CODEX_HOME`), beside the state
+/// directory: never the real one.
+pub fn codex_home(state: &StateDir) -> PathBuf {
+    beside(state).join("codex-home")
 }
 
 /// A daemon process; stopped as `SIGTERM` stops it when dropped, so its workers stop too.
@@ -189,6 +213,20 @@ impl Daemon {
         );
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The stand-in `codex`: asked for its version, it gives the one Descant was tested with,
+        // or `DESCANT_TEST_CODEX_VERSION`.
+        let codex = test.join("codex");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then\n\
+             echo \"codex-cli ${{{CODEX_VERSION_ENV}:-{tested}}}\"; exit 0\nfi\n\
+             exec env -u {HELPER_ENV} {STAND_IN_ENV}=\"$*\" {STAND_IN_CODEX_ENV}=1 '{exe}' \
+             daemon_helper --exact --test-threads=1 --nocapture --quiet\n",
+            tested = descant_agents::codex::TESTED[0],
+            exe = std::env::current_exe().unwrap().display()
+        );
+        std::fs::write(&codex, script).unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(codex_home(state)).unwrap();
         let mut path = std::env::var("PATH").unwrap_or_default();
         if !real {
             path = format!("{}:{path}", test.display());
@@ -228,6 +266,8 @@ impl Daemon {
             .env(HELPER_ENV, state.root())
             .env("PATH", path)
             .env("DESCANT_CONFIG_DIR", &test)
+            // Never the Human's own Codex home, but for the real agent.
+            .envs((!real).then(|| ("CODEX_HOME", codex_home(state))))
             .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(log)
@@ -477,6 +517,347 @@ pub mod stand_in {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
         }
+    }
+}
+
+/// A stand-in `codex` for the daemon to run as a worker: it speaks the app server's JSON-RPC
+/// as Codex 0.163.0 did in WP-012's recordings, playing them back line by line. An answer is
+/// written only once the request it answers was read, and after a request of its own it waits
+/// for the answer, so the order on both sides is the recorded one.
+///
+/// Its plan is the thread's model (`thread/start`'s `model`, from [`plan_roles`]'s `codex:`):
+/// steps separated by commas, the n-th played for the n-th `turn/start` (the last again for any
+/// later one). The session starts as in the `completed` recording, unless the plan starts with a
+/// start step: `start-agents` reports sub-agents enabled, `start-server` reports a server of the
+/// Human's running with a tool, `start-refused` answers `thread/start` with an error, and
+/// `stall`, once its session started, takes the first bytes of the next write, says so
+/// (`.stalled`), and reads no more. A turn step is a recording's name, its turn played on this
+/// session's thread with a turn id of its own (`turn-<n>`), with changes: `+failed` reports the
+/// turn failed, `+stale` names a turn that is not the open one, `~held` waits, before
+/// `turn/completed`, for the test to [`release`] it, and `late-` before the name repeats the
+/// previous turn's completion once the new turn is bound. More steps are no recording: `open`
+/// binds the turn and says nothing more, `no-turn-id` answers `turn/start` without an id,
+/// `sub-agent` starts a sub-agent item in the turn, and `leave-child` starts a child that keeps
+/// the output open and ends the process. `process-ended` ends the process after its lines. A
+/// stand-in whose input ends stays until it is killed.
+///
+/// It writes under [`beside`]`/given/<participant>` its arguments, directory and process id
+/// (`.start`), each line it reads (`.jsonl`) and the id of a child it leaves (`.child`).
+pub mod stand_in_codex {
+    use std::io::{BufRead, Write};
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{Value, json};
+
+    const TRANSCRIPTS: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../agents/tests/transcripts/codex"
+    );
+
+    /// The requests the session makes first, by the id it gives them.
+    const FIRST_REQUESTS: [&str; 5] = [
+        "",
+        "initialize",
+        "thread/start",
+        "config/read",
+        "mcpServerStatus/list",
+    ];
+
+    fn recorded(name: &str) -> Vec<Value> {
+        std::fs::read_to_string(format!("{TRANSCRIPTS}/{name}.jsonl"))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The recorded first turn: from the answer to `turn/start` (id 5) to its `turn/completed`.
+    fn turn_of(lines: &[Value]) -> Vec<Value> {
+        let mut turn: Vec<Value> = Vec::new();
+        for message in lines.iter().skip_while(|m| m["id"] != 5) {
+            turn.push(message.clone());
+            if message["method"] == "turn/completed" {
+                break;
+            }
+        }
+        turn
+    }
+
+    /// The value of the launch setting `key` in the stand-in's arguments, as written.
+    fn setting<'a>(args: &'a str, key: &str) -> &'a str {
+        args.split(" -c ")
+            .find_map(|setting| setting.strip_prefix(&format!("{key}=")))
+            .unwrap_or_else(|| panic!("no {key} in {args}"))
+    }
+
+    /// The recording's paths of Descant's server, as this worker was launched with them, so that
+    /// `config/read` reports the server as launched.
+    fn as_launched(message: &Value, args: &str) -> Value {
+        let program: String =
+            serde_json::from_str(setting(args, "mcp_servers.descant.command")).unwrap();
+        let tool_args: Vec<String> =
+            serde_json::from_str(setting(args, "mcp_servers.descant.args")).unwrap();
+        let env = setting(args, "mcp_servers.descant.env");
+        let state = &env[env.find('"').unwrap() + 1..env.rfind('"').unwrap()];
+        let text = message
+            .to_string()
+            .replace("/work/state/workers/7.credential", &tool_args[2])
+            .replace("/work/bin/descant", &program)
+            .replace("/work/state", state);
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn wait_forever() -> ! {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
+
+    /// The other side of the conversation: what the daemon writes, read line by line and kept.
+    struct Peer {
+        input: std::io::StdinLock<'static>,
+        log: std::fs::File,
+        out: std::io::StdoutLock<'static>,
+        given: PathBuf,
+        tag: String,
+    }
+
+    impl Peer {
+        /// The next message the daemon writes; when its input ends, it stays until killed, as
+        /// an agent's leftover child would.
+        fn next(&mut self) -> Value {
+            let mut line = String::new();
+            if self.input.read_line(&mut line).unwrap_or(0) == 0 {
+                wait_forever();
+            }
+            write!(self.log, "{line}").unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        /// Reads until the request `method`, with `id` if given, and gives it.
+        fn request(&mut self, method: &str, id: Option<u64>) -> Value {
+            loop {
+                let message = self.next();
+                if message["method"] == method && id.is_none_or(|id| message["id"] == id) {
+                    return message;
+                }
+            }
+        }
+
+        fn say(&mut self, message: &Value) {
+            writeln!(self.out, "{message}").unwrap();
+            self.out.flush().unwrap();
+        }
+
+        /// Plays one recorded message: an answer to one of the session's first requests once
+        /// that request is read; a request of its own, then the wait for its answer; anything
+        /// else at once.
+        fn play(&mut self, message: &Value) {
+            let is_request = message.get("method").is_some() && message.get("id").is_some();
+            let is_answer = message.get("method").is_none() && message.get("id").is_some();
+            if is_answer && let Some(id) = message["id"].as_u64().filter(|id| *id < 5) {
+                self.request(FIRST_REQUESTS[usize::try_from(id).unwrap()], Some(id));
+            }
+            self.say(message);
+            if is_request {
+                loop {
+                    let answer = self.next();
+                    if answer.get("method").is_none() && answer["id"] == message["id"] {
+                        break;
+                    }
+                }
+            }
+        }
+
+        fn file(&self, suffix: &str) -> PathBuf {
+            self.given.join(format!("{}{suffix}", self.tag))
+        }
+    }
+
+    pub fn run(args: &str) -> ! {
+        let tag = std::env::var(descant_supervisor::WORKER_ENV).unwrap();
+        let tag = tag.rsplit('-').next().unwrap().to_owned();
+        let config = std::env::var("DESCANT_CONFIG_DIR").unwrap();
+        let given = Path::new(&config).join("given");
+        let here = std::env::current_dir().unwrap();
+        std::fs::write(
+            given.join(format!("{tag}.start")),
+            format!("{}\n{}\n{args}\n", std::process::id(), here.display()),
+        )
+        .unwrap();
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(given.join(format!("{tag}.jsonl")))
+            .unwrap();
+        let mut peer = Peer {
+            input: std::io::stdin().lock(),
+            log,
+            out: std::io::stdout().lock(),
+            given,
+            tag,
+        };
+        let (thread, steps) = begin(&mut peer, args);
+        let mut previous: Option<String> = None;
+        let mut index = 0;
+        loop {
+            let step = steps[index.min(steps.len() - 1)];
+            previous = Some(turn(&mut peer, &thread, index, step, previous.as_deref()));
+            index += 1;
+        }
+    }
+
+    /// Plays the start of the session, changed as the plan's start step says; the thread's id
+    /// and the plan's turn steps.
+    fn begin(peer: &mut Peer, args: &str) -> (String, Vec<&'static str>) {
+        let mut start: Vec<Value> = recorded("completed")
+            .into_iter()
+            .take_while(|m| m["id"] != 5)
+            .collect();
+        let thread = start[1]["result"]["thread"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // `thread/start` carries the plan: it is read before its answer is given.
+        peer.play(&start.remove(0));
+        let asked = peer.request("thread/start", Some(2));
+        let plan: &'static str = asked["params"]["model"]
+            .as_str()
+            .unwrap_or("completed")
+            .to_owned()
+            .leak();
+        let mut steps: Vec<&'static str> = plan.split(',').collect();
+        let first = steps[0];
+        if first.starts_with("start-") || first == "stall" {
+            steps.remove(0);
+        }
+        if first == "start-refused" {
+            peer.say(&json!({"id": 2, "error": {"code": -32600, "message": "no such model"}}));
+            wait_forever();
+        }
+        for mut message in start {
+            if message["id"] == 2 {
+                peer.say(&message);
+                continue;
+            }
+            if message["id"] == 3 {
+                message = as_launched(&message, args);
+                if first == "start-agents" {
+                    message["result"]["config"]["agents"]["enabled"] = true.into();
+                }
+            }
+            if message["id"] == 4 && first == "start-server" {
+                message["result"]["data"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"name": "humans", "runtimeStatus": "connected", "tools": ["x"]}));
+            }
+            peer.play(&message);
+        }
+        if first == "stall" {
+            let _ = peer.input.fill_buf();
+            std::fs::write(peer.file(".stalled"), "").unwrap();
+            wait_forever();
+        }
+        if steps.is_empty() {
+            steps.push("completed");
+        }
+        (thread, steps)
+    }
+
+    /// Plays turn `index` for the next `turn/start`, as `step` says; its turn id.
+    fn turn(
+        peer: &mut Peer,
+        thread: &str,
+        index: usize,
+        step: &str,
+        previous: Option<&str>,
+    ) -> String {
+        let asked = peer.request("turn/start", None);
+        let id = asked["id"].clone();
+        let own = format!("turn-{index}");
+        let bound = json!({"id": id, "result": {"turn": {"id": own, "status": "inProgress"}}});
+        match step {
+            "leave-child" => {
+                let child = std::process::Command::new("sleep")
+                    .arg("3600")
+                    .spawn()
+                    .unwrap();
+                std::fs::write(peer.file(".child"), child.id().to_string()).unwrap();
+                std::process::exit(0);
+            }
+            "open" => {
+                peer.say(&bound);
+                return own;
+            }
+            "no-turn-id" => {
+                peer.say(&json!({"id": id, "result": {"turn": {"status": "inProgress"}}}));
+                return own;
+            }
+            "sub-agent" => {
+                peer.say(&bound);
+                peer.say(
+                    &json!({"method": "item/started", "params": {"threadId": thread,
+                    "turnId": own, "item": {"type": "collabAgentToolCall", "id": "a"}}}),
+                );
+                return own;
+            }
+            _ => {}
+        }
+        let (step, held) = step
+            .strip_suffix("~held")
+            .map_or((step, false), |step| (step, true));
+        let (step, late) = step
+            .strip_prefix("late-")
+            .map_or((step, false), |step| (step, true));
+        let (fixture, change) = step.split_once('+').unwrap_or((step, ""));
+        let lines = recorded(fixture);
+        let recorded_thread = lines[1]["result"]["thread"]["id"].as_str().unwrap();
+        let recorded_turn = turn_of(&lines)[0]["result"]["turn"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for message in turn_of(&lines) {
+            let text = message
+                .to_string()
+                .replace(recorded_thread, thread)
+                .replace(&recorded_turn, &own);
+            let mut message: Value = serde_json::from_str(&text).unwrap();
+            if message["id"] == 5 {
+                message["id"] = id.clone();
+            }
+            if message["method"] == "turn/completed" {
+                match change {
+                    "failed" => {
+                        message["params"]["turn"]["status"] = "failed".into();
+                        message["params"]["turn"]["error"] = json!({"message": "usage limit"});
+                    }
+                    "stale" => message["params"]["turn"]["id"] = format!("{own}-stale").into(),
+                    _ => {}
+                }
+                if held {
+                    let go = peer.file(&format!(".go{index}"));
+                    while !go.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+            }
+            peer.play(&message);
+            if late
+                && message["id"] == id
+                && let Some(previous) = previous
+            {
+                // The new turn is bound: the previous turn's completion, again.
+                peer.say(
+                    &json!({"method": "turn/completed", "params": {"threadId": thread,
+                    "turn": {"id": previous, "status": "completed", "error": null}}}),
+                );
+            }
+        }
+        if fixture == "process-ended" {
+            std::process::exit(0);
+        }
+        own
     }
 }
 

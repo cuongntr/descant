@@ -255,9 +255,6 @@ fn team_call(
                 Ok(config) => config.worker(&role),
                 Err(e) => return answer(internal(id, &e)),
             };
-            if let Err(e) = crate::agent::runs(choice.agent) {
-                return answer(internal(id, &e));
-            }
             let worker = store.add_worker(
                 membership.team,
                 role.as_str(),

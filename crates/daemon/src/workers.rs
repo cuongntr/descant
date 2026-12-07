@@ -20,9 +20,10 @@ use std::process::{ChildStdout, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use descant_agents::Delivery;
 use descant_agents::claude_code::{self, Event};
-use descant_domain::ids::{ParticipantId, TeamId};
+use descant_agents::codex::{self, Session};
+use descant_agents::{Agent, Delivery, DescantTools};
+use descant_domain::ids::{AgentTurnId, ParticipantId, TeamId, TurnId};
 use descant_domain::score::Permissions;
 use descant_domain::turn::AbandonCause;
 use descant_protocol::StateDir;
@@ -150,6 +151,69 @@ struct Launched {
     process: descant_supervisor::Worker,
     output: ChildStdout,
     warning: Option<String>,
+    driver: Driver,
+    /// The first line to write to it, before anything else: Codex's `initialize`.
+    first: Option<String>,
+}
+
+/// How the daemon speaks with a worker's agent, and what it keeps of that.
+enum Driver {
+    /// Claude Code: a batch is a line on its input, bound to the `result_index` it will carry.
+    ClaudeCode {
+        /// Batches written to this process: the next one is bound to this `result_index`.
+        written: u64,
+        /// Whether this process has started its session: Claude Code says so again with each
+        /// turn.
+        session: bool,
+    },
+    /// Codex: requests and answers both ways, kept by its session.
+    Codex {
+        session: Box<Session>,
+        /// Descant's server as the worker was launched with it, for the checks at start.
+        tools: ToolPaths,
+        /// The turn of the batch whose `turn/start` is not answered yet.
+        offered: Option<TurnId>,
+    },
+}
+
+/// Where a worker finds Descant's tools: absolute, as the daemon sees them, and text, as the
+/// agents' configurations hold them.
+#[derive(Debug, Clone)]
+struct ToolPaths {
+    program: String,
+    credential_file: String,
+    state_dir: String,
+}
+
+impl ToolPaths {
+    fn new(
+        state: &StateDir,
+        descant: &std::path::Path,
+        credential_file: &std::path::Path,
+    ) -> Result<Self, String> {
+        let utf8 = |what: &str, path: &std::path::Path| {
+            let path = std::path::absolute(path).map_err(|e| format!("{what}: {e}"))?;
+            path.to_str().map(str::to_owned).ok_or_else(|| {
+                format!(
+                    "{what} {} is not UTF-8, which the agent's configuration needs",
+                    path.display()
+                )
+            })
+        };
+        Ok(Self {
+            program: utf8("the descant binary", descant)?,
+            credential_file: utf8("the credential file", credential_file)?,
+            state_dir: utf8("the state directory", state.root())?,
+        })
+    }
+
+    fn tools(&self) -> DescantTools<'_> {
+        DescantTools {
+            program: &self.program,
+            credential_file: &self.credential_file,
+            state_dir: &self.state_dir,
+        }
+    }
 }
 
 /// What names this state directory's workers among the user's processes: the start of the
@@ -280,7 +344,7 @@ impl Workers {
     /// Claude Code's row of `health`.
     pub(crate) async fn agent_health(&self) -> descant_protocol::AgentHealth {
         let sub_agents = self.sub_agents().clone();
-        agent::find().await.health(sub_agents)
+        agent::find(Agent::ClaudeCode).await.health(sub_agents)
     }
 
     fn sub_agents(&self) -> MutexGuard<'_, Option<String>> {
@@ -362,16 +426,17 @@ impl Workers {
                 process,
                 output,
                 warning,
+                driver,
+                first,
             }) => {
                 let task = Task {
                     workers: Arc::clone(self),
                     id,
                     team,
                     process: Some(process),
-                    written: 0,
-                    session: false,
+                    driver,
                 };
-                tokio::spawn(task.run(output, received, hold));
+                tokio::spawn(task.run(output, first, received, hold));
                 let _ = requests.send(Request::Deliver);
                 Ok(Started { id, warning })
             }
@@ -482,19 +547,19 @@ impl Workers {
             }
         }
 
-        // Refused at a version known to break Descant; warned at one it was not tested with.
-        let (program, warning) = agent::find().await.admits()?;
         let choice = config::load()?.worker(&worker.role);
-        agent::runs(choice.agent)?;
+        // Refused at a version known to break Descant; warned at one it was not tested with.
+        let (program, warning) = agent::find(choice.agent).await.admits(choice.agent)?;
         let path = self.state.worker_credential(id.get());
         // The program is the file whose version was just asked for.
         let descant = self.descant.as_deref().map_err(Clone::clone)?;
-        let args = launch_args(
-            &self.state,
-            descant,
-            &path,
+        let paths = ToolPaths::new(&self.state, descant, &path)?;
+        let (args, driver, first) = speak(
+            choice.agent,
             choice.model.as_deref(),
             plan.permissions,
+            paths,
+            &worker.directory,
         )?;
         self.give_credential(id, &path).await?;
         crash_point("credential");
@@ -549,39 +614,72 @@ impl Workers {
             process,
             output,
             warning,
+            driver,
+            first,
         })
     }
 }
 
-/// The arguments of a Claude Code worker whose credential is in `credential_file`, with
-/// Descant's tools.
-fn launch_args(
-    state: &StateDir,
-    descant: &std::path::Path,
-    credential_file: &std::path::Path,
+/// The arguments a worker of `agent` starts with, how the daemon speaks with it, and the first
+/// line to write to it, if any.
+fn speak(
+    agent: Agent,
     model: Option<&str>,
-    permissions: descant_domain::score::Permissions,
-) -> Result<Vec<String>, String> {
-    // Absolute, as the daemon sees them: the worker runs in its team's directory. Text, as the
-    // agent's JSON configuration holds them.
-    let utf8 = |what: &str, path: &std::path::Path| {
-        let path = std::path::absolute(path).map_err(|e| format!("{what}: {e}"))?;
-        path.to_str().map(str::to_owned).ok_or_else(|| {
-            format!(
-                "{what} {} is not UTF-8, which Claude Code's MCP configuration needs",
-                path.display()
-            )
-        })
-    };
-    let program = utf8("the descant binary", descant)?;
-    let credential_file = utf8("the credential file", credential_file)?;
-    let state_dir = utf8("the state directory", state.root())?;
-    let tools = claude_code::DescantTools {
-        program: &program,
-        credential_file: &credential_file,
-        state_dir: &state_dir,
-    };
-    Ok(claude_code::launch(model, permissions, &tools).args)
+    permissions: Permissions,
+    paths: ToolPaths,
+    directory: &str,
+) -> Result<(Vec<String>, Driver, Option<String>), String> {
+    Ok(match agent {
+        Agent::ClaudeCode => {
+            let args = claude_code::launch(model, permissions, &paths.tools()).args;
+            let driver = Driver::ClaudeCode {
+                written: 0,
+                session: false,
+            };
+            (args, driver, None)
+        }
+        Agent::Codex => {
+            let servers = codex_servers(std::path::Path::new(directory))?;
+            let args = codex::launch(&paths.tools(), &servers).args;
+            let (session, first) = Session::new(directory, model, permissions);
+            let driver = Driver::Codex {
+                session: Box::new(session),
+                tools: paths,
+                offered: None,
+            };
+            (args, driver, Some(first))
+        }
+    })
+}
+
+/// The MCP servers a Codex worker in `directory` would start of the Human's: those of the
+/// Human's own `config.toml` (in `CODEX_HOME`, or `~/.codex`) and of the directory's
+/// `.codex/config.toml`, each disabled at launch. A server these miss is still found by the
+/// checks at start, which stop the worker.
+fn codex_servers(directory: &std::path::Path) -> Result<Vec<String>, String> {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".codex"))
+        });
+    let files = home
+        .map(|home| home.join("config.toml"))
+        .into_iter()
+        .chain([directory.join(".codex/config.toml")]);
+    let mut servers = Vec::new();
+    for file in files {
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("reading {}: {e}", file.display())),
+        };
+        let found = codex::mcp_servers_in(&text)
+            .map_err(|e| format!("{} is not TOML: {e}", file.display()))?;
+        servers.extend(found);
+    }
+    servers.sort();
+    servers.dedup();
+    Ok(servers)
 }
 
 /// The `descant` binary a worker runs as its MCP server: this daemon's own, or the one a test
@@ -603,16 +701,14 @@ struct Task {
     team: TeamId,
     /// `None` only while a write holds it on a blocking thread.
     process: Option<descant_supervisor::Worker>,
-    /// Batches written to this process: the next one is bound to this `result_index`.
-    written: u64,
-    /// Whether this process has started its session: Claude Code says so again with each turn.
-    session: bool,
+    driver: Driver,
 }
 
 impl Task {
     async fn run(
         mut self,
         output: ChildStdout,
+        first: Option<String>,
         mut requests: mpsc::UnboundedReceiver<Request>,
         hold: Hold,
     ) {
@@ -620,39 +716,47 @@ impl Task {
         std::thread::spawn(move || read_output(output, &lines));
         let mut check = tokio::time::interval(LEADER_CHECK);
         let mut stopper = None;
+        let opened = match first {
+            Some(line) => self.write(line).await.err(),
+            None => None,
+        };
         // No branch is preferred: neither a worker that writes without pause nor a stream of
         // sends holds the other side up. A request that finds a turn open whose end was read
         // but not handled yet changes nothing; the end, handled next, offers again.
-        let ending = loop {
-            tokio::select! {
-                line = read.recv() => match line {
-                    Some(Output::Line(line)) => {
-                        if let Some(ending) = self.handle(&line).await {
-                            break ending;
+        let ending = if let Some(ending) = opened {
+            ending
+        } else {
+            loop {
+                tokio::select! {
+                    line = read.recv() => match line {
+                        Some(Output::Line(line)) => {
+                            if let Some(ending) = self.handle(&line).await {
+                                break ending;
+                            }
                         }
-                    }
-                    Some(Output::Closed) | None => {
-                        break (AbandonCause::ProcessExited, "its process ended");
-                    }
-                },
-                request = requests.recv() => match request {
-                    Some(Request::Deliver) => {
-                        if let Some(ending) = self.deliver().await {
-                            break ending;
+                        Some(Output::Closed) | None => {
+                            break (AbandonCause::ProcessExited, "its process ended");
                         }
-                    }
-                    Some(Request::Alive(answer)) => {
-                        let _ = answer.send(());
-                    }
-                    Some(Request::Stop(done)) => {
-                        stopper = Some(done);
-                        break (AbandonCause::ProcessExited, "it was stopped");
-                    }
-                    None => break (AbandonCause::ProcessExited, "the daemon stopped"),
-                },
-                _ = check.tick() => {
-                    if self.leader_ended() {
-                        break (AbandonCause::ProcessExited, "its process ended");
+                    },
+                    request = requests.recv() => match request {
+                        Some(Request::Deliver) => {
+                            if let Some(ending) = self.deliver().await {
+                                break ending;
+                            }
+                        }
+                        Some(Request::Alive(answer)) => {
+                            let _ = answer.send(());
+                        }
+                        Some(Request::Stop(done)) => {
+                            stopper = Some(done);
+                            break (AbandonCause::ProcessExited, "it was stopped");
+                        }
+                        None => break (AbandonCause::ProcessExited, "the daemon stopped"),
+                    },
+                    _ = check.tick() => {
+                        if self.leader_ended() {
+                            break (AbandonCause::ProcessExited, "its process ended");
+                        }
                     }
                 }
             }
@@ -679,39 +783,39 @@ impl Task {
 
     /// Handles one line of the worker's output; why the worker must end, if it must.
     async fn handle(&mut self, line: &str) -> Option<Ending> {
-        let (id, team) = (self.id, self.team);
-        match claude_code::read_line(line) {
-            Event::TurnEnded(end) => {
-                let settled = self
-                    .workers
-                    .writer
-                    .run(move |store| delivery::settle(store, team, id, &end))
-                    .await;
-                match settled {
-                    Some(Ok(Settled::Ended)) => {
-                        crash_point("settle");
-                        // Mail that came during the turn waits for it to end.
-                        self.deliver().await
+        match &mut self.driver {
+            Driver::ClaudeCode { .. } => self.handle_claude_code(line).await,
+            Driver::Codex { session, .. } => {
+                let read = session.read(line);
+                // Answers first, in the order the session gave them: what an event then
+                // writes, such as a batch, comes after them.
+                for reply in read.replies {
+                    if let Err(ending) = self.write(reply).await {
+                        return Some(ending);
                     }
-                    Some(Ok(Settled::Stray)) => None,
-                    Some(Err(e)) => {
-                        eprintln!("descant daemon: worker {}: {e}", id.get());
-                        None
-                    }
-                    None => Some(DAEMON_STOPPED),
                 }
+                for event in read.events {
+                    if let Some(ending) = self.handle_codex(event).await {
+                        return Some(ending);
+                    }
+                }
+                None
             }
+        }
+    }
+
+    async fn handle_claude_code(&mut self, line: &str) -> Option<Ending> {
+        match claude_code::read_line(line) {
+            Event::TurnEnded(end) => self.settle(end).await,
             Event::PermissionDenied { tool } => {
-                let detail = format!(
-                    "the agent was refused tool `{tool}`, which would have asked for permission"
-                );
-                let _ = self
-                    .workers
-                    .writer
-                    .run(move |store| {
-                        store.append_record(team, Some(id), RecordKind::PermissionDenied, &detail)
-                    })
-                    .await;
+                self.note(
+                    RecordKind::PermissionDenied,
+                    format!(
+                        "the agent was refused tool `{tool}`, which would have asked for \
+                         permission"
+                    ),
+                )
+                .await;
                 None
             }
             Event::Started(started) => self.check_session(&started),
@@ -719,12 +823,112 @@ impl Task {
         }
     }
 
+    async fn handle_codex(&mut self, event: codex::Event) -> Option<Ending> {
+        let id = self.id;
+        match event {
+            codex::Event::Started(started) => {
+                let Driver::Codex { tools, .. } = &self.driver else {
+                    return None;
+                };
+                let wrong = codex::refusals(&started, &tools.tools());
+                if wrong.is_empty() {
+                    // Mail that waited for the session.
+                    return self.deliver().await;
+                }
+                let why = format!(
+                    "worker {}: its Codex session was not as Descant launched it: {}",
+                    id.get(),
+                    wrong.join("; ")
+                );
+                self.note(RecordKind::Stop, why).await;
+                Some((
+                    AbandonCause::ProcessExited,
+                    "its session was not as launched, which a worker must not be; the team's \
+                     record says how",
+                ))
+            }
+            codex::Event::NotStarted(why) => {
+                let why = format!(
+                    "worker {}: its Codex session did not start: {why}",
+                    id.get()
+                );
+                self.note(RecordKind::Stop, why).await;
+                Some((AbandonCause::ProcessExited, "its session did not start"))
+            }
+            codex::Event::Bound(agent_turn) => self.bind_offered(agent_turn).await,
+            codex::Event::NotBound(why) => {
+                let why = format!("worker {}: its turn did not start: {why}", id.get());
+                self.note(RecordKind::Stop, why).await;
+                Some((AbandonCause::StartFailed, "its turn did not start"))
+            }
+            codex::Event::TurnEnded(end) => self.settle(end).await,
+            codex::Event::Refused { request } => {
+                self.note(
+                    RecordKind::PermissionDenied,
+                    format!("the agent asked for {request}, which was refused"),
+                )
+                .await;
+                None
+            }
+            codex::Event::SubAgentUsed => Some((
+                AbandonCause::ProcessExited,
+                "it used a sub-agent, which a worker must not have",
+            )),
+            codex::Event::Unreadable | codex::Event::Other => None,
+        }
+    }
+
+    /// Settles the open turn on the end the agent reported; a stray end settles nothing.
+    async fn settle(&mut self, end: descant_domain::turn::ReportedEnd) -> Option<Ending> {
+        let (id, team) = (self.id, self.team);
+        let settled = self
+            .workers
+            .writer
+            .run(move |store| delivery::settle(store, team, id, &end))
+            .await;
+        match settled {
+            Some(Ok(Settled::Ended)) => {
+                crash_point("settle");
+                // Mail that came during the turn waits for it to end.
+                self.deliver().await
+            }
+            Some(Ok(Settled::Stray)) => None,
+            Some(Err(e)) => {
+                eprintln!("descant daemon: worker {}: {e}", id.get());
+                None
+            }
+            None => Some(DAEMON_STOPPED),
+        }
+    }
+
+    /// Binds the turn of the batch given with Codex's `turn/start` to the id its answer gave.
+    async fn bind_offered(&mut self, agent_turn: AgentTurnId) -> Option<Ending> {
+        let Driver::Codex { offered, .. } = &mut self.driver else {
+            return None;
+        };
+        let turn = offered.take()?;
+        self.bind(turn, agent_turn).await
+    }
+
+    /// Writes `detail` to the team's record as `kind`.
+    async fn note(&self, kind: RecordKind, detail: String) {
+        let (id, team) = (self.id, self.team);
+        let _ = self
+            .workers
+            .writer
+            .run(move |store| store.append_record(team, Some(id), kind, &detail))
+            .await;
+    }
+
     /// Checks what the worker says of itself, as its session starts and again with each turn: a
     /// worker that lists a sub-agent tool, which its launch arguments should have kept out, is
     /// stopped (REQ-005), and `health` says so until a worker starts a session without one. A
     /// later turn of a worker that runs already says nothing new, and clears nothing.
     fn check_session(&mut self, started: &claude_code::Started) -> Option<Ending> {
-        let first = !std::mem::replace(&mut self.session, true);
+        let Driver::ClaudeCode { session, .. } = &mut self.driver else {
+            return None;
+        };
+        let first = !std::mem::replace(session, true);
         let tools = claude_code::sub_agent_tools(started);
         let mut seen = self.workers.sub_agents();
         if tools.is_empty() {
@@ -753,6 +957,13 @@ impl Task {
     /// Offers the worker its pending mail and writes it; why the worker must end, if it must.
     async fn deliver(&mut self) -> Option<Ending> {
         let id = self.id;
+        // A Codex worker takes no batch while its session starts or a turn is open; nothing is
+        // offered until it can.
+        if let Driver::Codex { session, .. } = &self.driver
+            && session.can_deliver().is_err()
+        {
+            return None;
+        }
         let offered = match self
             .workers
             .writer
@@ -779,8 +990,45 @@ impl Task {
                 body: &mail.body,
             })
             .collect();
-        let line = claude_code::batch_line(&mails);
-        let mut process = self.process.take()?;
+        let turn = offered.turn;
+        // The line, and for Claude Code the id the turn is bound to at once; Codex's comes
+        // with the answer to `turn/start`.
+        let (line, agent_turn) = match &mut self.driver {
+            Driver::ClaudeCode { written, .. } => {
+                let agent_turn = claude_code::turn_id(*written);
+                *written += 1;
+                (claude_code::batch_line(&mails), Some(agent_turn))
+            }
+            Driver::Codex {
+                session, offered, ..
+            } => match session.deliver(&mails) {
+                Ok(line) => {
+                    *offered = Some(turn);
+                    (line, None)
+                }
+                Err(e) => {
+                    eprintln!("descant daemon: worker {}: no batch given: {e:?}", id.get());
+                    return Some((AbandonCause::StartFailed, "its turn did not start"));
+                }
+            },
+        };
+        if let Err(ending) = self.write(line).await {
+            return Some(ending);
+        }
+        crash_point("write");
+        match agent_turn {
+            Some(agent_turn) => self.bind(turn, agent_turn).await,
+            None => None,
+        }
+    }
+
+    /// Writes `line` to the worker's input within [`WRITE_WAIT`]; why the worker must end, if
+    /// it did not read it.
+    async fn write(&mut self, line: String) -> Result<(), Ending> {
+        let id = self.id;
+        let Some(mut process) = self.process.take() else {
+            return Err((AbandonCause::WriteFailed, "writing to it failed"));
+        };
         let written = tokio::task::spawn_blocking(move || {
             let written = process.write(line.as_bytes(), WRITE_WAIT);
             (process, written)
@@ -788,23 +1036,30 @@ impl Task {
         .await;
         // A panic on the blocking thread dropped the process, which killed it.
         let Ok((process, written)) = written else {
-            return Some((AbandonCause::WriteFailed, "writing to it failed"));
+            return Err((AbandonCause::WriteFailed, "writing to it failed"));
         };
         self.process = Some(process);
         if let Err(e) = written {
             eprintln!("descant daemon: writing to worker {}: {e}", id.get());
-            return Some((AbandonCause::WriteFailed, "it did not read its input"));
+            return Err((AbandonCause::WriteFailed, "it did not read its input"));
         }
-        crash_point("write");
-        let (turn, agent_turn) = (offered.turn, claude_code::turn_id(self.written));
-        self.written += 1;
+        Ok(())
+    }
+
+    /// Binds `turn` to the agent's own id for it, committed before the worker's next line is
+    /// read.
+    async fn bind(&mut self, turn: TurnId, agent_turn: AgentTurnId) -> Option<Ending> {
+        let id = self.id;
         match self
             .workers
             .writer
             .run(move |store| delivery::bind(store, id, turn, agent_turn))
             .await
         {
-            Some(Ok(())) => None,
+            Some(Ok(())) => {
+                crash_point("bind");
+                None
+            }
             Some(Err(e)) => {
                 eprintln!("descant daemon: binding a turn of worker {}: {e}", id.get());
                 Some((AbandonCause::ProcessExited, "its turn could not be bound"))

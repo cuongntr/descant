@@ -6,29 +6,53 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use descant_agents::{Agent, Standing, claude_code};
+use descant_agents::{Agent, Standing, claude_code, codex};
 use descant_protocol::{AgentHealth, AgentStanding, Problem};
 use tokio::process::Command;
 
-/// How long `claude --version` may take.
+/// How long `<agent> --version` may take.
 const VERSION_WAIT: Duration = Duration::from_secs(10);
 
-/// Whether this daemon runs workers of `agent`: Codex is mapped (FEAT-002/WP-012) but its
-/// workers come with WP-022, so a role set to it is refused rather than run as another agent.
-pub(crate) fn runs(agent: Agent) -> Result<(), String> {
+/// What the daemon needs to know of each agent to find it and judge its version.
+struct Facts {
+    /// The program, as found on the daemon's `PATH`.
+    program: &'static str,
+    /// The agent's name in what the Human reads.
+    title: &'static str,
+    version_arg: &'static str,
+    tested: &'static [&'static str],
+    breaking: &'static [(&'static str, &'static str)],
+    read_version: fn(&str) -> Option<String>,
+    standing: fn(&str, &[(&str, &'static str)]) -> Standing,
+}
+
+fn facts(agent: Agent) -> Facts {
     match agent {
-        Agent::ClaudeCode => Ok(()),
-        Agent::Codex => Err(format!(
-            "the Human's config.toml sets this role to `{agent}`, whose workers this Descant \
-             does not run yet; set the role's `agent` to `claude-code`"
-        )),
+        Agent::ClaudeCode => Facts {
+            program: claude_code::PROGRAM,
+            title: "Claude Code",
+            version_arg: claude_code::VERSION_ARG,
+            tested: claude_code::TESTED,
+            breaking: claude_code::BREAKING,
+            read_version: claude_code::read_version,
+            standing: claude_code::standing,
+        },
+        Agent::Codex => Facts {
+            program: codex::PROGRAM,
+            title: "Codex",
+            version_arg: codex::VERSION_ARG,
+            tested: codex::TESTED,
+            breaking: codex::BREAKING,
+            read_version: codex::read_version,
+            standing: codex::standing,
+        },
     }
 }
 
-/// What the daemon found of Claude Code.
+/// What the daemon found of an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Found {
-    /// Nothing called `claude` on the daemon's `PATH`.
+    /// Nothing of the agent's name on the daemon's `PATH`.
     Missing,
     /// It is there, but its version could not be read: why.
     Unreadable(String),
@@ -40,14 +64,14 @@ pub(crate) enum Found {
     },
 }
 
-/// The `claude` the daemon's `PATH` names, as an absolute path, so the version asked for is the
+/// The `program` the daemon's `PATH` names, as an absolute path, so the version asked for is the
 /// version of the file the worker runs, whatever directory the worker runs in. A relative entry
 /// of `PATH` counts from the daemon's own directory.
-fn locate() -> Option<PathBuf> {
+fn locate(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let here = std::env::current_dir().ok()?;
     std::env::split_paths(&path)
-        .map(|dir| here.join(dir).join(claude_code::PROGRAM))
+        .map(|dir| here.join(dir).join(program))
         .find(|file| runnable(file))
 }
 
@@ -68,16 +92,17 @@ pub(crate) fn command(program: &Path) -> std::process::Command {
     command
 }
 
-/// Finds `claude` on the daemon's `PATH` and asks it for its version, within [`VERSION_WAIT`].
+/// Finds `agent` on the daemon's `PATH` and asks it for its version, within [`VERSION_WAIT`].
 /// It runs in a process group of its own, killed whole if it does not end in time.
-pub(crate) async fn find() -> Found {
-    let Some(program) = locate() else {
+pub(crate) async fn find(agent: Agent) -> Found {
+    let facts = facts(agent);
+    let Some(program) = locate(facts.program) else {
         return Found::Missing;
     };
-    let asked = format!("`{} {}`", program.display(), claude_code::VERSION_ARG);
+    let asked = format!("`{} {}`", program.display(), facts.version_arg);
     let mut command = Command::from(command(&program));
     command
-        .arg(claude_code::VERSION_ARG)
+        .arg(facts.version_arg)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -91,15 +116,15 @@ pub(crate) async fn find() -> Found {
         Ok(printed) => printed,
         Err(why) => return Found::Unreadable(format!("{asked} {why}")),
     };
-    let Some(version) = claude_code::read_version(&printed) else {
+    let Some(version) = (facts.read_version)(&printed) else {
         return Found::Unreadable(format!("{asked} printed no version"));
     };
     let test = crate::test_breaking();
-    let mut breaking: Vec<(&str, &'static str)> = claude_code::BREAKING.to_vec();
+    let mut breaking: Vec<(&str, &'static str)> = facts.breaking.to_vec();
     if let Some(listed) = &test {
         breaking.push((listed, "a test lists it as breaking"));
     }
-    let standing = claude_code::standing(&version, &breaking);
+    let standing = (facts.standing)(&version, &breaking);
     Found::Version {
         program,
         version,
@@ -148,19 +173,22 @@ fn version_wait() -> Duration {
     crate::test_version_wait().unwrap_or(VERSION_WAIT)
 }
 
-/// What to do about a version that breaks Descant.
-fn install_tested() -> String {
+/// What to do about a version of `agent` that breaks Descant.
+fn install_tested(agent: Agent) -> String {
+    let facts = facts(agent);
     format!(
-        "install a version of Claude Code this Descant was tested with ({}), on the PATH the \
-         daemon was started with, then start the workers again",
-        claude_code::TESTED.join(", ")
+        "install a version of {} this Descant was tested with ({}), on the PATH the daemon was \
+         started with, then start the workers again",
+        facts.title,
+        facts.tested.join(", ")
     )
 }
 
 impl Found {
-    /// Whether a worker may start: the file it runs, and the warning its start gives; why
-    /// not, when it may not.
-    pub(crate) fn admits(self) -> Result<(PathBuf, Option<String>), String> {
+    /// Whether a worker of `agent` may start: the file it runs, and the warning its start
+    /// gives; why not, when it may not.
+    pub(crate) fn admits(self, agent: Agent) -> Result<(PathBuf, Option<String>), String> {
+        let facts = facts(agent);
         match self {
             Self::Version {
                 program,
@@ -174,9 +202,9 @@ impl Found {
             } => Ok((
                 program,
                 Some(format!(
-                    "Claude Code {version} is untested with this Descant, which was tested \
-                     with {}",
-                    claude_code::TESTED.join(", ")
+                    "{} {version} is untested with this Descant, which was tested with {}",
+                    facts.title,
+                    facts.tested.join(", ")
                 )),
             )),
             Self::Version {
@@ -184,10 +212,11 @@ impl Found {
                 standing: Standing::Breaking(reason),
                 ..
             } => Err(format!(
-                "Claude Code {version} is known to break Descant: {reason}; {}",
-                install_tested()
+                "{} {version} is known to break Descant: {reason}; {}",
+                facts.title,
+                install_tested(agent)
             )),
-            Self::Missing => Err("`claude` is not on the daemon's PATH".to_owned()),
+            Self::Missing => Err(format!("`{}` is not on the daemon's PATH", facts.program)),
             Self::Unreadable(why) => Err(why),
         }
     }
@@ -215,7 +244,7 @@ impl Found {
                 let problem = match standing {
                     Standing::Breaking(reason) => Some(Problem {
                         what: format!("version {version} is known to break Descant: {reason}"),
-                        fix: install_tested(),
+                        fix: install_tested(Agent::ClaudeCode),
                     }),
                     Standing::Tested | Standing::Untested => None,
                 };
@@ -233,7 +262,7 @@ impl Found {
                 fix: format!(
                     "the launch arguments no longer keep Claude Code's sub-agents out, and \
                      Descant stops every worker that lists one; {}",
-                    install_tested()
+                    install_tested(Agent::ClaudeCode)
                 ),
             }),
             None => problem,

@@ -98,13 +98,18 @@ impl World {
         self.state.workers().join(format!("{worker}.credential"))
     }
 
-    /// The mails of each batch the stand-in of `worker` was given, in order.
+    /// The mails of each batch the stand-in of `worker` was given, in order: Claude Code's
+    /// user messages, or Codex's `turn/start` requests.
     fn batches(&self, worker: u64) -> Vec<Vec<Value>> {
         given(&self.state, worker)
             .iter()
-            .map(|line| {
-                let text = line["message"]["content"].as_str().unwrap();
-                serde_json::from_str(&text[text.find('[').unwrap()..]).unwrap()
+            .filter_map(|line| {
+                let text = if line["method"] == "turn/start" {
+                    line["params"]["input"][0]["text"].as_str()?
+                } else {
+                    line["message"]["content"].as_str()?
+                };
+                Some(serde_json::from_str(&text[text.find('[').unwrap()..]).unwrap())
             })
             .collect()
     }
@@ -444,12 +449,25 @@ fn a_turn_that_does_not_complete_gives_its_batch_again() {
     );
 }
 
-/// AC-001 for delivery: the daemon killed right after the offer, after the write and after
-/// the acknowledgement commits; the daemon killed is the turn's other ending in AC-010.
+/// AC-001 for delivery: the daemon killed right after the offer, after the write, after the
+/// bind and after the acknowledgement commits; the daemon killed is the turn's other ending in
+/// AC-010.
 #[test]
 fn a_daemon_killed_at_each_step_of_delivery_starts_again_on_a_state_that_holds() {
-    for step in ["offer", "write", "settle"] {
+    delivery_crashes("completed");
+}
+
+/// [`a_daemon_killed_at_each_step_of_delivery_starts_again_on_a_state_that_holds`] for Codex,
+/// whose bind comes with the answer to `turn/start`, after the write.
+#[test]
+fn a_daemon_killed_at_each_step_of_a_codex_delivery_starts_again_on_a_state_that_holds() {
+    delivery_crashes("codex:completed");
+}
+
+fn delivery_crashes(plan: &str) {
+    for step in ["offer", "write", "bind", "settle"] {
         let world = World::new();
+        plan_roles(&world.state, &[("peer", plan)]);
         let daemon = Daemon::start_with(&world.state, &[("DESCANT_CRASH_AFTER", step)]);
         let mut c = daemon.connect();
         let human = Human::found(&mut c, &daemon, "crew", &world.project);
@@ -505,8 +523,19 @@ fn a_daemon_killed_at_each_step_of_delivery_starts_again_on_a_state_that_holds()
 /// written, and its batch is given again when it starts again; no send waits for it.
 #[test]
 fn a_worker_that_stops_reading_is_stopped_and_its_batch_given_again() {
+    stops_reading("mute", "completed");
+}
+
+/// [`a_worker_that_stops_reading_is_stopped_and_its_batch_given_again`] for Codex, whose
+/// worker stops reading once its session started.
+#[test]
+fn a_codex_worker_that_stops_reading_is_stopped_and_its_batch_given_again() {
+    stops_reading("codex:stall", "codex:completed");
+}
+
+fn stops_reading(stuck: &str, then: &str) {
     let world = World::new();
-    plan_roles(&world.state, &[("stuck", "mute")]);
+    plan_roles(&world.state, &[("stuck", stuck)]);
     let daemon = Daemon::start(&world.state);
     let mut c = daemon.connect();
     let human = Human::found(&mut c, &daemon, "crew", &world.project);
@@ -529,7 +558,7 @@ fn a_worker_that_stops_reading_is_stopped_and_its_batch_given_again() {
         "{abandoned:?}"
     );
 
-    plan_roles(&world.state, &[("stuck", "completed")]);
+    plan_roles(&world.state, &[("stuck", then)]);
     human.start_again(&mut c, stuck);
     world.wait_mail(small, "acknowledged", acknowledged);
     let batch = &world.batches(stuck)[0];
@@ -543,8 +572,19 @@ fn a_worker_that_stops_reading_is_stopped_and_its_batch_given_again() {
 /// that reads is acknowledged.
 #[test]
 fn sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading() {
+    sends_stay_fast("stall", "completed");
+}
+
+/// AC-011 for Codex: [`sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading`] with
+/// 30 Codex workers.
+#[test]
+fn sends_stay_fast_with_thirty_codex_workers_and_one_that_stopped_reading() {
+    sends_stay_fast("codex:stall", "codex:completed");
+}
+
+fn sends_stay_fast(stuck: &str, peer: &str) {
     let world = World::new();
-    plan_roles(&world.state, &[("stuck", "stall")]);
+    plan_roles(&world.state, &[("stuck", stuck), ("peer", peer)]);
     let daemon = Daemon::start(&world.state);
     let mut c = daemon.connect();
     let mut workers = Vec::new();
@@ -1360,23 +1400,204 @@ fn a_workers_send_killed_before_its_reply_is_recorded_once() {
     );
 }
 
-/// A role the Human's `config.toml` sets to Codex is refused until Codex workers are run
-/// (FEAT-002/WP-022), rather than run as Claude Code: no participant is added, no process runs.
+/// AC-010 for Codex: a worker of a role the Human set to Codex runs `codex app-server` in its
+/// team's directory, with Descant's server and the Human's servers disabled; its batch is given
+/// only once its session started, a completed turn acknowledges it, a request for approval is
+/// refused and recorded, and a turn that ends otherwise gives its batch again.
 #[test]
-fn a_role_set_to_codex_is_refused_and_not_run_as_another_agent() {
+fn a_codex_worker_completes_its_turns_and_gives_again_what_did_not_complete() {
     let world = World::new();
-    plan_roles(&world.state, &[]);
-    let config = common::beside(&world.state).join("config.toml");
-    std::fs::write(&config, "[workers.roles.peer]\nagent = \"codex\"\n").unwrap();
+    std::fs::create_dir_all(common::codex_home(&world.state)).unwrap();
+    std::fs::write(
+        common::codex_home(&world.state).join("config.toml"),
+        "[mcp_servers.humans]\ncommand = \"humans-server\"\n",
+    )
+    .unwrap();
+    plan_roles(&world.state, &[("peer", "codex:completed")]);
     let daemon = Daemon::start(&world.state);
     let mut c = daemon.connect();
     let human = Human::found(&mut c, &daemon, "crew", &world.project);
+
+    let peer = human.start(&mut c, "peer");
+    let (pid, directory, args) = wait_started(&world.state, peer);
+    assert_eq!(directory, world.project);
+    for arg in [
+        "app-server --disable hooks",
+        "mcp_servers.humans.enabled=false",
+        "mcp_servers.descant.enabled=true",
+    ] {
+        assert!(args.contains(arg), "{args}");
+    }
+    for text in ["one", "two"] {
+        let mail = human.send(&mut c, peer, text, text);
+        let row = world.wait_mail(mail, "acknowledged", acknowledged);
+        assert!(!row.redelivered, "{text}");
+    }
+    let lines = given(&world.state, peer);
+    let methods: Vec<&str> = lines.iter().filter_map(|m| m["method"].as_str()).collect();
+    assert_eq!(
+        methods[..5],
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "config/read",
+            "mcpServerStatus/list"
+        ],
+        "{lines:?}"
+    );
+    assert_eq!(lines[2]["params"]["cwd"], world.project.to_str().unwrap());
+    assert_eq!(lines[2]["params"]["model"], "completed");
+    let batches = world.batches(peer);
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[1][0]["text"], "two");
+    human.stop(&mut c, peer);
+    assert!(!alive(pid));
+
+    // Ended otherwise: interrupted, or reported failed; given again, then completed.
+    for first in ["interrupted", "completed+failed"] {
+        plan_roles(
+            &world.state,
+            &[("peer", &format!("codex:{first},completed"))],
+        );
+        let peer = human.start(&mut c, "peer");
+        let mail = human.send(&mut c, peer, first, first);
+        let row = world.wait_mail(mail, "acknowledged", acknowledged);
+        assert!(row.redelivered, "{first}");
+        let batches = world.batches(peer);
+        assert_eq!(batches[1][0]["given_again"], true, "{first}");
+    }
+
+    // A request for approval is refused, recorded, and the turn still completes.
+    plan_roles(&world.state, &[("peer", "codex:approval-declined")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "approval", "approval");
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert!(!row.redelivered);
+    let denied = world.records("crew", RecordKind::PermissionDenied);
+    assert!(!denied.is_empty(), "{denied:?}");
+    let answers: Vec<Value> = given(&world.state, peer)
+        .into_iter()
+        .filter(|m| m.get("method").is_none())
+        .map(|m| m["result"]["decision"].clone())
+        .collect();
+    assert!(answers.contains(&json!("decline")), "{answers:?}");
+
+    // The process ends mid-turn: the worker is stopped, and its mail waits for it.
+    plan_roles(&world.state, &[("peer", "codex:process-ended")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "ended", "ended");
+    world.wait_mail(mail, "pending again", pending_again);
+    eventually("the worker to be stopped", || !world.running(peer));
+}
+
+/// A Codex session that is not as Descant launched it stops its worker before any batch is
+/// given: sub-agents enabled, a server of the Human's running, or a session that did not start.
+#[test]
+fn a_codex_worker_whose_session_is_not_as_launched_is_stopped_before_any_batch() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    for (plan, said) in [
+        ("start-agents", "agents.enabled"),
+        ("start-server", "humans"),
+        ("start-refused", "did not start"),
+    ] {
+        plan_roles(&world.state, &[("peer", &format!("codex:{plan}"))]);
+        let peer = human.start(&mut c, "peer");
+        let mail = human.send(&mut c, peer, plan, plan);
+        eventually(&format!("{plan}: the worker to be stopped"), || {
+            !world.running(peer)
+        });
+        let row = world.mail(mail);
+        assert!(
+            row.state == MailState::Recorded && !row.redelivered,
+            "{plan}: never offered: {row:?}"
+        );
+        assert!(world.batches(peer).is_empty(), "{plan}");
+        let stops = world.records("crew", RecordKind::Stop);
+        assert!(stops.iter().any(|d| d.contains(said)), "{plan}: {stops:?}");
+    }
+}
+
+/// A turn Codex does not start, or starts without an id, ends unfinished: the batch is given
+/// again and the worker stopped. So does a turn in which a sub-agent is used.
+#[test]
+fn a_codex_turn_that_did_not_start_or_used_a_sub_agent_stops_its_worker() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    for plan in ["turn-start-refused", "no-turn-id", "sub-agent"] {
+        plan_roles(&world.state, &[("peer", &format!("codex:{plan}"))]);
+        let peer = human.start(&mut c, "peer");
+        let mail = human.send(&mut c, peer, plan, plan);
+        world.wait_mail(mail, "pending again", pending_again);
+        eventually(&format!("{plan}: the worker to be stopped"), || {
+            !world.running(peer)
+        });
+        plan_roles(&world.state, &[("peer", "codex:completed")]);
+        human.start_again(&mut c, peer);
+        world.wait_mail(mail, "acknowledged", acknowledged);
+    }
+    let abandoned = world.records("crew", RecordKind::Abandoned);
+    assert_eq!(abandoned.len(), 3, "{abandoned:?}");
+}
+
+/// What a Codex end names decides what it settles: an end of another turn changes nothing, nor
+/// does an earlier turn's end given again once the next is open; one held settles when it comes.
+#[test]
+fn a_codex_end_settles_only_the_turn_it_names() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+
+    plan_roles(&world.state, &[("peer", "codex:completed+stale")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "stale", "stale");
+    eventually("the stray end in the record", || {
+        !world.records("crew", RecordKind::StrayEnd).is_empty()
+    });
+    assert!(offered(&world.mail(mail)));
+    human.stop(&mut c, peer);
+    assert!(pending_again(&world.mail(mail)));
+
+    plan_roles(
+        &world.state,
+        &[("peer", "codex:completed,late-completed~held")],
+    );
+    let peer = human.start(&mut c, "peer");
+    let first = human.send(&mut c, peer, "1", "first");
+    world.wait_mail(first, "acknowledged", acknowledged);
+    let second = human.send(&mut c, peer, "2", "second");
+    world.wait_mail(second, "offered", offered);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        offered(&world.mail(second)),
+        "the earlier end settled nothing"
+    );
+    release(&world.state, peer, 1);
+    let row = world.wait_mail(second, "acknowledged", acknowledged);
+    assert!(!row.redelivered);
+}
+
+/// AC-019 for Codex: at an untested version a worker starts with a warning naming Codex.
+#[test]
+fn a_codex_worker_starts_with_a_warning_at_an_untested_version() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "codex:completed")]);
+    let daemon = Daemon::start_with(&world.state, &[(common::CODEX_VERSION_ENV, "9.9.9")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
     let answer = c.call("start", &human.params(json!({"role": "peer"})));
-    let said = answer["error"]["message"].as_str().unwrap_or_default();
-    assert!(said.contains("`codex`"), "{answer}");
-    assert!(said.contains("does not run yet"), "{answer}");
-    assert_eq!(starts(&world), 0, "no worker started");
-    let store = world.store();
-    let team = store.teams().unwrap()[0].id;
-    assert_eq!(store.members(team).unwrap().len(), 1, "the Human alone");
+    let warning = answer["result"]["warning"].as_str().unwrap_or_default();
+    let tested = descant_agents::codex::TESTED.join(", ");
+    assert!(
+        warning.contains(&format!(
+            "Codex 9.9.9 is untested with this Descant, which was tested with {tested}"
+        )),
+        "{answer}"
+    );
 }

@@ -409,6 +409,21 @@ impl Session {
         self.thread.as_deref()
     }
 
+    /// Whether a batch may be given now, before any is offered.
+    ///
+    /// # Errors
+    ///
+    /// [`NotReady`] while the session is starting or a turn is open.
+    pub fn can_deliver(&self) -> Result<(), NotReady> {
+        if self.thread.is_none() || !self.ready {
+            return Err(NotReady::Starting);
+        }
+        if self.turn != Turn::None {
+            return Err(NotReady::TurnOpen);
+        }
+        Ok(())
+    }
+
     /// The `turn/start` line that gives `mails` to the worker, ending in a newline. The batch's
     /// turn is bound by the answer ([`Event::Bound`]).
     ///
@@ -417,13 +432,8 @@ impl Session {
     /// [`NotReady`] while the session is starting or a turn is open: a worker is never given a
     /// batch while a turn is open, since `turn/start` would then steer the open turn.
     pub fn deliver(&mut self, mails: &[Delivery<'_>]) -> Result<String, NotReady> {
-        let thread = match (&self.thread, self.ready) {
-            (Some(thread), true) => thread.clone(),
-            _ => return Err(NotReady::Starting),
-        };
-        if self.turn != Turn::None {
-            return Err(NotReady::TurnOpen);
-        }
+        self.can_deliver()?;
+        let thread = self.thread.clone().ok_or(NotReady::Starting)?;
         let params = json!({
             "threadId": thread,
             "input": [{"type": "text", "text": batch_text(mails)}],
