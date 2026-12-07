@@ -246,3 +246,11 @@ DECISIONS: Session keeps Descant's side of the JSON-RPC conversation without doi
 NOT DONE: none of the package; running Codex workers is WP-022.
 RISK ACCEPTED: none yet. For the owner: (1) round 2's open finding; (2) an allow thread (danger-full-access) makes Codex write [projects."<dir>"] trust_level = "trusted" into the Human's ~/.codex/config.toml at thread/start, whichever way the sandbox is given (recorded in turn-events-codex.md); AC-025 wants every configuration file unchanged, so WP-023 cannot pass with allow as designed. ~/.codex/config.toml was restored from its copy each time (SHA-256 0772345e… before and after).
 ```
+
+```text
+ITEM: FEAT-002/WP-012
+CHECK: PASS
+ROUND: 3, the last: round 2's finding and the diff 9154b95..30fcfcb (tree 09da40eb358168f3a0180edc385a0096462ca8b7), by Codex 0.163.0 read-only, reasoning high
+FINDINGS: none. as_launched now requires all five launched settings of Descant's server, each removal tested (seen failing with the old rule); the long test was split in two for clippy.
+VERIFIED: full — cargo xtask verify — pass, 297 passed 0 failed, on tree 09da40eb
+```
