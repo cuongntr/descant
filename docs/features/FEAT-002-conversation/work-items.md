@@ -30,4 +30,4 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-018 | todo |  |
 | WP-015 | todo |  |
 | WP-016 | todo |  |
-| WP-021 | doing |  |
+| WP-021 | done | done — e2df624 — verify pass 264/0 — reaped-zombie unit test seen failing before the fix — supervise test 50/50 |
