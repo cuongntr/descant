@@ -249,8 +249,8 @@ pub fn refusals(started: &Started, tools: &DescantTools<'_>) -> Vec<String> {
 }
 
 /// Whether the `descant` server's configured `entry` is the launch's: its command, arguments and
-/// environment, enabled, with its tools approved; any other setting, such as a tool filter or
-/// a URL, must be unset.
+/// environment, enabled, with its tools approved, each of them there; any other setting, such
+/// as a tool filter or a URL, must be unset.
 fn as_launched(entry: &Value, tools: &DescantTools<'_>) -> bool {
     let Some(entry) = entry.as_object() else {
         return false;
@@ -267,9 +267,9 @@ fn as_launched(entry: &Value, tools: &DescantTools<'_>) -> bool {
         // Where the server runs: Codex's own default.
         None if key == "environment_id" => value.is_null() || value == "local",
         None => value.is_null(),
-    }) && ["command", "args", "env"]
-        .iter()
-        .all(|key| entry.contains_key(*key))
+    }) && launched
+        .as_object()
+        .is_some_and(|launched| launched.keys().all(|key| entry.contains_key(key)))
 }
 
 /// What one line of the worker's output means to Descant.

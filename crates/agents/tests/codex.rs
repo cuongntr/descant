@@ -807,22 +807,80 @@ fn every_request_of_the_workers_is_refused() {
     }
 }
 
+/// Asserts that `change`, made to what the `completed` recording reported at start, gives one
+/// refusal, which says `says`.
+fn refused_once(change: &dyn Fn(&mut Started), says: &str) {
+    let mut started = replay(&transcript("completed"), Permissions::Refuse, 0).started[0].clone();
+    assert_eq!(codex::refusals(&started, &TOOLS), Vec::<String>::new());
+    change(&mut started);
+    let found = codex::refusals(&started, &TOOLS);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains(says), "{found:?}");
+}
+
+/// Descant's own server must be there, running, and exactly as launched.
+#[test]
+fn descants_server_not_as_launched_is_refused_at_start() {
+    let one = refused_once;
+    one(&|s| s.descant_server = None, "`descant` is not the one");
+    one(
+        &|s| s.descant_server.as_mut().unwrap()["command"] = "/elsewhere/descant".into(),
+        "`descant` is not the one",
+    );
+    one(
+        &|s| s.descant_server.as_mut().unwrap()["url"] = "http://localhost:1".into(),
+        "`descant` is not the one",
+    );
+    one(
+        &|s| s.descant_server.as_mut().unwrap()["env"]["OTHER"] = "1".into(),
+        "`descant` is not the one",
+    );
+    one(
+        &|s| s.descant_server.as_mut().unwrap()["enabled_tools"] = json!(["send"]),
+        "`descant` is not the one",
+    );
+    one(
+        &|s| s.descant_server.as_mut().unwrap()["default_tools_approval_mode"] = "prompt".into(),
+        "`descant` is not the one",
+    );
+    for field in [
+        "command",
+        "args",
+        "env",
+        "enabled",
+        "default_tools_approval_mode",
+    ] {
+        one(
+            &|s| {
+                s.descant_server
+                    .as_mut()
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+            },
+            "`descant` is not the one",
+        );
+    }
+    one(
+        &|s| s.servers.retain(|server| server.name != "descant"),
+        "`descant` is not listed",
+    );
+    one(
+        &|s| {
+            for server in &mut s.servers {
+                server.runtime_status = Some("failed".into());
+            }
+        },
+        "`descant` is failed",
+    );
+}
+
 /// The checks at start: each required setting as launched, no other MCP server enabled or
 /// listed with tools, and Descant's server as launched.
 #[test]
 fn a_worker_not_as_launched_is_refused_at_start() {
-    let base = replay(&transcript("completed"), Permissions::Refuse, 0).started[0].clone();
-    assert_eq!(codex::refusals(&base, &TOOLS), Vec::<String>::new());
-    let wrong = |change: &dyn Fn(&mut Started)| {
-        let mut started = base.clone();
-        change(&mut started);
-        codex::refusals(&started, &TOOLS)
-    };
-    let one = |change: &dyn Fn(&mut Started), says: &str| {
-        let found = wrong(change);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains(says), "{found:?}");
-    };
+    let one = refused_once;
     one(
         &|s| s.settings[3].1 = Some(true),
         "`agents.enabled` is Some(true)",
@@ -860,39 +918,6 @@ fn a_worker_not_as_launched_is_refused_at_start() {
             });
         },
         "with 1 tool",
-    );
-    one(&|s| s.descant_server = None, "`descant` is not the one");
-    one(
-        &|s| s.descant_server.as_mut().unwrap()["command"] = "/elsewhere/descant".into(),
-        "`descant` is not the one",
-    );
-    one(
-        &|s| s.descant_server.as_mut().unwrap()["url"] = "http://localhost:1".into(),
-        "`descant` is not the one",
-    );
-    one(
-        &|s| s.descant_server.as_mut().unwrap()["env"]["OTHER"] = "1".into(),
-        "`descant` is not the one",
-    );
-    one(
-        &|s| s.descant_server.as_mut().unwrap()["enabled_tools"] = json!(["send"]),
-        "`descant` is not the one",
-    );
-    one(
-        &|s| s.descant_server.as_mut().unwrap()["default_tools_approval_mode"] = "prompt".into(),
-        "`descant` is not the one",
-    );
-    one(
-        &|s| s.servers.retain(|server| server.name != "descant"),
-        "`descant` is not listed",
-    );
-    one(
-        &|s| {
-            for server in &mut s.servers {
-                server.runtime_status = Some("failed".into());
-            }
-        },
-        "`descant` is failed",
     );
 }
 
