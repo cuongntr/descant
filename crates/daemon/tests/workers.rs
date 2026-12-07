@@ -1121,10 +1121,10 @@ fn a_worker_runs_the_claude_whose_version_was_asked_for() {
 #[test]
 fn a_version_that_cannot_be_read_starts_no_worker_and_leaves_no_process() {
     let world = World::new();
-    let check = |env: &[(&str, &str)], reason: &str| {
+    let check = |team: &str, env: &[(&str, &str)], reason: &str| {
         let daemon = Daemon::start_with(&world.state, env);
         let mut c = daemon.connect();
-        let human = Human::found(&mut c, &daemon, &format!("t{}", env.len()), &world.project);
+        let human = Human::found(&mut c, &daemon, team, &world.project);
         let before = starts(&world);
         let answer = c.call("start", &human.params(json!({"role": "peer"})));
         let said = answer["error"]["message"].as_str().unwrap_or_default();
@@ -1142,23 +1142,52 @@ fn a_version_that_cannot_be_read_starts_no_worker_and_leaves_no_process() {
         );
     };
     check(
+        "failed",
         &[("DESCANT_TEST_CLAUDE_VERSION_EXIT", "3")],
         "failed: exit status: 3",
     );
-    check(
-        &[
-            ("DESCANT_TEST_CLAUDE_VERSION_HANG", "1"),
-            ("DESCANT_TEST_VERSION_WAIT_MS", "300"),
-        ],
-        "did not end within 300ms",
+    // It waits for a child that holds its output; or it exits at once, leaving that child.
+    for hang in ["wait", "leave"] {
+        let hung = common::beside(&world.state).join("given/version-hang.pid");
+        let _ = std::fs::remove_file(&hung);
+        check(
+            hang,
+            &[
+                ("DESCANT_TEST_CLAUDE_VERSION_HANG", hang),
+                ("DESCANT_TEST_VERSION_WAIT_MS", "300"),
+            ],
+            "did not end within 300ms",
+        );
+        let pid: u32 = std::fs::read_to_string(hung)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        eventually("the version's child to be killed", || !alive(pid));
+    }
+}
+
+/// A `claude` on the daemon's `PATH` that the daemon may not run is passed over, as a shell's
+/// search passes it over, though its mode has execute bits (another user's).
+#[test]
+fn a_claude_the_daemon_may_not_run_is_passed_over() {
+    let world = World::new();
+    let first = common::beside(&world.state).join("not-mine");
+    std::fs::create_dir_all(&first).unwrap();
+    let theirs = first.join("claude");
+    std::fs::write(&theirs, "#!/bin/sh\necho '2.1.337 (Claude Code)'\n").unwrap();
+    std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o011)).unwrap();
+    let path = format!(
+        "{}:{}:{}",
+        first.display(),
+        common::beside(&world.state).display(),
+        std::env::var("PATH").unwrap_or_default()
     );
-    let hung = common::beside(&world.state).join("given/version-hang.pid");
-    let pid: u32 = std::fs::read_to_string(hung)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    eventually("the version's child to be killed", || !alive(pid));
+    let daemon = Daemon::start_with(&world.state, &[("PATH", &path)]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    wait_started(&world.state, peer);
 }
 
 /// A daemon started from a Claude Code session gives its workers none of that session's

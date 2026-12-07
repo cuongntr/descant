@@ -21,7 +21,7 @@ descant-score = { path = "../score" }
 descant-store = { path = "../store" }
 descant-supervisor = { path = "../supervisor" }
 getrandom = "0.4"
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "signal", "macros", "time", "process"] }

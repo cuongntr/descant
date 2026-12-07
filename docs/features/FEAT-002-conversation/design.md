@@ -299,9 +299,10 @@ At daemon start every worker's credential is cleared before any call is served, 
 earlier run is honoured, whatever point that run was killed at.
 
 **The agent's version and session.** Before each worker starts, the daemon finds the agent on
-its `PATH` as an absolute path (a relative entry counts from the daemon's directory) and asks
-that file for its version (`claude --version`, in a process group of its own killed whole after
-10 seconds; a failed exit is no version), then runs the same file as the worker, so a version
+its `PATH` as an absolute path (a relative entry counts from the daemon's directory; a file the
+daemon may not run is passed over) and asks that file for its version (`claude --version`, in a
+process group of its own, not reaped until done with and killed whole after 10 seconds; a failed
+exit is no version), then runs the same file as the worker, so a version
 installed while the daemon runs counts and the version checked is the version run. `agents` keeps each agent's tested versions and the versions known to
 break Descant, each with its reason (REQ-041). At a breaking version, or one that cannot be read,
 the worker does not start, and the reason is in the answer and the team's record; at a version

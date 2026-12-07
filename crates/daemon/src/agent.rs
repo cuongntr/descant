@@ -2,7 +2,6 @@
 //! that stands with this Descant (REQ-041). It is looked at before each worker starts, so a
 //! version installed meanwhile counts, and for `health`.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -40,8 +39,11 @@ fn locate() -> Option<PathBuf> {
         .find(|file| runnable(file))
 }
 
+/// Whether the daemon may run `file`, as the system decides it, not by its mode bits alone: a
+/// file whose execute bits are another user's is passed over, as a shell's search does.
 fn runnable(file: &Path) -> bool {
-    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    std::fs::metadata(file).is_ok_and(|m| m.is_file())
+        && rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
 /// A command for `program` with none of the variables of a Claude Code session the daemon may
@@ -69,29 +71,15 @@ pub(crate) async fn find() -> Found {
         .stderr(Stdio::null())
         .process_group(0)
         .kill_on_drop(true);
-    let child = match command.spawn() {
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => return Found::Unreadable(format!("{asked} could not run: {e}")),
     };
-    let group = child.id();
-    let output = match tokio::time::timeout(version_wait(), child.wait_with_output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(e)) => return Found::Unreadable(format!("{asked} failed: {e}")),
-        Err(_) => {
-            // The leader is not reaped yet, so the group is still its own.
-            if let Some(pgid) = group
-                .and_then(|id| i32::try_from(id).ok())
-                .and_then(rustix::process::Pid::from_raw)
-            {
-                let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
-            }
-            return Found::Unreadable(format!("{asked} did not end within {:?}", version_wait()));
-        }
+    let printed = match probe(&mut child).await {
+        Ok(printed) => printed,
+        Err(why) => return Found::Unreadable(format!("{asked} {why}")),
     };
-    if !output.status.success() {
-        return Found::Unreadable(format!("{asked} failed: {}", output.status));
-    }
-    let Some(version) = claude_code::read_version(&String::from_utf8_lossy(&output.stdout)) else {
+    let Some(version) = claude_code::read_version(&printed) else {
         return Found::Unreadable(format!("{asked} printed no version"));
     };
     let test = crate::test_breaking();
@@ -104,6 +92,42 @@ pub(crate) async fn find() -> Found {
         program,
         version,
         standing,
+    }
+}
+
+/// What the version's process printed, once its output closed and it exited successfully, all
+/// within [`version_wait`]; or why not. It is reaped only once it is done with: until then its
+/// id stays its own, and so does its process group's, which is killed whole if it is not done
+/// in time, whatever of it still runs.
+async fn probe(child: &mut tokio::process::Child) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + version_wait();
+    let mut stdout = child.stdout.take().ok_or("has no output")?;
+    let mut printed = Vec::new();
+    let read = tokio::io::AsyncReadExt::read_to_end(&mut stdout, &mut printed);
+    let read = tokio::time::timeout_at(deadline, read).await;
+    let status = match read {
+        Ok(Ok(_)) => tokio::time::timeout_at(deadline, child.wait()).await.ok(),
+        Ok(Err(e)) => return Err(format!("could not be read: {e}")),
+        Err(_) => None,
+    };
+    match status {
+        Some(Ok(status)) if status.success() => Ok(String::from_utf8_lossy(&printed).into_owned()),
+        Some(Ok(status)) => Err(format!("failed: {status}")),
+        Some(Err(e)) => Err(format!("failed: {e}")),
+        None => {
+            // Not reaped: the group's id cannot name another group yet.
+            if let Some(pgid) = child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+            }
+            // The leader too, should the group be gone, before it is reaped.
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(format!("did not end within {:?}", version_wait()))
+        }
     }
 }
 
