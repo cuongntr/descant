@@ -146,3 +146,18 @@ NOT DONE: none
 RISK ACCEPTED: none in this package. Found meanwhile, outside it: crates/supervisor/src/linux.rs:54 treats only state X as gone; a zombie being reaped reads state Z with session -1 and gives an error (seen once as a flaky supervise test) — to be a work item of its own
 ```
 ~~~
+
+~~~text
+```
+ITEM: FEAT-002/WP-003
+CHECK: SEND BACK
+ROUND: 4 (one past the last round the rules allow; run by mistake): the finding of round 3 and the diff since 837be75^ (evidence only; code tree 763487b5 unchanged)
+BY: Codex (read-only, high effort)
+TREE: 763487b5ee3931b05346d3c9773dc6f8a001a647, recorded verification reused
+RAN: nothing beyond the recorded verification
+FINDINGS:
+  1. work-items-log.md — no seen-failing run recorded for store tests a_migration_that_fails_leaves_the_file_as_it_was, the_backup_holds_what_is_still_in_the_wal, a_backup_never_replaces_a_file, a_new_or_current_file_needs_no_upgrade, nor cli a_current_database_needs_no_notice — their coverage of AC-017 is not shown — plant mutations and record them — AC-017
+CAUSE: code-error
+OPEN, FOR THE OWNER: this finding; and round 2's finding 2 (beyond the package), which was fixed inside the package instead of becoming a work item
+```
+~~~
