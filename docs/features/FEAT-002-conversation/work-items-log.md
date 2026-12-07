@@ -98,3 +98,51 @@ TREE: 7f3de28e579adcc4102acc269fb4281d661eb7fc, recorded verification reused
 RAN: nothing beyond the recorded verification
 FINDINGS: none
 ```
+
+~~~text
+```
+ITEM: FEAT-002/WP-003
+CHECK: SEND BACK
+ROUND: 1
+BY: Codex (read-only, high effort), not the implementer's session
+TREE: 418ee6cd13b5af0c2bdbc0796ee2e615382462a7 (+ one design sentence), recorded verification reused
+RAN: nothing beyond the recorded verification
+FINDINGS:
+  1. crates/cli/src/daemon.rs — the notice was relayed only after the daemon answered, by which time it had migrated — the Human sees it after the change — show it before starting the daemon; test it end to end — AC-017
+CAUSE: code-error
+
+ITEM: FEAT-002/WP-003
+CHECK: SEND BACK
+ROUND: 2: the finding of round 1 and the diff since tree 6c616ad0
+BY: Codex (read-only, high effort)
+TREE: 8b97df07f88246e3b20f6049511a6835f5ac2bbf, recorded verification reused
+RAN: nothing beyond the recorded verification
+FINDINGS:
+  1. crates/cli/src/daemon.rs — a pre-check read error was ignored and the daemon started — it could migrate without the notice — refuse the start — AC-017
+  2. crates/cli/src/daemon.rs — a failed start printed the whole log, notice included — the notice shown twice — drop the shown line — beyond the package
+CAUSE: code-error
+
+ITEM: FEAT-002/WP-003
+CHECK: SEND BACK
+ROUND: 3: the findings of round 2 and the diff since tree 8b97df07
+BY: Codex (read-only, high effort)
+TREE: 763487b5ee3931b05346d3c9773dc6f8a001a647, recorded verification reused
+RAN: nothing beyond the recorded verification
+FINDINGS:
+  1. work-items.md — no hand-back evidence that AC-017's tests were seen failing — coverage not shown — record it (code findings of round 2: fixed)
+CAUSE: code-error
+
+ITEM: FEAT-002/WP-003
+RESULT: ready to accept
+COMMIT: aeabbd9
+TREE: 763487b5ee3931b05346d3c9773dc6f8a001a647
+VERIFIED: full — cargo xtask verify — pass — about 3 min (one earlier run on this tree failed once in descant-supervisor's a_worker_that_keeps_starting_processes_is_stopped_whole, outside this package; see RISK ACCEPTED)
+ACCEPTANCE:
+  AC-017 — pass — store tests/upgrade.rs (fixture v1.sql at version 1: backup holds every row and the WAL, mode 0600, never replaces a file; migration to test-only version 2 keeps every row; a failing migration leaves version 1; the newer file refused); daemon tests/upgrade.rs (backup, then notice, then migration; no second copy or notice; a version-1 daemon refuses the upgraded file and leaves database and WAL byte-identical; no copy, no start); cli tests/upgrade.rs (the notice is read from `descant daemon start` while the database is byte-identical to version 1 and the daemon is held before migrating; newer refused; unreadable not started; failed migration reports the copy once)
+           seen failing: with mutations planted and reverted — notice only after connect (cli the_notice_is_shown_before_the_database_changes failed); no backup (daemon 2 tests, cli 1 test failed); newer file accepted at the check (store a_file_at_version_1_is_backed_up_then_brought_to_version_2 failed; migrate refuses it again inside its transaction); pre-check error ignored (cli a_database_that_cannot_be_read_is_not_started_on failed); shown notice not dropped (cli a_failed_migration_reports_the_copy_without_repeating_the_notice failed); an empty WAL left beside a checked file (daemon test failed before the immutable read was added)
+OUTSIDE THE PACKAGE: crates/cli (notice before starting the daemon; dev-dependency on descant-daemon with test-hooks); daemon test harness passes --nocapture to the helper and gains Daemon::refused
+DECISIONS: backup named descant.db.v<version>-<milliseconds>.bak beside the database; a file with no WAL is read as immutable so the check puts nothing beside it; test hooks DESCANT_TEST_MIGRATION and DESCANT_TEST_HOLD_MIGRATION
+NOT DONE: none
+RISK ACCEPTED: none in this package. Found meanwhile, outside it: crates/supervisor/src/linux.rs:54 treats only state X as gone; a zombie being reaped reads state Z with session -1 and gives an error (seen once as a flaky supervise test) — to be a work item of its own
+```
+~~~
