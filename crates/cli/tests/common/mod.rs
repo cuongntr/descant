@@ -26,7 +26,9 @@ impl Home {
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let claude = bin.join("claude");
-        std::fs::write(&claude, "#!/bin/sh\n[ \"$1\" = --version ] && exec echo '2.1.337 (Claude Code)'\nexec cat >/dev/null\n").unwrap();
+        // The shell stays, holding the worker's output open, as an agent waiting for mail does:
+        // `exec cat >/dev/null` would close it, and the daemon would see the worker end.
+        std::fs::write(&claude, "#!/bin/sh\n[ \"$1\" = --version ] && exec echo '2.1.337 (Claude Code)'\ncat >/dev/null\n").unwrap();
         chmod(&claude, 0o755);
         Self {
             _dir: dir,
@@ -43,10 +45,15 @@ impl Home {
 
     /// [`Home::descant`] with `dir` as the working directory.
     pub fn descant_in(&self, dir: &Path, args: &[&str]) -> Output {
+        self.descant_at(dir, self.state.as_os_str(), args)
+    }
+
+    /// [`Home::descant_in`] with `state` as `DESCANT_STATE_DIR`, which may be relative to `dir`.
+    pub fn descant_at(&self, dir: &Path, state: &std::ffi::OsStr, args: &[&str]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_descant"))
             .current_dir(dir)
             .args(args)
-            .env("DESCANT_STATE_DIR", &self.state)
+            .env("DESCANT_STATE_DIR", state)
             .env("DESCANT_CONFIG_DIR", &self.bin)
             .env("PATH", self.path())
             .stdout(Stdio::piped())

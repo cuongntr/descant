@@ -1275,3 +1275,87 @@ fn a_worker_inherits_nothing_of_a_claude_code_session() {
             .unwrap();
     assert_eq!(names, "CLAUDE_CONFIG_DIR");
 }
+
+/// A worker reaches Descant's tools through `descant mcp`, named in its MCP configuration with
+/// its own credential file and the daemon's state directory, all absolute, and allowed.
+#[test]
+fn a_worker_is_given_descants_tools_with_its_own_credential_file() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let (_, _, args) = wait_started(&world.state, peer);
+    assert!(args.contains(" --allowedTools mcp__descant"), "{args}");
+    let config = args
+        .split(" --mcp-config ")
+        .nth(1)
+        .and_then(|rest| rest.split(" --allowedTools").next())
+        .unwrap_or_else(|| panic!("{args}"));
+    let config: Value = serde_json::from_str(config).unwrap();
+    let state = std::path::absolute(world.state.root()).unwrap();
+    let credential = std::path::absolute(world.credential_file(peer)).unwrap();
+    assert_eq!(
+        config,
+        json!({"mcpServers": {"descant": {
+            "type": "stdio",
+            // This test binary is the daemon; in a release, the `descant` binary is.
+            "command": std::env::current_exe().unwrap(),
+            "args": ["mcp", "--credential-file", credential],
+            "env": {"DESCANT_STATE_DIR": state},
+        }}})
+    );
+}
+
+/// AC-001 for a worker's send, which its tools make: the daemon killed after the mail is
+/// recorded and before the reply. After the restart the mail is pending for the Human, and
+/// the worker, started again, sends it again with its client id: it is recorded once.
+#[test]
+fn a_workers_send_killed_before_its_reply_is_recorded_once() {
+    let world = World::new();
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_CRASH_AFTER", "send")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    wait_started(&world.state, peer);
+    let send = |c: &mut Connection, credential: &str| {
+        let args = json!({"credential": credential.trim(), "to": "lead", "client_id": "answer-1",
+                          "body": "the answer"});
+        c.try_call("send", &args)
+    };
+    let credential = std::fs::read_to_string(world.credential_file(peer)).unwrap();
+    assert_eq!(send(&mut c, &credential), None, "no reply");
+    daemon.wait_crashed();
+
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let inbox = |c: &mut Connection| c.call("inbox", &json!({"credential": human.credential}));
+    let expected = json!({"mails": [{"team": "crew", "mail": 1, "from": peer, "from_role": "peer",
+                                     "body": "the answer"}]});
+    assert_eq!(inbox(&mut c)["result"], expected);
+    human.start_again(&mut c, peer);
+    let credential = std::fs::read_to_string(world.credential_file(peer)).unwrap();
+    let again = send(&mut c, &credential).unwrap();
+    assert_eq!(
+        again["result"],
+        json!({"mail": 1, "repeated": true}),
+        "{again}"
+    );
+    assert_eq!(inbox(&mut c)["result"], expected);
+
+    // What each may reach: the Human as the score's lead, the worker as a peer.
+    let describe =
+        |c: &mut Connection, params: Value| c.call("team.describe", &params)["result"].clone();
+    assert_eq!(
+        describe(&mut c, human.params(json!({}))),
+        json!({"team": "crew", "participant": 1, "role": "lead",
+               "may_message": [{"participant": peer, "role": "peer"}],
+               "may_message_roles": ["peer", "stuck"], "may_start": ["peer", "stuck"]})
+    );
+    assert_eq!(
+        describe(&mut c, json!({"credential": credential.trim()})),
+        json!({"team": "crew", "participant": peer, "role": "peer",
+               "may_message": [{"participant": 1, "role": "lead"}],
+               "may_message_roles": ["lead"], "may_start": ["peer"]})
+    );
+}

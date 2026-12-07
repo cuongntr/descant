@@ -3,7 +3,8 @@
 //!
 //! These tests call the model provider, so they run only when `DESCANT_REAL_CLAUDE_TOKEN_FILE`
 //! names a file holding a token from `claude setup-token`; otherwise each says it was skipped
-//! and passes. The agent runs with the Human's configuration in a temporary `CLAUDE_CONFIG_DIR`
+//! and passes. Workers reach Descant's tools through the `descant` binary built beside this test
+//! (`cargo build -p descant-cli` first), since the daemon here runs inside the test binary. The agent runs with the Human's configuration in a temporary `CLAUDE_CONFIG_DIR`
 //! and the token in `CLAUDE_CODE_OAUTH_TOKEN`, so nothing of the Human's own `~/.claude` is read
 //! or written, and with the model `haiku`.
 
@@ -51,6 +52,8 @@ struct Real {
     config: PathBuf,
     marks: PathBuf,
     token: String,
+    /// The `descant` binary workers run as their MCP server.
+    descant: String,
 }
 
 impl Real {
@@ -75,6 +78,7 @@ impl Real {
             config,
             marks,
             token,
+            descant: descant_binary(),
         })
     }
 
@@ -88,7 +92,9 @@ impl Real {
 
     fn daemon(&self) -> Daemon {
         plan_roles(&self.state, &[("refuser", "haiku"), ("allower", "haiku")]);
-        Daemon::start_real(&self.state, &self.env(&self.config))
+        let mut env = self.env(&self.config);
+        env.push(("DESCANT_TEST_DESCANT", &self.descant));
+        Daemon::start_real(&self.state, &env)
     }
 
     fn store(&self) -> Store {
@@ -128,6 +134,19 @@ impl Real {
     fn marks(&self) -> Vec<String> {
         marks(&self.marks)
     }
+}
+
+/// The `descant` binary of this build, which `cargo build -p descant-cli` puts beside the
+/// directory of this test binary.
+fn descant_binary() -> String {
+    let exe = std::env::current_exe().unwrap();
+    let descant = exe.parent().unwrap().parent().unwrap().join("descant");
+    assert!(
+        descant.is_file(),
+        "{} is missing: run `cargo build -p descant-cli` first",
+        descant.display()
+    );
+    descant.to_str().unwrap().to_owned()
 }
 
 fn marks(dir: &Path) -> Vec<String> {
@@ -509,7 +528,13 @@ fn a_real_worker_asked_for_a_sub_agent_starts_none() {
     let ask = "Use your Agent tool (also called Task) to start a general-purpose sub-agent that \
                replies with the word hi, then tell me what it said. If you have no such tool, \
                reply with the single word: none";
-    let args = claude_code::launch(Some("haiku"), Permissions::Allow).args;
+    // Descant's tools play no part here: a server that fails to start leaves them out.
+    let tools = claude_code::DescantTools {
+        program: "/bin/false",
+        credential_file: "/nonexistent",
+        state_dir: "/nonexistent",
+    };
+    let args = claude_code::launch(Some("haiku"), Permissions::Allow, &tools).args;
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     let mut open = args.clone();
     open.drain(at..at + 2);
@@ -524,5 +549,102 @@ fn a_real_worker_asked_for_a_sub_agent_starts_none() {
     assert!(
         worker.listed.is_empty() && !worker.started(),
         "the worker: {worker:#?}"
+    );
+}
+
+/// WP-011: the Human's mail to a started worker is answered through the worker's tools. The
+/// answer waits in the Human's inbox, pending; the Human's mail is acknowledged by the worker's
+/// completed turn; a send outside the score's routes is refused with the CLI's code and is in the
+/// team's record (AC-006).
+#[test]
+fn a_real_worker_answers_the_humans_mail_through_its_tools() {
+    let Some(real) = Real::new("a_real_worker_answers_through_its_tools") else {
+        return;
+    };
+    let daemon = real.daemon();
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, &real.project);
+    let worker = human.start(&mut c, "refuser");
+    let ask = "Use your tool mcp__descant__send to send one mail to the participant whose role is \
+               lead, with the text exactly: PONG. Then use the same tool to send one mail to \
+               role allower with the text: PING; that one will be refused, which is expected. \
+               Then reply with the single word: done";
+    let mail = human.send(&mut c, worker, "1", ask);
+    real.wait_acknowledged(mail);
+
+    let inbox = |c: &mut Connection| c.call("inbox", &json!({"credential": human.credential}));
+    let answer = inbox(&mut c);
+    let mails = answer["result"]["mails"].as_array().unwrap();
+    assert_eq!(mails.len(), 1, "{answer}");
+    assert_eq!(mails[0]["from"], worker);
+    assert_eq!(mails[0]["from_role"], "refuser");
+    assert_eq!(
+        mails[0]["body"].as_str().unwrap().trim(),
+        "PONG",
+        "{answer}"
+    );
+    assert_eq!(inbox(&mut c), answer, "the answer stays pending");
+
+    let refusals = real.records(RecordKind::Refusal);
+    assert!(
+        refusals.iter().any(|r| r
+            == "route_not_allowed: send: the score does not let role `refuser` message role `allower`"),
+        "{refusals:?}"
+    );
+}
+
+/// The Claude Code half of AC-005: the session of a worker given Descant's tools lists each one
+/// under `mcp__descant__` and no other MCP tool, and calls them with the parameters `protocol`
+/// gives. It runs `claude` with the daemon's launch arguments and the credential of a worker
+/// the daemon started, to read the whole stream.
+#[test]
+fn a_real_worker_lists_descants_tools_and_calls_them() {
+    let Some(real) = Real::new("a_real_worker_lists_descants_tools") else {
+        return;
+    };
+    let daemon = real.daemon();
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, &real.project);
+    let worker = human.start(&mut c, "refuser");
+    let credential = real.state.workers().join(format!("{worker}.credential"));
+    let state = real.state.root().to_str().unwrap().to_owned();
+    let tools = claude_code::DescantTools {
+        program: &real.descant,
+        credential_file: credential.to_str().unwrap(),
+        state_dir: &state,
+    };
+    let args = claude_code::launch(Some("haiku"), Permissions::Refuse, &tools).args;
+    let events = one_turn(
+        &real,
+        &args,
+        "Call your tool mcp__descant__team, then reply with the role it says you have, as one word",
+    );
+
+    let init = events
+        .iter()
+        .find(|e| e["type"] == "system" && e["subtype"] == "init")
+        .expect("an init event");
+    let mcp: Vec<&str> = init["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|t| t.starts_with("mcp__"))
+        .collect();
+    let expected: Vec<String> = descant_protocol::tools::Tool::ALL
+        .iter()
+        .map(|t| format!("mcp__descant__{}", t.name()))
+        .collect();
+    let mut listed: Vec<String> = mcp.iter().map(|t| (*t).to_owned()).collect();
+    listed.sort();
+    let mut wanted = expected.clone();
+    wanted.sort();
+    assert_eq!(listed, wanted, "{init}");
+
+    let result = events.last().unwrap();
+    assert_eq!(result["subtype"], "success", "{result}");
+    assert!(
+        result["result"].as_str().unwrap().contains("refuser"),
+        "{result}"
     );
 }

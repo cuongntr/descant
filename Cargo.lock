@@ -247,6 +247,7 @@ dependencies = [
  "clap",
  "descant-client",
  "descant-daemon",
+ "descant-mcp",
  "descant-protocol",
  "descant-score",
  "serde_json",
@@ -292,6 +293,11 @@ dependencies = [
 [[package]]
 name = "descant-mcp"
 version = "0.0.0"
+dependencies = [
+ "descant-client",
+ "descant-protocol",
+ "serde_json",
+]
 
 [[package]]
 name = "descant-protocol"

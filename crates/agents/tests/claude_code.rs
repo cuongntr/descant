@@ -11,6 +11,7 @@ use descant_domain::ids::{MailId, ParticipantId, TurnId};
 use descant_domain::mail::Body;
 use descant_domain::score::{Permissions, RoleName};
 use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, Settlement, UnfinishedReason};
+use serde_json::{Value, json};
 
 /// How the daemon's per-worker task would settle what the worker reported.
 #[derive(Debug, PartialEq, Eq)]
@@ -340,11 +341,17 @@ fn a_version_is_tested_untested_or_breaking_by_its_lists() {
     }
 }
 
+const TOOLS: claude_code::DescantTools<'static> = claude_code::DescantTools {
+    program: "/opt/descant",
+    credential_file: "/state/workers/2.credential",
+    state_dir: "/state",
+};
+
 #[test]
 fn the_launch_keeps_the_humans_configuration_out_and_sets_the_permission_behaviour() {
     let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|w| w == pair);
     for permissions in [Permissions::Refuse, Permissions::Allow] {
-        let launch = claude_code::launch(Some("haiku"), permissions);
+        let launch = claude_code::launch(Some("haiku"), permissions, &TOOLS);
         assert_eq!(launch.program, "claude");
         let args = &launch.args;
         assert!(has(args, ["--input-format", "stream-json"]));
@@ -352,6 +359,18 @@ fn the_launch_keeps_the_humans_configuration_out_and_sets_the_permission_behavio
         assert!(has(args, ["--setting-sources", "project"]));
         assert!(has(args, ["--settings", r#"{"disableAllHooks": true}"#]));
         assert!(has(args, ["--disallowedTools", "Agent Task"]));
+        assert!(has(args, ["--allowedTools", "mcp__descant"]));
+        let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+        let config: Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(
+            config,
+            json!({"mcpServers": {"descant": {
+                "type": "stdio",
+                "command": "/opt/descant",
+                "args": ["mcp", "--credential-file", "/state/workers/2.credential"],
+                "env": {"DESCANT_STATE_DIR": "/state"},
+            }}})
+        );
         assert!(has(args, ["--model", "haiku"]));
         for flag in [
             "-p",
@@ -372,7 +391,7 @@ fn the_launch_keeps_the_humans_configuration_out_and_sets_the_permission_behavio
             "{args:?}"
         );
     }
-    let default_model = claude_code::launch(None, Permissions::Refuse);
+    let default_model = claude_code::launch(None, Permissions::Refuse, &TOOLS);
     assert!(!default_model.args.iter().any(|a| a == "--model"));
 }
 

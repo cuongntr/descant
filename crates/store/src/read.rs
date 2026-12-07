@@ -64,6 +64,16 @@ pub struct OfferedMail {
     pub body: Body,
 }
 
+/// A mail to the Human, which stays pending: the Human has no turns to acknowledge it with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HumanMail {
+    pub team: String,
+    pub mail: MailId,
+    pub from: ParticipantId,
+    pub from_role: RoleName,
+    pub body: Body,
+}
+
 /// How an offer of a mail in a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryOutcome {
@@ -455,6 +465,31 @@ impl Store {
                 from: ParticipantId::new(codec::id(row.get(1)?)?),
                 from_role: role_name(&row.get::<_, String>(2)?)?,
                 redelivered: row.get(3)?,
+                body: Body::new(row.get::<_, String>(4)?),
+            })
+        })
+    }
+
+    /// The mail pending for the Human in every team, oldest first. It is read through the
+    /// index of pending mail, and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn human_mail(&self) -> Result<Vec<HumanMail>, StoreError> {
+        let query = "SELECT t.name, m.id, m.sender, s.role, m.body
+                     FROM participant h
+                     JOIN mail m ON m.recipient = h.id AND m.state = 'recorded'
+                     JOIN participant s ON s.id = m.sender
+                     JOIN team t ON t.id = h.team
+                     WHERE h.kind = ?1 ORDER BY m.id";
+        let human = codec::kind_to_sql(ParticipantKind::Human);
+        all(&self.conn, query, [human], |row| {
+            Ok(HumanMail {
+                team: row.get(0)?,
+                mail: MailId::new(codec::id(row.get(1)?)?),
+                from: ParticipantId::new(codec::id(row.get(2)?)?),
+                from_role: role_name(&row.get::<_, String>(3)?)?,
                 body: Body::new(row.get::<_, String>(4)?),
             })
         })

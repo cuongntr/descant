@@ -20,8 +20,8 @@ use std::process::{ChildStdout, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use descant_agents::Delivery;
 use descant_agents::claude_code::{self, Event};
-use descant_agents::{Delivery, Launch};
 use descant_domain::ids::{ParticipantId, TeamId};
 use descant_domain::score::Permissions;
 use descant_domain::turn::AbandonCause;
@@ -420,6 +420,22 @@ impl Workers {
         }
     }
 
+    /// Writes a new credential for worker `id` to its file at `path`, and its hash to the store.
+    async fn give_credential(
+        &self,
+        id: ParticipantId,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let fresh = credential::generate().map_err(|e| e.to_string())?;
+        state::write_private(path, &format!("{}\n", fresh.expose())).map_err(|e| e.to_string())?;
+        let hash = credential::hash(&fresh);
+        self.writer
+            .run(move |store| store.set_credential_hash(id, &hash))
+            .await
+            .ok_or("the daemon is stopping")?
+            .map_err(|e| e.to_string())
+    }
+
     /// Kills what is left of an earlier run of the worker, checks the agent's version, gives
     /// the worker a new credential, starts its process and records it.
     async fn launch(&self, plan: &StartPlan) -> Result<Launched, String> {
@@ -463,17 +479,15 @@ impl Workers {
         // Refused at a version known to break Descant; warned at one it was not tested with.
         let (program, warning) = agent::find().await.admits()?;
         let choice = config::load()?.worker(&worker.role);
-        // The program is the file whose version was just asked for.
-        let Launch { args, .. } = claude_code::launch(choice.model.as_deref(), plan.permissions);
         let path = self.state.worker_credential(id.get());
-        let fresh = credential::generate().map_err(|e| e.to_string())?;
-        state::write_private(&path, &format!("{}\n", fresh.expose())).map_err(|e| e.to_string())?;
-        let hash = credential::hash(&fresh);
-        self.writer
-            .run(move |store| store.set_credential_hash(id, &hash))
-            .await
-            .ok_or("the daemon is stopping")?
-            .map_err(|e| e.to_string())?;
+        // The program is the file whose version was just asked for.
+        let args = launch_args(
+            &self.state,
+            &path,
+            choice.model.as_deref(),
+            plan.permissions,
+        )?;
+        self.give_credential(id, &path).await?;
         crash_point("credential");
 
         let mut command = agent::command(&program);
@@ -528,6 +542,45 @@ impl Workers {
             warning,
         })
     }
+}
+
+/// The arguments of a Claude Code worker whose credential is in `credential_file`, with
+/// Descant's tools.
+fn launch_args(
+    state: &StateDir,
+    credential_file: &std::path::Path,
+    model: Option<&str>,
+    permissions: descant_domain::score::Permissions,
+) -> Result<Vec<String>, String> {
+    // Absolute, as the daemon sees them: the worker runs in its team's directory. Text, as the
+    // agent's JSON configuration holds them.
+    let utf8 = |what: &str, path: &std::path::Path| {
+        let path = std::path::absolute(path).map_err(|e| format!("{what}: {e}"))?;
+        path.to_str().map(str::to_owned).ok_or_else(|| {
+            format!(
+                "{what} {} is not UTF-8, which Claude Code's MCP configuration needs",
+                path.display()
+            )
+        })
+    };
+    let program = utf8("the descant binary", &descant_program()?)?;
+    let credential_file = utf8("the credential file", credential_file)?;
+    let state_dir = utf8("the state directory", state.root())?;
+    let tools = claude_code::DescantTools {
+        program: &program,
+        credential_file: &credential_file,
+        state_dir: &state_dir,
+    };
+    Ok(claude_code::launch(model, permissions, &tools).args)
+}
+
+/// The `descant` binary a worker runs as its MCP server: this daemon's own, or the one a test
+/// names with `DESCANT_TEST_DESCANT` (the daemon's tests run it inside the test binary).
+fn descant_program() -> Result<std::path::PathBuf, String> {
+    if let Some(program) = crate::test_descant() {
+        return Ok(program);
+    }
+    std::env::current_exe().map_err(|e| format!("finding the descant binary: {e}"))
 }
 
 /// Why a worker's task ends: how its open turn ends, and in words for the team's record.

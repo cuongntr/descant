@@ -70,6 +70,8 @@ pub enum TeamAction<'a> {
         /// The participant id as the caller wrote it.
         participant: u64,
     },
+    /// Learn the team: one's own role, and whom one may message or start.
+    Describe,
 }
 
 /// One participant of a team, as the store holds it.
@@ -107,6 +109,22 @@ pub enum Allowed {
     StartAgain(ParticipantId),
     /// Stop this worker; nothing to do when it is stopped.
     Stop(ParticipantId),
+    /// Answer with what the caller may reach in its team.
+    Describe(Reach),
+}
+
+/// What a participant may reach in its team under the score: the participants and roles it may
+/// message, and the roles it may start. A start may still be refused when a limit is reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reach {
+    /// Its own role.
+    pub role: RoleName,
+    /// The participants it may message, in the order they joined, with their roles.
+    pub participants: Vec<(ParticipantId, RoleName)>,
+    /// The roles it may message.
+    pub may_message: Vec<RoleName>,
+    /// The roles it may start.
+    pub may_start: Vec<RoleName>,
 }
 
 /// Why a call is refused. Each maps to one stable code of the control channel; the words are
@@ -350,6 +368,30 @@ pub fn authorize(
         TeamAction::Stop { participant } => {
             started_by_me(members, me, participant).map(Allowed::Stop)
         }
+        TeamAction::Describe => Ok(Allowed::Describe(reach(score, members, me))),
+    }
+}
+
+/// What `me` may reach: every member of a role it may message (itself excluded), and the
+/// score's roles it may message or start, in the score's order.
+fn reach(score: &Score, members: &[Member], me: &Member) -> Reach {
+    let roles = |allowed: &dyn Fn(&RoleName) -> bool| -> Vec<RoleName> {
+        score
+            .roles()
+            .keys()
+            .filter(|r| allowed(r))
+            .cloned()
+            .collect()
+    };
+    Reach {
+        role: me.role.clone(),
+        participants: members
+            .iter()
+            .filter(|m| m.id != me.id && score.may_message(&me.role, &m.role))
+            .map(|m| (m.id, m.role.clone()))
+            .collect(),
+        may_message: roles(&|r| score.may_message(&me.role, r)),
+        may_start: roles(&|r| score.may_start(&me.role, r)),
     }
 }
 
@@ -511,6 +553,43 @@ mod tests {
             ParticipantId::new(actor),
             TeamAction::Start { role },
         )
+    }
+
+    #[test]
+    fn a_participant_reaches_whom_its_role_may_message_or_start() {
+        let team = [human(), peer(2), peer(3)];
+        let describe = |actor| match authorize(
+            &score(),
+            &team,
+            ParticipantId::new(actor),
+            TeamAction::Describe,
+        ) {
+            Ok(Allowed::Describe(reach)) => reach,
+            other => panic!("{other:?}"),
+        };
+        let of = |ids: &[(u64, &str)]| -> Vec<(ParticipantId, RoleName)> {
+            ids.iter()
+                .map(|(id, role)| (ParticipantId::new(*id), name(role)))
+                .collect()
+        };
+        assert_eq!(
+            describe(2),
+            Reach {
+                role: name("peer"),
+                participants: of(&[(1, "lead"), (3, "peer")]),
+                may_message: vec![name("lead"), name("peer")],
+                may_start: vec![],
+            }
+        );
+        assert_eq!(
+            describe(1),
+            Reach {
+                role: name("lead"),
+                participants: of(&[(2, "peer"), (3, "peer")]),
+                may_message: vec![name("peer")],
+                may_start: vec![name("peer")],
+            }
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 descant-client = { path = "../client" }
 descant-daemon = { path = "../daemon" }
+descant-mcp = { path = "../mcp" }
 descant-protocol = { path = "../protocol" }
 descant-score = { path = "../score" }
 

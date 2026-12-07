@@ -12,14 +12,15 @@ use descant_domain::mail::Body;
 use descant_domain::score::{Permissions, Score};
 use descant_domain::team;
 use descant_protocol::{
-    Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, PROTOCOL_VERSION, Problem,
-    Response, SendArgs, SendResult, Stopping, TeamHealth, TeamSummary, rpc_error,
+    Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail,
+    PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, Stopping,
+    TeamDescription, TeamHealth, TeamSummary, rpc_error,
 };
 use descant_store::{NewMail, RecordKind, Sent, Store, StoreError};
 
-use crate::config;
 use crate::credential;
 use crate::workers::StartPlan;
+use crate::{config, crash_point};
 
 /// What serving a call decided, on the writer's thread. Starting and stopping a worker go
 /// on outside it, in `workers`, and are answered from there.
@@ -115,9 +116,23 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
             ))
         }
         Call::DaemonStop(_) => Ok(Response::result(id, &Stopping {})),
+        Call::Inbox(_) => {
+            let mails = store
+                .human_mail()?
+                .into_iter()
+                .map(|mail| InboxMail {
+                    team: mail.team,
+                    mail: mail.mail.get(),
+                    from: mail.from.get(),
+                    from_role: mail.from_role.to_string(),
+                    body: descant_protocol::MailText::new(mail.body.as_str()),
+                })
+                .collect();
+            Ok(Response::result(id, &Inbox { mails }))
+        }
         Call::Health(_) => unreachable!("`health` is served by `decide`, which adds the agents"),
         Call::TeamFound(found) => found_team(store, id, &found.args),
-        Call::Hello(_) | Call::Send(_) | Call::Start(_) | Call::Stop(_) => {
+        Call::Hello(_) | Call::Send(_) | Call::Start(_) | Call::Stop(_) | Call::TeamDescribe(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }
@@ -251,6 +266,24 @@ fn team_call(
         // A worker that runs already is left running: `workers` decides, since only it knows.
         (Ok(Allowed::StartAgain(worker)), Call::Start(_)) => start_plan(store, id, &rules, worker),
         (Ok(Allowed::Stop(worker)), Call::Stop(_)) => Ok(Served::Stop { id, worker }),
+        (Ok(Allowed::Describe(reach)), Call::TeamDescribe(_)) => answer(Response::result(
+            id,
+            &TeamDescription {
+                team: membership.name.clone(),
+                participant: membership.participant.get(),
+                role: reach.role.to_string(),
+                may_message: reach
+                    .participants
+                    .into_iter()
+                    .map(|(participant, role)| Reachable {
+                        participant: participant.get(),
+                        role: role.to_string(),
+                    })
+                    .collect(),
+                may_message_roles: reach.may_message.iter().map(ToString::to_string).collect(),
+                may_start: reach.may_start.iter().map(ToString::to_string).collect(),
+            },
+        )),
         (Ok(_), _) => {
             unreachable!("`authorize` answers each action with its own allowance")
         }
@@ -309,6 +342,9 @@ fn send_mail(
         }
         Err(e) => return Err(e),
     };
+    // A kill here leaves a mail recorded whose sender never heard of it (AC-001): sending it
+    // again with the same client id finds it.
+    crash_point("send");
     Ok(Response::result(
         id,
         &SendResult {

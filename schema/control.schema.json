@@ -234,6 +234,30 @@
       ],
       "type": "object"
     },
+    "Authenticated_TeamArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Credential": {
       "description": "A participant's credential: 32 random bytes, written as 64 lowercase hex digits.",
       "type": "string"
@@ -424,6 +448,59 @@
       ],
       "type": "object"
     },
+    "Inbox": {
+      "description": "The result of `inbox`.",
+      "properties": {
+        "mails": {
+          "description": "The Human's mail, oldest first.",
+          "items": {
+            "$ref": "#/$defs/InboxMail"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mails"
+      ],
+      "type": "object"
+    },
+    "InboxMail": {
+      "description": "One mail to the Human in [`Inbox`].",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/MailText",
+          "description": "The mail's text."
+        },
+        "from": {
+          "description": "The sender's participant id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from_role": {
+          "description": "The sender's role.",
+          "type": "string"
+        },
+        "mail": {
+          "description": "The mail's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "team": {
+          "description": "The team it was sent in.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "team",
+        "mail",
+        "from",
+        "from_role",
+        "body"
+      ],
+      "type": "object"
+    },
     "JsonRpc": {
       "description": "The `\"jsonrpc\": \"2.0\"` member.",
       "oneOf": [
@@ -453,6 +530,26 @@
       "required": [
         "what",
         "fix"
+      ],
+      "type": "object"
+    },
+    "Reachable": {
+      "description": "A participant in [`TeamDescription`].",
+      "properties": {
+        "participant": {
+          "description": "Its participant id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "description": "Its role.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "participant",
+        "role"
       ],
       "type": "object"
     },
@@ -654,6 +751,40 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "The caller's team: its role, and whom it may message or start. Any participant.\nAnswered with [`TeamDescription`].",
+          "properties": {
+            "method": {
+              "const": "team.describe",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_TeamArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The mail sent to the Human in every team, which stays pending: reading it changes\nnothing. The Human only. Answered with [`Inbox`].",
+          "properties": {
+            "method": {
+              "const": "inbox",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_NoArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -720,6 +851,30 @@
       ],
       "type": "object"
     },
+    "SendParams": {
+      "additionalProperties": false,
+      "description": "The params of the `send` tool.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/MailText",
+          "description": "The mail's text."
+        },
+        "client_id": {
+          "description": "A new identifier of your own for this mail, such as a few random words. Give the same\none again only to retry this mail, which is then recorded once.",
+          "type": "string"
+        },
+        "to": {
+          "description": "The recipient: a participant id, such as the `from` of a mail you were given, or a role\nname that one participant holds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "body",
+        "client_id"
+      ],
+      "type": "object"
+    },
     "SendResult": {
       "description": "The result of `send`.",
       "properties": {
@@ -737,6 +892,20 @@
       "required": [
         "mail",
         "repeated"
+      ],
+      "type": "object"
+    },
+    "StartParams": {
+      "additionalProperties": false,
+      "description": "The params of the `start` tool.",
+      "properties": {
+        "role": {
+          "description": "The role to start a new worker for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
       ],
       "type": "object"
     },
@@ -770,6 +939,55 @@
       "description": "The result of `daemon.stop`: the daemon stops after answering.",
       "type": "object"
     },
+    "TeamDescription": {
+      "description": "The result of `team.describe`: what the caller may reach under the team's score. A start\nmay still be refused when a limit is reached.",
+      "properties": {
+        "may_message": {
+          "description": "The participants the caller may message, in the order they joined.",
+          "items": {
+            "$ref": "#/$defs/Reachable"
+          },
+          "type": "array"
+        },
+        "may_message_roles": {
+          "description": "The roles the caller may message; a role name is a recipient while one participant\nholds it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "may_start": {
+          "description": "The roles the caller may start a worker for.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "participant": {
+          "description": "The caller's participant id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "description": "The caller's role.",
+          "type": "string"
+        },
+        "team": {
+          "description": "The team's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "team",
+        "participant",
+        "role",
+        "may_message",
+        "may_message_roles",
+        "may_start"
+      ],
+      "type": "object"
+    },
     "TeamHealth": {
       "description": "One team in [`Health`].",
       "properties": {
@@ -799,6 +1017,11 @@
       ],
       "type": "object"
     },
+    "TeamParams": {
+      "additionalProperties": false,
+      "description": "The params of the `team` tool: none.",
+      "type": "object"
+    },
     "TeamSummary": {
       "description": "One team in [`DaemonStatus`].",
       "properties": {
@@ -814,6 +1037,30 @@
       "required": [
         "name",
         "score"
+      ],
+      "type": "object"
+    },
+    "ToolError": {
+      "description": "What a refused or failed tool call answers, as JSON in the error's text.",
+      "properties": {
+        "message": {
+          "description": "What went wrong and how to go on, in words.",
+          "type": "string"
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Refusal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The stable reason when the call was refused, the same code the CLI gets; absent when\nthe call failed otherwise."
+        }
+      },
+      "required": [
+        "message"
       ],
       "type": "object"
     }
@@ -844,6 +1091,9 @@
     "hello": {
       "$ref": "#/$defs/HelloResult"
     },
+    "inbox": {
+      "$ref": "#/$defs/Inbox"
+    },
     "send": {
       "$ref": "#/$defs/SendResult"
     },
@@ -853,8 +1103,37 @@
     "stop": {
       "$ref": "#/$defs/StopResult"
     },
+    "team.describe": {
+      "$ref": "#/$defs/TeamDescription"
+    },
     "team.found": {
       "$ref": "#/$defs/FoundResult"
+    }
+  },
+  "x-tool-error": {
+    "$ref": "#/$defs/ToolError"
+  },
+  "x-tools": {
+    "send": {
+      "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id. The team's score decides whom you may message; a refusal says why, with a stable code.",
+      "method": "send",
+      "params": {
+        "$ref": "#/$defs/SendParams"
+      }
+    },
+    "start": {
+      "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to.",
+      "method": "start",
+      "params": {
+        "$ref": "#/$defs/StartParams"
+      }
+    },
+    "team": {
+      "description": "Your team in Descant: your participant id and role, the participants and roles you may send mail to, and the roles you may start a worker for.",
+      "method": "team.describe",
+      "params": {
+        "$ref": "#/$defs/TeamParams"
+      }
     }
   }
 }

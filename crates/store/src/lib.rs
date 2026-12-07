@@ -25,7 +25,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
-pub use read::{Delivery, DeliveryOutcome, OfferedMail, RecordEntry, Team, Worker};
+pub use read::{Delivery, DeliveryOutcome, HumanMail, OfferedMail, RecordEntry, Team, Worker};
 pub use schema::VERSION;
 
 /// The state database.

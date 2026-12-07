@@ -19,6 +19,41 @@ use crate::{Delivery, Launch, Standing, batch_text};
 /// The program, found on the daemon's `PATH`.
 pub const PROGRAM: &str = "claude";
 
+/// The name Descant's MCP server has in a worker's configuration, so that its tools are
+/// `mcp__descant__<tool>`.
+pub const TOOLS_SERVER: &str = "descant";
+
+/// How a worker reaches Descant's tools: `<program> mcp --credential-file <credential_file>`,
+/// with `DESCANT_STATE_DIR` set to `state_dir`, as a stdio MCP server (FEAT-002 design, "Agent
+/// tools"). The file holds the credential; the arguments hold only its path.
+#[derive(Debug, Clone, Copy)]
+pub struct DescantTools<'a> {
+    /// The `descant` binary.
+    pub program: &'a str,
+    /// The worker's credential file.
+    pub credential_file: &'a str,
+    /// The state directory of the daemon that started the worker.
+    pub state_dir: &'a str,
+}
+
+impl DescantTools<'_> {
+    /// The value of `--mcp-config`: Descant's server alone, as JSON.
+    #[must_use]
+    pub fn mcp_config(&self) -> String {
+        json!({
+            "mcpServers": {
+                TOOLS_SERVER: {
+                    "type": "stdio",
+                    "command": self.program,
+                    "args": ["mcp", "--credential-file", self.credential_file],
+                    "env": {"DESCANT_STATE_DIR": self.state_dir},
+                }
+            }
+        })
+        .to_string()
+    }
+}
+
 /// The tools a worker never gets: Claude Code's own sub-agents (REQ-005).
 const SUB_AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
 
@@ -91,11 +126,11 @@ pub fn sub_agent_tools(started: &Started) -> Vec<&str> {
 }
 
 /// The command that starts a Claude Code worker: stream-json both ways, no session kept on disk,
-/// none of the Human's settings, hooks or MCP servers, no sub-agents, and the permission
-/// behaviour the role's score chose. `model` is the Human's choice for the role; without one,
-/// the agent's default is used.
+/// none of the Human's settings, hooks or MCP servers, Descant's tools allowed, no sub-agents,
+/// and the permission behaviour the role's score chose. `model` is the Human's choice for the
+/// role; without one, the agent's default is used.
 #[must_use]
-pub fn launch(model: Option<&str>, permissions: Permissions) -> Launch {
+pub fn launch(model: Option<&str>, permissions: Permissions, tools: &DescantTools<'_>) -> Launch {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -109,11 +144,18 @@ pub fn launch(model: Option<&str>, permissions: Permissions) -> Launch {
         "project",
         "--settings",
         r#"{"disableAllHooks": true}"#,
-        // Only the MCP servers Descant names (WP-011 names its own).
+        // Only the MCP servers Descant names: its own.
         "--strict-mcp-config",
     ]
     .map(str::to_owned)
     .to_vec();
+    // Allowed by the server's name, every tool of it, so a refusing role is never asked.
+    args.extend([
+        "--mcp-config".to_owned(),
+        tools.mcp_config(),
+        "--allowedTools".to_owned(),
+        format!("mcp__{TOOLS_SERVER}"),
+    ]);
     args.extend(["--disallowedTools".to_owned(), SUB_AGENT_TOOLS.join(" ")]);
     match permissions {
         // What would prompt is denied at once, and the turn goes on.

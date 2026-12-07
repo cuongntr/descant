@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use descant_protocol::{
     Authenticated, Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Hello,
-    HelloResult, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request, Response,
-    SendArgs, SendResult, StartArgs, StartResult, StateDir, StopArgs, StopResult, Stopping,
-    UnsafeState,
+    HelloResult, Inbox, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request,
+    Response, SendArgs, SendResult, StartArgs, StartResult, StateDir, StopArgs, StopResult,
+    Stopping, UnsafeState,
 };
 use serde::de::DeserializeOwned;
 
@@ -183,6 +183,15 @@ impl Client {
         self.call(Call::Health(authenticated(credential, NoArgs {})))
     }
 
+    /// `inbox`: the Human's mail, which stays pending.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn inbox(&mut self, credential: &Credential) -> Result<Inbox, ClientError> {
+        self.call(Call::Inbox(authenticated(credential, NoArgs {})))
+    }
+
     /// `daemon.stop`.
     ///
     /// # Errors
@@ -263,9 +272,11 @@ impl Client {
 
         let mut answer = String::new();
         if self.reader.read_line(&mut answer)? == 0 {
-            return Err(ClientError::Protocol(
-                "the daemon closed the connection".into(),
-            ));
+            // A daemon killed while serving the call: the connection failed, as a reset would.
+            return Err(ClientError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the daemon closed the connection before answering",
+            )));
         }
         let response: Response =
             serde_json::from_str(&answer).map_err(|e| ClientError::Protocol(e.to_string()))?;

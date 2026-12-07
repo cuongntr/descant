@@ -115,6 +115,15 @@ pub(crate) fn test_breaking() -> Option<String> {
     None
 }
 
+/// The `descant` binary a test names with `DESCANT_TEST_DESCANT`, for workers' MCP servers;
+/// only in a build with the `test-hooks` feature.
+pub(crate) fn test_descant() -> Option<std::path::PathBuf> {
+    #[cfg(feature = "test-hooks")]
+    return std::env::var_os("DESCANT_TEST_DESCANT").map(std::path::PathBuf::from);
+    #[cfg(not(feature = "test-hooks"))]
+    None
+}
+
 /// Runs the daemon in the calling thread until it is stopped.
 ///
 /// # Errors

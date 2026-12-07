@@ -61,6 +61,15 @@ enum Command {
         /// The worker's participant id.
         participant: u64,
     },
+    /// Show the mail sent to you in every team; reading it changes nothing.
+    Inbox,
+    /// Serve Descant's tools to a coding agent over stdio, as the participant whose credential
+    /// is in the file. The daemon names this command in each worker's configuration.
+    Mcp {
+        /// The participant's credential file.
+        #[arg(long)]
+        credential_file: std::path::PathBuf,
+    },
     /// Send a mail as the Human.
     Send {
         /// The team; may be left out when exactly one team is open.
@@ -139,6 +148,26 @@ fn run(command: Command) -> Result<(), String> {
             DaemonAction::Status => daemon::status(&state),
         },
         Command::Health => health::health(&state),
+        Command::Mcp { credential_file } => {
+            descant_mcp::run(state, credential_file).map_err(|e| e.to_string())
+        }
+        Command::Inbox => {
+            let (mut client, credential) = daemon::as_human(&state)?;
+            let inbox = client.inbox(&credential).map_err(|e| e.to_string())?;
+            if inbox.mails.is_empty() {
+                println!("no mail");
+            }
+            for mail in inbox.mails {
+                println!(
+                    "mail {} in team {}, from participant {} ({}):",
+                    mail.mail, mail.team, mail.from, mail.from_role
+                );
+                for line in mail.body.as_str().lines() {
+                    println!("  {line}");
+                }
+            }
+            Ok(())
+        }
         Command::Team {
             action: TeamAction::Found { score, name },
         } => team::found(&state, &score, name),

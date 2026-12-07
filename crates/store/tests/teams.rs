@@ -4,10 +4,10 @@
 use descant_domain::authorize::{Member, Membership};
 use descant_domain::ids::{ClientId, TurnId};
 use descant_domain::ids::{ParticipantId, ParticipantKind};
-use descant_domain::mail::{Body, Mail};
+use descant_domain::mail::{Body, Mail, MailState};
 use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
-use descant_store::{NewMail, OfferedMail, Process, Sent, Store, Worker};
+use descant_store::{HumanMail, NewMail, OfferedMail, Process, Sent, Store, Worker};
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -171,5 +171,64 @@ fn the_mails_offered_in_a_turn_come_with_their_senders_and_text() {
             redelivered: false,
             body: Body::new("hello"),
         }]
+    );
+}
+
+#[test]
+fn the_humans_mail_is_listed_across_teams_and_stays_pending() {
+    let (_dir, mut store) = store();
+    let (one, human_one) = store
+        .found_team("one", "lead-peer", "s", "lead", "/")
+        .unwrap();
+    let (two, human_two) = store
+        .found_team("two", "lead-peer", "s", "lead", "/")
+        .unwrap();
+    let peer_one = store
+        .add_worker(one, "peer", "claude-code", human_one)
+        .unwrap();
+    let peer_two = store
+        .add_worker(two, "peer", "claude-code", human_two)
+        .unwrap();
+    let mut send = |team, sender, recipient, client_id: &str, body: &str| {
+        let mail = NewMail {
+            team,
+            sender,
+            recipient,
+            client_id: ClientId::new(client_id),
+            body: Body::new(body),
+        };
+        match store.send(&mail).unwrap() {
+            Sent::Recorded(id) | Sent::Repeated(id) => id,
+        }
+    };
+    let first = send(two, peer_two, human_two, "a", "from two");
+    send(one, human_one, peer_one, "b", "to the worker");
+    let second = send(one, peer_one, human_one, "c", "from one");
+
+    let expected = vec![
+        HumanMail {
+            team: "two".into(),
+            mail: first,
+            from: peer_two,
+            from_role: RoleName::new("peer").unwrap(),
+            body: Body::new("from two"),
+        },
+        HumanMail {
+            team: "one".into(),
+            mail: second,
+            from: peer_one,
+            from_role: RoleName::new("peer").unwrap(),
+            body: Body::new("from one"),
+        },
+    ];
+    assert_eq!(store.human_mail().unwrap(), expected);
+    assert_eq!(
+        store.human_mail().unwrap(),
+        expected,
+        "reading changes nothing"
+    );
+    assert_eq!(
+        store.mail(first).unwrap().unwrap().row().state,
+        MailState::Recorded
     );
 }

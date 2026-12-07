@@ -2,14 +2,16 @@
 //!
 //! One JSON Schema (draft 2020-12) document: every type is under `$defs`, where every `$ref`
 //! resolves; the root accepts one line of the channel, a request or a response; `x-results`
-//! names the type of each method's result, for generators of client code.
+//! names the type of each method's result, for generators of client code; `x-tools` gives each
+//! agent tool's description, parameters and the method it calls, and `x-tool-error` what a
+//! refused tool call answers ([`crate::tools`]).
 
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    DaemonStatus, FoundResult, Health, HelloResult, PROTOCOL_VERSION, Request, Response,
-    SendResult, StartResult, StopResult, Stopping,
+    DaemonStatus, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION, Request, Response,
+    SendResult, StartResult, StopResult, Stopping, TeamDescription, tools,
 };
 
 /// The schema document.
@@ -51,7 +53,17 @@ pub fn document() -> Value {
             "stop".to_owned(),
             generator.subschema_for::<StopResult>().to_value(),
         ),
+        (
+            "team.describe".to_owned(),
+            generator.subschema_for::<TeamDescription>().to_value(),
+        ),
+        (
+            "inbox".to_owned(),
+            generator.subschema_for::<Inbox>().to_value(),
+        ),
     ]);
+    let tools = tools::document(&mut generator);
+    let tool_error = generator.subschema_for::<tools::ToolError>().to_value();
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://descant.invalid/schema/control.schema.json",
@@ -60,6 +72,8 @@ pub fn document() -> Value {
         "x-protocol": PROTOCOL_VERSION,
         "anyOf": [request.to_value(), response.to_value()],
         "x-results": results,
+        "x-tools": tools,
+        "x-tool-error": tool_error,
         "$defs": generator.take_definitions(true),
     })
 }

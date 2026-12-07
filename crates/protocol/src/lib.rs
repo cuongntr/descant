@@ -17,6 +17,7 @@
 mod paths;
 pub mod schema;
 mod secret;
+pub mod tools;
 
 use descant_domain::authorize::{self, Action, DaemonAction, TeamAction};
 use schemars::JsonSchema;
@@ -84,6 +85,14 @@ pub enum Call {
     /// [`StopResult`].
     #[serde(rename = "stop")]
     Stop(Authenticated<StopArgs>),
+    /// The caller's team: its role, and whom it may message or start. Any participant.
+    /// Answered with [`TeamDescription`].
+    #[serde(rename = "team.describe")]
+    TeamDescribe(Authenticated<TeamArgs>),
+    /// The mail sent to the Human in every team, which stays pending: reading it changes
+    /// nothing. The Human only. Answered with [`Inbox`].
+    #[serde(rename = "inbox")]
+    Inbox(Authenticated<NoArgs>),
 }
 
 impl Call {
@@ -99,6 +108,8 @@ impl Call {
             Self::Send(_) => "send",
             Self::Start(_) => "start",
             Self::Stop(_) => "stop",
+            Self::TeamDescribe(_) => "team.describe",
+            Self::Inbox(_) => "inbox",
         }
     }
 
@@ -107,7 +118,9 @@ impl Call {
     pub fn action(&self) -> Action<'_> {
         match self {
             Self::Hello(_) => Action::Open,
-            Self::DaemonStatus(_) | Self::Health(_) => Action::Daemon(DaemonAction::Inspect),
+            Self::DaemonStatus(_) | Self::Health(_) | Self::Inbox(_) => {
+                Action::Daemon(DaemonAction::Inspect)
+            }
             Self::DaemonStop(_) => Action::Daemon(DaemonAction::Stop),
             Self::TeamFound(_) => Action::Daemon(DaemonAction::FoundTeam),
             Self::Send(call) => Action::Team {
@@ -129,6 +142,10 @@ impl Call {
                     participant: call.args.participant,
                 },
             },
+            Self::TeamDescribe(call) => Action::Team {
+                team: call.args.team.as_deref(),
+                action: TeamAction::Describe,
+            },
         }
     }
 
@@ -137,13 +154,15 @@ impl Call {
     pub fn credential(&self) -> Option<&Credential> {
         match self {
             Self::Hello(_) => None,
-            Self::DaemonStatus(call) | Self::DaemonStop(call) | Self::Health(call) => {
-                call.credential.as_ref()
-            }
+            Self::DaemonStatus(call)
+            | Self::DaemonStop(call)
+            | Self::Health(call)
+            | Self::Inbox(call) => call.credential.as_ref(),
             Self::TeamFound(call) => call.credential.as_ref(),
             Self::Send(call) => call.credential.as_ref(),
             Self::Start(call) => call.credential.as_ref(),
             Self::Stop(call) => call.credential.as_ref(),
+            Self::TeamDescribe(call) => call.credential.as_ref(),
         }
     }
 }
@@ -226,6 +245,64 @@ pub struct StopArgs {
     pub team: Option<String>,
     /// The worker to stop.
     pub participant: u64,
+}
+
+/// The params of `team.describe`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TeamArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+}
+
+/// The result of `team.describe`: what the caller may reach under the team's score. A start
+/// may still be refused when a limit is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamDescription {
+    /// The team's name.
+    pub team: String,
+    /// The caller's participant id.
+    pub participant: u64,
+    /// The caller's role.
+    pub role: String,
+    /// The participants the caller may message, in the order they joined.
+    pub may_message: Vec<Reachable>,
+    /// The roles the caller may message; a role name is a recipient while one participant
+    /// holds it.
+    pub may_message_roles: Vec<String>,
+    /// The roles the caller may start a worker for.
+    pub may_start: Vec<String>,
+}
+
+/// A participant in [`TeamDescription`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Reachable {
+    /// Its participant id.
+    pub participant: u64,
+    /// Its role.
+    pub role: String,
+}
+
+/// The result of `inbox`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Inbox {
+    /// The Human's mail, oldest first.
+    pub mails: Vec<InboxMail>,
+}
+
+/// One mail to the Human in [`Inbox`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboxMail {
+    /// The team it was sent in.
+    pub team: String,
+    /// The mail's id.
+    pub mail: u64,
+    /// The sender's participant id.
+    pub from: u64,
+    /// The sender's role.
+    pub from_role: String,
+    /// The mail's text.
+    pub body: MailText,
 }
 
 /// The result of `stop`: the worker's process has ended, and its open turn with it.
