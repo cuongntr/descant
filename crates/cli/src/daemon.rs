@@ -56,6 +56,12 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
         .open(&log_path)
         .map_err(|e| format!("opening {}: {e}", log_path.display()))?;
     let from = log.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    // The downgrade notice comes before the daemon starts, so before it migrates (REQ-042). A
+    // database it cannot read, or a newer one, is for the daemon to refuse.
+    let shown = descant_daemon::upgrade_notice(state).ok().flatten();
+    if let Some(notice) = &shown {
+        eprintln!("notice: {notice}");
+    }
     let exe = std::env::current_exe().map_err(|e| format!("finding the descant binary: {e}"))?;
     let mut child = Command::new(exe)
         .args(["daemon", "run"])
@@ -70,13 +76,15 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
     let deadline = Instant::now() + WAIT;
     loop {
         if let Ok(client) = Client::connect(state, "cli") {
-            // What the daemon said the Human must know as it started, such as the downgrade
-            // notice before an upgrade of its database.
+            // What else the daemon said the Human must know as it started, such as where the
+            // copy of the database is.
             let mut said = String::new();
             let _ = log.seek(SeekFrom::Start(from));
             let _ = log.read_to_string(&mut said);
             for notice in notices(&said) {
-                eprintln!("notice: {notice}");
+                if shown.as_deref() != Some(notice) {
+                    eprintln!("notice: {notice}");
+                }
             }
             println!(
                 "the daemon is running (descant {})",

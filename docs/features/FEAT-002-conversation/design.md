@@ -520,14 +520,18 @@ data and which any later connection rebuilds. The owner accepted this guarantee 
 over copying the file to check it. A file without a WAL, as every clean stop leaves it, holds
 every commit in itself and is read as immutable, so nothing at all appears beside it.
 
-Before an upgrade (FEAT-002/WP-003) the daemon, as the only process with the state directory open, copies the database with what
-its WAL holds (`VACUUM INTO`) to `descant.db.v<version>-<milliseconds>.bak` beside it, a new file
-of mode 0600 that never replaces another; a copy that cannot be made stops the start, with the
-file unchanged. Then it writes the downgrade notice to its log, which `descant daemon start`
-shows: the versions, that an older Descant refuses the upgraded file, and how to put the copy
-back. Only then do the migrations run, in one transaction. A test-only migration, read from the
-file `DESCANT_TEST_MIGRATION` names in a build with the `test-hooks` feature, stands for a later
-release's (AC-017).
+Before an upgrade (FEAT-002/WP-003), `descant daemon start` reads the database's version
+without changing it and shows the downgrade notice: the versions, that an older Descant refuses
+the upgraded file, and that a copy is kept. Only then does it start the daemon. The daemon, as
+the only process with the state directory open, copies the database with what its WAL holds
+(`VACUUM INTO`) to `descant.db.v<version>-<milliseconds>.bak` beside it, a new file of mode 0600
+that never replaces another; a copy that cannot be made stops the start, with the file
+unchanged. Then it writes the notice to its log, with where the copy is and how to put it back,
+which `descant daemon start` passes on. Only then do the migrations run, in one transaction. A
+daemon started another way (`descant daemon run`) gives the notice in its log alone. In a build
+with the `test-hooks` feature, a test-only migration, read from the file
+`DESCANT_TEST_MIGRATION` names, stands for a later release's, and
+`DESCANT_TEST_HOLD_MIGRATION` holds the daemon before it migrates (AC-017).
 
 ## Security
 

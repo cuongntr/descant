@@ -1,0 +1,130 @@
+//! AC-017 as the Human sees it (FEAT-002/WP-003): `descant daemon start` shows the downgrade
+//! notice while the database is still exactly as version 1 left it, and only then does the
+//! daemon migrate; a database newer than the binary is refused. The upgrade is to a test-only
+//! version 2 (`DESCANT_TEST_MIGRATION`), and the daemon is held before it migrates
+//! (`DESCANT_TEST_HOLD_MIGRATION`) so that the test can look at the database meanwhile.
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+mod common;
+
+use common::{Home, stderr};
+
+const VERSION_2: &str = "CREATE TABLE test_v2 (id INTEGER PRIMARY KEY) STRICT;";
+
+/// Every file of the database, by name, byte for byte.
+fn database_files(state: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(state)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("descant.db"))
+        .filter(|e| !e.file_name().to_string_lossy().ends_with(".bak"))
+        // The shared-memory index holds no data (FEAT-002 design, "Data model and migration").
+        .filter(|e| !e.file_name().to_string_lossy().ends_with("-shm"))
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name, std::fs::read(e.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn backups(state: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(state)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "bak"))
+        .collect()
+}
+
+fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_notice_is_shown_before_the_database_changes() {
+    let home = Home::new();
+    home.ok(&["daemon", "start"]);
+    home.ok(&["daemon", "stop"]);
+    let version_1 = database_files(&home.state);
+    assert_eq!(version_1.len(), 1, "a clean stop leaves the file alone");
+
+    let scratch = tempfile::tempdir().unwrap();
+    let migration = scratch.path().join("0002.sql");
+    std::fs::write(&migration, VERSION_2).unwrap();
+    let release = scratch.path().join("release");
+    let mut start = Command::new(env!("CARGO_BIN_EXE_descant"))
+        .args(["daemon", "start"])
+        .env("DESCANT_STATE_DIR", &home.state)
+        .env("PATH", home.path())
+        .env("DESCANT_TEST_MIGRATION", &migration)
+        .env("DESCANT_TEST_HOLD_MIGRATION", &release)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(start.stderr.take().unwrap());
+    let mut first = String::new();
+    said.read_line(&mut first).unwrap();
+    assert!(
+        first.starts_with("notice: upgrading the state database"),
+        "{first}"
+    );
+    assert!(first.contains("from version 1 to 2"), "{first}");
+    assert!(first.contains("cannot be downgraded"), "{first}");
+
+    // The daemon has made its copy and holds before migrating: the notice is out, and the
+    // database is still version 1's, byte for byte.
+    eventually("the copy", || backups(&home.state).len() == 1);
+    assert_eq!(database_files(&home.state), version_1);
+
+    std::fs::write(&release, "").unwrap();
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut said, &mut rest).unwrap();
+    let out = start.wait_with_output().unwrap();
+    assert!(out.status.success(), "{first}{rest}");
+    let copy = backups(&home.state).remove(0);
+    assert!(
+        rest.contains(&format!(
+            "notice: the copy at version 1 is {}",
+            copy.display()
+        )),
+        "{rest}"
+    );
+    assert_eq!(
+        rest.matches("upgrading the state database").count(),
+        0,
+        "{rest}"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("the daemon is running"));
+    home.ok(&["daemon", "stop"]);
+    assert_ne!(database_files(&home.state), version_1, "migrated");
+
+    // The binary at version 1 refuses the upgraded file, and says why.
+    let upgraded = database_files(&home.state);
+    let refused = home.refused(&["daemon", "start"]);
+    assert!(refused.contains("newer"), "{refused}");
+    assert!(!refused.contains("notice:"), "{refused}");
+    assert_eq!(database_files(&home.state), upgraded);
+}
+
+/// A start with nothing to upgrade shows no notice.
+#[test]
+fn a_current_database_needs_no_notice() {
+    let home = Home::new();
+    home.ok(&["daemon", "start"]);
+    home.ok(&["daemon", "stop"]);
+    let out = home.descant(&["daemon", "start"]);
+    assert!(out.status.success());
+    assert!(!stderr(&out).contains("notice:"), "{}", stderr(&out));
+    home.ok(&["daemon", "stop"]);
+    assert_eq!(backups(&home.state), Vec::<PathBuf>::new());
+}

@@ -19,7 +19,13 @@ descant-mcp = { path = "../mcp" }
 descant-protocol = { path = "../protocol" }
 descant-score = { path = "../score" }
 
+[features]
+# Hooks for the tests of the daemon this binary runs; see `descant-daemon`'s feature.
+test-hooks = ["descant-daemon/test-hooks"]
+
 [dev-dependencies]
+# Its own tests run the binary built with the hooks.
+descant-cli = { path = ".", features = ["test-hooks"] }
 serde_json = "1"
 tempfile = "3"
 

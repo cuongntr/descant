@@ -137,6 +137,31 @@ pub(crate) fn test_schema() -> Option<descant_store::Schema> {
     None
 }
 
+/// Waits, after the notice and before the migrations, until the file a test names with
+/// `DESCANT_TEST_HOLD_MIGRATION` exists, so that the test can look at the database while the
+/// notice is shown; only in a build with the `test-hooks` feature.
+pub(crate) fn test_hold_migration() {
+    #[cfg(feature = "test-hooks")]
+    if let Some(file) = std::env::var_os("DESCANT_TEST_HOLD_MIGRATION") {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !std::path::Path::new(&file).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+/// The downgrade notice the daemon of `state` would give as it starts, read without changing
+/// anything: none when its database is new or current. `descant daemon start` shows it before
+/// it starts the daemon, which backs the database up, gives the notice again with where the
+/// copy is, and only then migrates.
+///
+/// # Errors
+///
+/// [`DaemonError::Store`] when the database cannot be read, or is newer than this binary.
+pub fn upgrade_notice(state: &StateDir) -> Result<Option<String>, DaemonError> {
+    state::pending_notice(state)
+}
+
 /// Runs the daemon in the calling thread until it is stopped.
 ///
 /// # Errors

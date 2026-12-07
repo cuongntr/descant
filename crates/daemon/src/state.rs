@@ -46,16 +46,22 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     // SQLite gives the -wal and -shm files the database file's permissions, so creating it
     // private first keeps all three private.
     create_private(&database)?;
-    let schema = crate::test_schema().unwrap_or_else(Schema::shipped);
+    let schema = schema();
     // A newer file is refused here untouched; an older one is copied before the notice, and
-    // the notice comes before the migrations (REQ-042).
+    // the notice comes before the migrations (REQ-042). `descant daemon start` has shown the
+    // notice already, before starting this daemon.
     if let Some(upgrade) = Store::upgrade(&database, &schema)? {
         let backup = backup_path(state, upgrade.from);
         Store::back_up(&database, &backup)?;
         eprintln!(
             "descant daemon: notice: {}",
-            upgrade_notice(upgrade, &backup, &database)
+            upgrade_notice(upgrade, &database)
         );
+        eprintln!(
+            "descant daemon: notice: {}",
+            going_back(upgrade, &backup, &database)
+        );
+        crate::test_hold_migration();
     }
     let mut store = Store::open_with(&database, &schema)?;
     let human = credential::human(&state.human_credential(), &mut store)?;
@@ -74,16 +80,37 @@ fn backup_path(state: &StateDir, version: i64) -> PathBuf {
     state.root().join(name)
 }
 
-/// The downgrade notice: what is about to happen, that it cannot be undone by an older
-/// Descant, and how to go back with the copy.
-fn upgrade_notice(upgrade: Upgrade, backup: &Path, database: &Path) -> String {
+/// The migrations this daemon brings its database to: the shipped ones, or in a test of an
+/// upgrade, those and the test's.
+fn schema() -> Schema {
+    crate::test_schema().unwrap_or_else(Schema::shipped)
+}
+
+/// The downgrade notice the daemon of `state` would give as it starts, without changing
+/// anything: none when its database needs no upgrade.
+pub(crate) fn pending_notice(state: &StateDir) -> Result<Option<String>, DaemonError> {
+    let database = state.database();
+    Ok(Store::upgrade(&database, &schema())?.map(|upgrade| upgrade_notice(upgrade, &database)))
+}
+
+/// The downgrade notice: what is about to happen, and that an older Descant cannot undo it.
+fn upgrade_notice(upgrade: Upgrade, database: &Path) -> String {
     format!(
-        "upgrading the state database from version {from} to {to}. Descant cannot be \
-         downgraded: an older Descant refuses a database this one has upgraded. A copy at \
-         version {from} is at {backup}; to go back to an older Descant, stop the daemon, remove \
-         {database} and its -wal and -shm files, and put the copy in its place.",
+        "upgrading the state database {database} from version {from} to {to}. Descant cannot \
+         be downgraded: an older Descant refuses a database this one has upgraded. A copy at \
+         version {from} is kept beside it.",
         from = upgrade.from,
         to = upgrade.to,
+        database = database.display(),
+    )
+}
+
+/// Where the copy is, and how to go back to an older Descant with it.
+fn going_back(upgrade: Upgrade, backup: &Path, database: &Path) -> String {
+    format!(
+        "the copy at version {from} is {backup}; to go back to an older Descant, stop the \
+         daemon, remove {database} and its -wal and -shm files, and put the copy in its place.",
+        from = upgrade.from,
         backup = backup.display(),
         database = database.display(),
     )

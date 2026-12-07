@@ -95,16 +95,20 @@ fn state_at_version_1_is_backed_up_and_told_of_before_it_is_brought_to_version_2
         .filter(|i| lines[*i].contains("serving on"))
         .collect();
     assert_eq!(serving.len(), 2, "{said}");
-    assert!(serving[0] < notice && notice < serving[1], "{said}");
+    assert!(serving[0] < notice && notice + 1 < serving[1], "{said}");
+    let notice_at = notice;
     let notice = lines[notice];
     assert!(notice.contains("from version 1 to 2"), "{notice}");
     assert!(notice.contains("cannot be downgraded"), "{notice}");
     let copies = backups(&state);
     assert_eq!(copies.len(), 1, "{copies:?}");
-    assert!(
-        notice.contains(&copies[0].display().to_string()),
-        "{notice}"
+    let going_back = format!(
+        "descant daemon: notice: the copy at version 1 is {}; to go back to an older Descant, \
+         stop the daemon, remove {} and its -wal and -shm files, and put the copy in its place.",
+        copies[0].display(),
+        state.database().display()
     );
+    assert_eq!(lines[notice_at + 1], going_back, "{said}");
     assert_eq!(
         std::fs::metadata(&copies[0]).unwrap().permissions().mode() & 0o777,
         0o600
@@ -122,7 +126,7 @@ fn state_at_version_1_is_backed_up_and_told_of_before_it_is_brought_to_version_2
     let daemon = Daemon::start_with(&state, &upgrade);
     drop(daemon);
     assert_eq!(backups(&state), copies);
-    assert_eq!(log(&state).matches(": notice: ").count(), 1);
+    assert_eq!(log(&state).matches(": notice: ").count(), 2);
 
     // A daemon at version 1 refuses the file before it opens it, and leaves it as it was.
     let before = files(&state);

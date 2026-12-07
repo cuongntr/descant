@@ -10,7 +10,9 @@ publish.workspace = true
 [features]
 # Lets a test kill the daemon right after a step of delivery (`DESCANT_CRASH_AFTER`), or list a
 # version of Claude Code as breaking (`DESCANT_TEST_BREAKING`), or shorten the wait for its version
-# (`DESCANT_TEST_VERSION_WAIT_MS`); never in a release build.
+# (`DESCANT_TEST_VERSION_WAIT_MS`), or name the `descant` its workers run as their tools
+# (`DESCANT_TEST_DESCANT`), or add a migration (`DESCANT_TEST_MIGRATION`) and hold the daemon
+# before it runs (`DESCANT_TEST_HOLD_MIGRATION`); never in a release build.
 test-hooks = []
 
 [dependencies]
