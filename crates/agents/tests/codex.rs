@@ -161,16 +161,18 @@ fn a_completed_turn_settles_its_batch_as_completed() {
     );
 }
 
-/// The recorded completion, forged to `failed`: the batch is given again.
+/// The recorded completion, forged to `failed`: the turn ends unfinished, and the next batch,
+/// the same mail given again among it, may be given.
 #[test]
-fn a_failed_turn_gives_its_batch_again() {
+fn a_failed_turn_ends_unfinished_and_the_next_batch_may_be_given() {
     let forged = transcript("completed").replace(
         "\"status\":\"completed\",\"error\":null",
         "\"status\":\"failed\",\"error\":{\"message\":\"usage limit\"}",
     );
     assert_ne!(forged, transcript("completed"));
-    let seen = replay(&forged, Permissions::Refuse, 1);
+    let seen = replay(&forged, Permissions::Refuse, 2);
     assert_eq!(seen.settled, [FAILED]);
+    assert_eq!(seen.written.len(), 2);
 }
 
 #[test]
@@ -181,9 +183,10 @@ fn two_turns_in_one_thread_each_settle_their_own_batch() {
 }
 
 #[test]
-fn an_interrupted_turn_gives_its_batch_again() {
-    let seen = replay(&transcript("interrupted"), Permissions::Refuse, 1);
+fn an_interrupted_turn_ends_unfinished_and_the_next_batch_may_be_given() {
+    let seen = replay(&transcript("interrupted"), Permissions::Refuse, 2);
     assert_eq!(seen.settled, [INTERRUPTED]);
+    assert_eq!(seen.written.len(), 2);
 }
 
 #[test]
@@ -225,9 +228,20 @@ fn a_declined_approval_is_answered_reported_and_the_turn_completes() {
 /// An allowing role is never asked: the command runs and the turn completes.
 #[test]
 fn an_allowed_command_runs_without_asking() {
-    let seen = replay(&transcript("command-allow"), Permissions::Allow, 1);
+    let recorded = transcript("command-allow");
+    let seen = replay(&recorded, Permissions::Allow, 1);
     assert_eq!(seen.settled, [Settled::Completed]);
     assert_eq!(seen.refused, Vec::<String>::new());
+    let ran = recorded.lines().any(|line| {
+        let message: Value = serde_json::from_str(line).unwrap();
+        let item = &message["params"]["item"];
+        message["method"] == "item/completed"
+            && item["type"] == "commandExecution"
+            && item["status"] == "completed"
+            && item["exitCode"] == 0
+    });
+    assert!(ran, "the command ran");
+    assert!(!recorded.contains("requestApproval"));
 }
 
 /// `turn/start` answered with an error: nothing is bound, so the turn ends unfinished.
@@ -310,8 +324,11 @@ fn the_session_asks_in_order_with_the_roles_permission_behaviour() {
         assert_eq!(written[3]["method"], "mcpServerStatus/list");
         assert_eq!(written[3]["params"]["threadId"], session.thread().unwrap());
     }
-    let (session, _) = Session::new("/work/repo", Some("gpt-6-luna"), Permissions::Refuse);
-    drop(session);
+    // The Human's model for the role goes with the thread.
+    let mut session = session(Permissions::Refuse);
+    let line = transcript("completed").lines().next().unwrap().to_owned();
+    let thread_start: Value = serde_json::from_str(&session.read(&line).replies[1]).unwrap();
+    assert_eq!(thread_start["params"]["model"], "gpt-6-luna");
 }
 
 /// A started session, as the `completed` recording starts it, to forge messages against.
@@ -400,10 +417,18 @@ fn forged_ends_complete_only_as_completed_with_no_error() {
             view(Some("t"), Outcome::Failed),
         ),
         (json!({"id": "t"}), view(Some("t"), Outcome::Failed)),
-        (json!({"status": "completed"}), view(None, Outcome::Failed)),
+        // An end of the thread that names no turn ends the open one, never as completed.
+        (
+            json!({"status": "completed"}),
+            view(Some("t"), Outcome::Failed),
+        ),
         (
             json!({"id": 7, "status": "completed"}),
-            view(None, Outcome::Failed),
+            view(Some("t"), Outcome::Failed),
+        ),
+        (
+            json!({"id": "", "status": "completed"}),
+            view(Some("t"), Outcome::Failed),
         ),
     ];
     for (turn, expected) in cases {
@@ -412,6 +437,8 @@ fn forged_ends_complete_only_as_completed_with_no_error() {
         answer_turn_start(&mut session, "t");
         let events = session.read(&completed(&thread, &turn)).events;
         assert_eq!(ended(&events), [expected], "{turn}");
+        // Each of them ends the turn: the next batch may be given.
+        assert!(deliver(&mut session).is_ok(), "{turn}");
     }
 }
 
@@ -468,6 +495,11 @@ fn an_end_with_no_turn_open_is_reported_and_settles_nothing() {
         ))
         .events;
     assert_eq!(ended(&events), [view(Some("t"), Outcome::Completed)]);
+    // One that names no turn, with none open, names none.
+    let events = session
+        .read(&completed(&thread, &json!({"status": "completed"})))
+        .events;
+    assert_eq!(ended(&events), [view(None, Outcome::Failed)]);
     // The recorded end of a turn no batch was given to.
     let seen = replay(&transcript("completed"), Permissions::Refuse, 0);
     assert_eq!(seen.settled, [Settled::Stray]);
@@ -502,6 +534,47 @@ fn an_end_read_before_its_bind_is_given_after_it() {
     assert_eq!(events[0], Event::Bound(AgentTurnId::new("t")));
     assert_eq!(ended(&events[1..]), [view(Some("t"), Outcome::Completed)]);
     assert!(deliver(&mut session).is_ok());
+}
+
+/// Several ends read before the bind are each given out after it, in order: the turn's own
+/// end is not lost behind a duplicate or another turn's.
+#[test]
+fn every_end_read_before_the_bind_is_given_after_it_in_order() {
+    for order in [["t", "other"], ["other", "t"], ["t", "t"]] {
+        let (mut session, thread) = started();
+        deliver(&mut session).unwrap();
+        for id in order {
+            let early = completed(&thread, &json!({"id": id, "status": "completed"}));
+            assert_eq!(session.read(&early).events, [Event::Other]);
+        }
+        let events = answer_turn_start(&mut session, "t");
+        assert_eq!(
+            ended(&events[1..]),
+            order.map(|id| view(Some(id), Outcome::Completed)),
+            "{order:?}"
+        );
+        assert!(deliver(&mut session).is_ok(), "{order:?}");
+    }
+}
+
+/// A turn id an earlier turn had binds nothing, so that a late end of the earlier turn cannot
+/// settle the new one.
+#[test]
+fn a_turn_id_given_twice_binds_nothing_the_second_time() {
+    let (mut session, thread) = started();
+    deliver(&mut session).unwrap();
+    answer_turn_start(&mut session, "t");
+    session.read(&completed(
+        &thread,
+        &json!({"id": "t", "status": "completed"}),
+    ));
+    deliver(&mut session).unwrap();
+    let again = json!({"id": 6, "result": {"turn": {"id": "t", "status": "inProgress"}}});
+    let events = session.read(&again.to_string()).events;
+    assert!(
+        matches!(&events[..], [Event::NotBound(why)] if why.contains("earlier turn")),
+        "{events:?}"
+    );
 }
 
 /// `turn/start` answered with an error or without a turn id binds nothing.
@@ -564,6 +637,83 @@ fn a_session_that_cannot_start_says_why() {
             "{answer}: {events:?}"
         );
         assert_eq!(deliver(&mut session), Err(NotReady::Starting));
+    }
+}
+
+/// A check that fails ends the start for good: the other check answered afterwards does not
+/// start the session.
+#[test]
+fn a_failed_check_is_not_undone_by_the_other() {
+    let recorded = transcript("completed");
+    let lines: Vec<&str> = recorded.lines().collect();
+    let mut session = session(Permissions::Refuse);
+    let mut events = Vec::new();
+    for line in &lines[..3] {
+        events.extend(session.read(line).events);
+    }
+    let failed = json!({"id": 4, "error": {"code": 1, "message": "no list"}});
+    events.extend(session.read(&failed.to_string()).events);
+    for line in &lines[3..] {
+        let message: Value = serde_json::from_str(line).unwrap();
+        if message["id"] != 4 {
+            events.extend(session.read(line).events);
+        }
+    }
+    assert!(
+        events.iter().any(|e| matches!(e, Event::NotStarted(_))),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Started(_))),
+        "{events:?}"
+    );
+    assert_eq!(deliver(&mut session), Err(NotReady::Starting));
+}
+
+/// A server list that is not as Codex gives it cannot be checked, so the worker is refused.
+#[test]
+fn a_server_list_that_cannot_be_read_is_refused() {
+    let descant = json!({"name": "descant", "runtimeStatus": "connected", "tools": ["send"]});
+    for (answer, says) in [
+        (json!({}), "gave no list"),
+        (json!({"data": "none"}), "gave no list"),
+        (
+            json!({"data": [descant], "nextCursor": "2"}),
+            "only part of the list",
+        ),
+        (
+            json!({"data": [descant, {"name": "x", "runtimeStatus": "disabled"}]}),
+            "without a name or tools",
+        ),
+        (
+            json!({"data": [descant, {"runtimeStatus": "disabled", "tools": []}]}),
+            "without a name or tools",
+        ),
+        (
+            json!({"data": [descant, {"name": "x", "runtimeStatus": "disabled", "tools": 3}]}),
+            "without a name or tools",
+        ),
+    ] {
+        let mut session = session(Permissions::Refuse);
+        let mut started = None;
+        for line in transcript("completed").lines() {
+            let message: Value = serde_json::from_str(line).unwrap();
+            let line = if message["id"] == 4 {
+                json!({"id": 4, "result": answer}).to_string()
+            } else {
+                line.to_owned()
+            };
+            for event in session.read(&line).events {
+                if let Event::Started(s) = event {
+                    started = Some(s);
+                }
+            }
+        }
+        let found = codex::refusals(&started.unwrap(), &TOOLS);
+        assert!(
+            found.iter().any(|w| w.contains(says)),
+            "{answer}: {found:?}"
+        );
     }
 }
 
@@ -724,6 +874,26 @@ fn a_worker_not_as_launched_is_refused_at_start() {
         &|s| s.descant_server.as_mut().unwrap()["env"]["OTHER"] = "1".into(),
         "`descant` is not the one",
     );
+    one(
+        &|s| s.descant_server.as_mut().unwrap()["enabled_tools"] = json!(["send"]),
+        "`descant` is not the one",
+    );
+    one(
+        &|s| s.descant_server.as_mut().unwrap()["default_tools_approval_mode"] = "prompt".into(),
+        "`descant` is not the one",
+    );
+    one(
+        &|s| s.servers.retain(|server| server.name != "descant"),
+        "`descant` is not listed",
+    );
+    one(
+        &|s| {
+            for server in &mut s.servers {
+                server.runtime_status = Some("failed".into());
+            }
+        },
+        "`descant` is failed",
+    );
 }
 
 #[test]
@@ -752,28 +922,51 @@ fn the_launch_disables_the_humans_servers_and_names_descants() {
             "mcp_servers.\"my server\".enabled=false",
             "mcp_servers.descant.enabled=true",
             "mcp_servers.descant.command=\"/work/bin/descant\"",
-            "mcp_servers.descant.args=[\"mcp\",\"--credential-file\",\"/work/state/workers/7.credential\"]",
+            "mcp_servers.descant.args=[\"mcp\", \"--credential-file\", \"/work/state/workers/7.credential\"]",
             "mcp_servers.descant.env={DESCANT_STATE_DIR = \"/work/state\"}",
             "mcp_servers.descant.default_tools_approval_mode=\"approve\"",
         ]
     );
 }
 
-/// A path with a quote, a backslash or a control character is still one TOML string.
+/// A path or a server name with a quote, a backslash or any control character, DEL included,
+/// is still one TOML string, read back as it was.
 #[test]
-fn paths_are_given_as_toml_strings() {
+fn paths_and_names_are_given_as_toml_strings() {
+    let odd = "/a \"b\"\\c\td\u{0}\u{1}\u{1f}\u{7f}\u{85}\né";
     let tools = DescantTools {
-        program: "/a \"b\"\\c\td",
-        credential_file: "/x",
-        state_dir: "/y",
+        program: odd,
+        credential_file: odd,
+        state_dir: odd,
     };
-    let args = codex::launch(&tools, &[]).args;
-    let command = args
-        .iter()
-        .find_map(|a| a.strip_prefix("mcp_servers.descant.command="))
-        .unwrap();
-    let parsed: toml_edit::Document<String> = format!("v = {command}").parse().unwrap();
-    assert_eq!(parsed["v"].as_str(), Some(tools.program));
+    let args = codex::launch(&tools, &[odd.to_owned()]).args;
+    let mut checked = 0;
+    for setting in args.iter().filter(|a| a.contains('=')) {
+        let (key, value) = setting.split_once('=').unwrap();
+        let parsed: toml_edit::Document<String> = format!("{key} = {value}")
+            .parse()
+            .unwrap_or_else(|e| panic!("{setting}: {e}"));
+        if key.starts_with("mcp_servers.\"") {
+            let servers = parsed["mcp_servers"].as_table().unwrap();
+            assert_eq!(servers.iter().next().unwrap().0, odd);
+            checked += 1;
+        }
+        let read = match key {
+            "mcp_servers.descant.command" => parsed["mcp_servers"]["descant"]["command"].as_str(),
+            "mcp_servers.descant.args" => parsed["mcp_servers"]["descant"]["args"]
+                .as_array()
+                .and_then(|a| a.get(2))
+                .and_then(|v| v.as_str()),
+            "mcp_servers.descant.env" => parsed["mcp_servers"]["descant"]["env"]
+                .as_inline_table()
+                .and_then(|t| t.get("DESCANT_STATE_DIR"))
+                .and_then(|v| v.as_str()),
+            _ => continue,
+        };
+        assert_eq!(read, Some(odd), "{setting}");
+        checked += 1;
+    }
+    assert_eq!(checked, 4);
 }
 
 #[test]

@@ -3,6 +3,7 @@
     cargo build -p descant-cli   # the `descant` binary the worker runs as its MCP server
     python3 record.py            # every scenario
     python3 record.py completed  # one
+    python3 record.py --rescrub  # only what is cut and replaced, again, on the recordings
 
 It calls the model provider through the Human's own Codex login, in the Human's own CODEX_HOME,
 with the worker's launch arguments of `crates/agents/src/codex.rs`, in a throwaway Git
@@ -191,6 +192,13 @@ def run(scenario, repo, state, credential):
     return worker.lines
 
 
+def servers(configured):
+    """Descant's entry whole, since the recorder wrote it; of any other, whether it is enabled:
+    the rest of a server the Human configured may hold its URLs, keys or environment."""
+    return {name: (entry if name == "descant" else {"enabled": entry.get("enabled")})
+            for name, entry in configured.items()}
+
+
 def cut(message):
     """The fields Descant reads of the answers that say much more."""
     result = message.get("result")
@@ -205,7 +213,7 @@ def cut(message):
             "features": {k: config.get("features", {}).get(k)
                          for k in ("hooks", "apps", "multi_agent_v2")},
             "agents": {"enabled": config.get("agents", {}).get("enabled")},
-            "mcp_servers": config.get("mcp_servers"),
+            "mcp_servers": servers(config.get("mcp_servers") or {}),
         }}
     elif message.get("id") == 4 and isinstance(result, dict):
         message["result"] = {"data": [{"name": s.get("name"),
@@ -225,6 +233,9 @@ def scrub(lines, replace):
             continue
         message.pop("emittedAtMs", None)
         text = json.dumps(cut(message), ensure_ascii=False, separators=(",", ":"))
+        # The machine's process ids and the Human's shell.
+        text = re.sub(r'"processId":"[0-9]+"', '"processId":"1"', text)
+        text = re.sub(r'/bin/[a-z]+ -lc', "/bin/sh -lc", text)
         for real, shown in replace:
             text = text.replace(real, shown)
         text = re.sub(r"/(home|Users)/[^/\"]+", "/home/user", text)
@@ -232,7 +243,20 @@ def scrub(lines, replace):
     return kept
 
 
+def rescrub():
+    """Applies `scrub` again to the committed recordings, without recording."""
+    for name in sorted(os.listdir(HERE)):
+        if name.endswith(".jsonl"):
+            path = os.path.join(HERE, name)
+            with open(path) as f:
+                lines = f.readlines()
+            with open(path, "w") as out:
+                out.writelines(scrub(lines, []))
+
+
 def main():
+    if sys.argv[1:] == ["--rescrub"]:
+        return rescrub()
     scenarios = sys.argv[1:] or ["human-server-disabled", "turn-start-refused", "completed",
                                  "two-turns", "interrupted", "approval-declined",
                                  "command-allow", "process-ended"]

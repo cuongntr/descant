@@ -12,7 +12,8 @@
 //! carries them. A batch is bound to the `turn.id` of its `turn/start` answer, and only a
 //! `turn/completed` of the session's thread naming that id settles it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use descant_domain::ids::AgentTurnId;
 use descant_domain::score::Permissions;
@@ -106,10 +107,10 @@ pub fn launch(tools: &DescantTools<'_>, human_servers: &[String]) -> Launch {
     let server = format!("mcp_servers.{TOOLS_SERVER}");
     set(format!("{server}.enabled"), "true".into());
     set(format!("{server}.command"), toml_string(tools.program));
-    let server_args = ["mcp", "--credential-file", tools.credential_file];
+    let server_args = ["mcp", "--credential-file", tools.credential_file].map(toml_string);
     set(
         format!("{server}.args"),
-        Value::from(server_args.to_vec()).to_string(),
+        format!("[{}]", server_args.join(", ")),
     );
     set(
         format!("{server}.env"),
@@ -125,10 +126,26 @@ pub fn launch(tools: &DescantTools<'_>, human_servers: &[String]) -> Launch {
     }
 }
 
-/// A TOML string holding `text`. A JSON string is one: `serde_json` escapes only what TOML's
-/// basic strings escape the same way, and never `/`.
+/// A TOML basic string holding `text`: `"` and `\` escaped, and every control character, which
+/// TOML takes only escaped (DEL included, which a JSON string would leave as it is).
 fn toml_string(text: &str) -> String {
-    Value::from(text).to_string()
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(quoted, "\\u{:04X}", u32::from(c));
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// A server's name as one key of a dotted `-c` path: bare when TOML allows it, quoted when not.
@@ -160,6 +177,8 @@ pub struct Started {
     /// The MCP servers `mcpServerStatus/list` gives for the thread: every configured one,
     /// disabled ones included.
     pub servers: Vec<ServerStatus>,
+    /// What of the two answers was not as Codex gives it, and so could not be checked.
+    pub unreadable: Vec<String>,
 }
 
 /// One MCP server as `mcpServerStatus/list` gives it.
@@ -176,7 +195,7 @@ pub struct ServerStatus {
 /// launched, or an MCP server other than Descant's. Empty when all is as it should be.
 #[must_use]
 pub fn refusals(started: &Started, tools: &DescantTools<'_>) -> Vec<String> {
-    let mut wrong = Vec::new();
+    let mut wrong = started.unreadable.clone();
     for (name, value) in &started.settings {
         let (section, setting) = name.split_once('.').unwrap_or((name, ""));
         let required = REQUIRED
@@ -209,25 +228,48 @@ pub fn refusals(started: &Started, tools: &DescantTools<'_>) -> Vec<String> {
             ));
         }
     }
-    let expected = json!({
-        "command": tools.program,
-        "args": ["mcp", "--credential-file", tools.credential_file],
-        "env": {"DESCANT_STATE_DIR": tools.state_dir},
-    });
-    let ours = started.descant_server.as_ref().is_some_and(|entry| {
-        ["command", "args", "env"]
-            .iter()
-            .all(|field| entry.get(field) == expected.get(field))
-            && ["url", "cwd", "env_vars"]
-                .iter()
-                .all(|field| entry.get(field).is_none_or(Value::is_null))
-    });
-    if !ours {
+    let descant = started.servers.iter().find(|s| s.name == TOOLS_SERVER);
+    let status = descant.and_then(|s| s.runtime_status.as_deref());
+    if !matches!(status, Some("connected" | "starting")) {
+        wrong.push(format!(
+            "the MCP server `{TOOLS_SERVER}` is {}",
+            status.unwrap_or("not listed")
+        ));
+    }
+    if !started
+        .descant_server
+        .as_ref()
+        .is_some_and(|entry| as_launched(entry, tools))
+    {
         wrong.push(format!(
             "the MCP server `{TOOLS_SERVER}` is not the one Descant launched it with"
         ));
     }
     wrong
+}
+
+/// Whether the `descant` server's configured `entry` is the launch's: its command, arguments and
+/// environment, enabled, with its tools approved; any other setting, such as a tool filter or
+/// a URL, must be unset.
+fn as_launched(entry: &Value, tools: &DescantTools<'_>) -> bool {
+    let Some(entry) = entry.as_object() else {
+        return false;
+    };
+    let launched = json!({
+        "command": tools.program,
+        "args": ["mcp", "--credential-file", tools.credential_file],
+        "env": {"DESCANT_STATE_DIR": tools.state_dir},
+        "enabled": true,
+        "default_tools_approval_mode": "approve",
+    });
+    entry.iter().all(|(key, value)| match launched.get(key) {
+        Some(expected) => value == expected,
+        // Where the server runs: Codex's own default.
+        None if key == "environment_id" => value.is_null() || value == "local",
+        None => value.is_null(),
+    }) && ["command", "args", "env"]
+        .iter()
+        .all(|key| entry.contains_key(*key))
 }
 
 /// What one line of the worker's output means to Descant.
@@ -308,9 +350,13 @@ pub struct Session {
     ready: bool,
     /// The turn the last batch was given to.
     turn: Turn,
-    /// A `turn/completed` read before the `turn/start` answer it belongs to, given out after
-    /// the bind.
-    early_end: Option<Value>,
+    /// The `turn/completed` messages read before the `turn/start` answer, given out in order
+    /// after the bind.
+    early_ends: Vec<Value>,
+    /// The turn ids answers have given, so that none binds twice.
+    bound_ids: BTreeSet<String>,
+    /// The session could not start: it never becomes ready.
+    failed: bool,
 }
 
 impl Session {
@@ -345,7 +391,9 @@ impl Session {
             started: Started::default(),
             ready: false,
             turn: Turn::None,
-            early_end: None,
+            early_ends: Vec::new(),
+            bound_ids: BTreeSet::new(),
+            failed: false,
         };
         let first = session.request(
             Asked::Initialize,
@@ -428,25 +476,30 @@ impl Session {
         match asked {
             Asked::TurnStart => {
                 let bound = result.and_then(|result| {
-                    result
+                    let id = result
                         .pointer("/turn/id")
                         .and_then(Value::as_str)
                         .filter(|id| !id.is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| "an answer without a turn id".to_owned())
+                        .ok_or_else(|| "an answer without a turn id".to_owned())?;
+                    if self.bound_ids.contains(id) {
+                        // A late end of the earlier turn could otherwise settle this one.
+                        return Err(format!("the turn id {id}, which an earlier turn had"));
+                    }
+                    Ok(id.to_owned())
                 });
                 match bound {
                     Ok(turn) => {
+                        self.bound_ids.insert(turn.clone());
                         self.turn = Turn::Bound(turn.clone());
                         read.events.push(Event::Bound(AgentTurnId::new(turn)));
-                        if let Some(end) = self.early_end.take() {
+                        for end in std::mem::take(&mut self.early_ends) {
                             let event = self.turn_completed(Some(&end));
                             read.events.push(event);
                         }
                     }
                     Err(why) => {
                         self.turn = Turn::None;
-                        self.early_end = None;
+                        self.early_ends.clear();
                         read.events
                             .push(Event::NotBound(format!("`turn/start` got {why}")));
                     }
@@ -455,9 +508,7 @@ impl Session {
             Asked::Initialize | Asked::ThreadStart | Asked::ConfigRead | Asked::ServerList => {
                 match result {
                     Ok(result) => self.starting(asked, result, read),
-                    Err(why) => read
-                        .events
-                        .push(Event::NotStarted(format!("{}: {why}", asked.method()))),
+                    Err(why) => self.not_started(format!("{}: {why}", asked.method()), read),
                 }
             }
         }
@@ -474,9 +525,7 @@ impl Session {
             }
             Asked::ThreadStart => {
                 let Some(thread) = result.pointer("/thread/id").and_then(Value::as_str) else {
-                    read.events.push(Event::NotStarted(
-                        "thread/start: an answer without a thread id".into(),
-                    ));
+                    self.not_started("thread/start: an answer without a thread id".into(), read);
                     return;
                 };
                 self.thread = Some(thread.to_owned());
@@ -495,6 +544,11 @@ impl Session {
             }
             Asked::ConfigRead => {
                 let config = result.get("config").unwrap_or(&Value::Null);
+                if !config.is_object() {
+                    self.started
+                        .unreadable
+                        .push("`config/read` gave no configuration".into());
+                }
                 self.started.settings = REQUIRED
                     .iter()
                     .map(|(section, name, _)| {
@@ -505,7 +559,16 @@ impl Session {
                         (format!("{section}.{name}"), value)
                     })
                     .collect();
-                let servers = config.get("mcp_servers").and_then(Value::as_object);
+                let servers = match config.get("mcp_servers") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(servers)) => Some(servers),
+                    Some(_) => {
+                        self.started
+                            .unreadable
+                            .push("`config/read` gave `mcp_servers` that is not a table".into());
+                        None
+                    }
+                };
                 self.started.configured_servers = servers
                     .into_iter()
                     .flatten()
@@ -518,33 +581,54 @@ impl Session {
                 self.started.descant_server = servers.and_then(|s| s.get(TOOLS_SERVER)).cloned();
             }
             Asked::ServerList => {
-                self.started.servers = result
-                    .get("data")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|server| {
-                        let text = |key: &str| server.get(key).and_then(Value::as_str);
-                        ServerStatus {
-                            name: text("name").unwrap_or_default().to_owned(),
+                let Some(data) = result.get("data").and_then(Value::as_array) else {
+                    self.started
+                        .unreadable
+                        .push("`mcpServerStatus/list` gave no list".into());
+                    return self.check_answered(asked, read);
+                };
+                if !result.get("nextCursor").is_none_or(Value::is_null) {
+                    self.started
+                        .unreadable
+                        .push("`mcpServerStatus/list` gave only part of the list".into());
+                }
+                for server in data {
+                    let text = |key: &str| server.get(key).and_then(Value::as_str);
+                    match (text("name"), tool_names(server.get("tools"))) {
+                        (Some(name), Some(tools)) => self.started.servers.push(ServerStatus {
+                            name: name.to_owned(),
                             runtime_status: text("runtimeStatus").map(str::to_owned),
-                            tools: tool_names(server.get("tools")),
-                        }
-                    })
-                    .collect();
+                            tools,
+                        }),
+                        _ => self.started.unreadable.push(
+                            "`mcpServerStatus/list` gave a server without a name or tools".into(),
+                        ),
+                    }
+                }
             }
             Asked::TurnStart => {}
         }
+        self.check_answered(asked, read);
+    }
+
+    /// Once both checks are answered, and nothing failed on the way, the session is started.
+    fn check_answered(&mut self, asked: Asked, read: &mut Read) {
         let checked = !self.asked.values().any(|a| {
             matches!(
                 a,
                 Asked::Initialize | Asked::ThreadStart | Asked::ConfigRead | Asked::ServerList
             )
         });
-        if matches!(asked, Asked::ConfigRead | Asked::ServerList) && checked {
+        if matches!(asked, Asked::ConfigRead | Asked::ServerList) && checked && !self.failed {
             self.ready = true;
             read.events.push(Event::Started(self.started.clone()));
         }
+    }
+
+    /// The session cannot start, for good: it is never ready, whatever answers come after.
+    fn not_started(&mut self, why: String, read: &mut Read) {
+        self.failed = true;
+        read.events.push(Event::NotStarted(why));
     }
 
     fn notified(&mut self, method: &str, params: Option<&Value>) -> Event {
@@ -558,8 +642,8 @@ impl Session {
         match method {
             "turn/completed" => {
                 if self.turn == Turn::Asked {
-                    // Read before its `turn/start` answer: given out after the bind.
-                    self.early_end = params.cloned();
+                    // Read before its `turn/start` answer: given out after the bind, in order.
+                    self.early_ends.push(params.cloned().unwrap_or(Value::Null));
                     return Event::Other;
                 }
                 self.turn_completed(params)
@@ -579,19 +663,32 @@ impl Session {
     }
 
     /// A `turn/completed` of this session's thread. Only `status: completed` with no error
-    /// completed the turn; a missing id names no turn and is never a completion.
+    /// completed the turn. One that names no turn is never a completion: it ends the open turn
+    /// as failed, since the worker's thread ended a turn and none is left to wait for.
     fn turn_completed(&mut self, params: Option<&Value>) -> Event {
         let turn = params.and_then(|p| p.get("turn"));
-        let agent_turn = turn
+        let named = turn
             .and_then(|t| t.get("id"))
             .and_then(Value::as_str)
-            .map(AgentTurnId::new);
+            .filter(|id| !id.is_empty());
+        let Some(named) = named else {
+            let open = match &self.turn {
+                Turn::Bound(open) => Some(AgentTurnId::new(open.clone())),
+                Turn::None | Turn::Asked => None,
+            };
+            if open.is_some() {
+                self.turn = Turn::None;
+            }
+            return Event::TurnEnded(ReportedEnd {
+                agent_turn: open,
+                outcome: Outcome::Failed,
+            });
+        };
+        let agent_turn = Some(AgentTurnId::new(named));
         let status = turn.and_then(|t| t.get("status")).and_then(Value::as_str);
         let error = turn.and_then(|t| t.get("error"));
         let outcome = match status {
-            Some("completed") if error.is_none_or(Value::is_null) && agent_turn.is_some() => {
-                Outcome::Completed
-            }
+            Some("completed") if error.is_none_or(Value::is_null) => Outcome::Completed,
             Some("interrupted") => Outcome::Interrupted,
             _ => Outcome::Failed,
         };
@@ -612,7 +709,7 @@ impl Session {
     /// it. A later batch may then be written.
     pub fn turn_abandoned(&mut self) {
         self.turn = Turn::None;
-        self.early_end = None;
+        self.early_ends.clear();
     }
 
     fn request(&mut self, asked: Asked, method: &str, params: &Value) -> String {
@@ -678,17 +775,16 @@ fn printable(method: &str) -> String {
         .collect()
 }
 
-/// The tool names in an MCP server's `tools`: an object keyed by name, or a list of tools or
-/// names.
-fn tool_names(tools: Option<&Value>) -> Vec<String> {
-    match tools {
-        Some(Value::Object(by_name)) => by_name.keys().cloned().collect(),
-        Some(Value::Array(list)) => list
+/// The tool names in an MCP server's `tools`: an object keyed by name, as Codex gives it, or a
+/// list of names, as the recordings keep it; `None` when it is neither.
+fn tool_names(tools: Option<&Value>) -> Option<Vec<String>> {
+    match tools? {
+        Value::Object(by_name) => Some(by_name.keys().cloned().collect()),
+        Value::Array(list) => list
             .iter()
-            .filter_map(|tool| tool.as_str().or_else(|| tool.get("name")?.as_str()))
-            .map(str::to_owned)
+            .map(|tool| tool.as_str().map(str::to_owned))
             .collect(),
-        _ => Vec::new(),
+        _ => None,
     }
 }
 
