@@ -321,3 +321,22 @@ TREE: b1bdb7eed6017d018de772da55043a46814b9424, recorded verification reused
 RAN: read the diff, the stand-in's assembled turns and the offer paths
 FINDINGS: none
 ```
+
+```text
+ITEM: FEAT-002/WP-005
+RESULT: ready for acceptance
+COMMIT: f118ffe, tag v0.0.0
+TREE: df650ef9c9486d35a4f07e454e2b2ffa897666c9
+VERIFIED: full — cargo xtask verify — pass, 305 passed 0 failed; release run 47858410963 (attempt 2) — success
+ACCEPTANCE:
+  a tagged build produces archives for Linux x64, Linux arm64 and macOS arm64 and a shell installer — pass — tag v0.0.0, run 47858410963: descant-cli-{x86_64,aarch64}-unknown-linux-gnu.tar.xz, descant-cli-aarch64-apple-darwin.tar.xz, descant-cli-installer.sh
+  AC-020 on clean Linux containers, both architectures — pass — install-check jobs: ubuntu:22.04, ubuntu:24.04, debian:12, fedora:42 on ubuntu-24.04 (x64) and ubuntu-24.04-arm (arm64), each as a new user with no cargo, rustc, rustup, node or npm; locally ubuntu:24.04, debian:13, fedora:42 (x64)
+  AC-020 on a clean macOS account — pass — install-check on macos-15 (arm64), a fresh HOME and the system PATH only (RISK-102: hosted runner; no local Mac run)
+  the one command — curl ... installer.sh | sh, from the artifacts instead of the draft's URL; a new login shell finds descant and descant --version runs
+  nothing published beyond a draft release — pass — gh release view v0.0.0: draft=true; the installer's public URL answers 404
+           seen failing: the check refuses a machine with cargo on PATH (rust:1-slim) and an archive holding the test-hook (debug) binary
+OUTSIDE THE PACKAGE: the installer verifies no checksum (dist embeds none yet, upstream issue 439); the archives are named descant-cli-* after the package
+DECISIONS: dist 0.34.0 with allow-dirty ci; the generated workflow edited by hand (marked "Descant:"): release created with --draft, and only after install-check passes; install path $XDG_BIN_HOME or ~/.local/bin; precise-builds so the daemon's test hooks never enter a release
+NOT DONE: none
+RISK ACCEPTED: the host job failed once on a stale artifact listing in dist's generated workflow (artifacts-dist-manifest overwritten then listed); a rerun of that job passed
+```
