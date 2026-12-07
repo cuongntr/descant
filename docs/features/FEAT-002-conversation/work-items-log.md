@@ -254,3 +254,42 @@ ROUND: 3, the last: round 2's finding and the diff 9154b95..30fcfcb (tree 09da40
 FINDINGS: none. as_launched now requires all five launched settings of Descant's server, each removal tested (seen failing with the old rule); the long test was split in two for clippy.
 VERIFIED: full — cargo xtask verify — pass, 297 passed 0 failed, on tree 09da40eb
 ```
+
+```text
+ITEM: FEAT-002/WP-022
+RESULT: ready for check
+COMMIT: 5dc3b15
+TREE: 76727a36f925d0e35d5001202b7ecfc10b2b5e14
+VERIFIED: full — cargo xtask verify — pass, 304 passed 0 failed — about 4 min
+ACCEPTANCE:
+  AC-010 for Codex, stand-in replaying WP-012's recordings (completed twice, interrupted, failed, approval declined, process ended) — pass — a_codex_worker_completes_its_turns_and_gives_again_what_did_not_complete, a_codex_end_settles_only_the_turn_it_names
+           seen failing: planted bugs M5 (Human's servers not disabled), M7 (answers not written), M8 (no bind)
+  AC-011 for Codex: 30 Codex workers, one stalled — pass — sends_stay_fast_with_thirty_codex_workers_and_one_that_stopped_reading; a_codex_worker_that_stops_reading_is_stopped_and_its_batch_given_again
+           seen failing: n/a, the shared write path is the one AC-011 already proves for Claude Code
+  turn/start that errs, returns no turn id, or a sub-agent item: turn ends unfinished, batch given again, worker stopped — pass — a_codex_turn_that_did_not_start_or_used_a_sub_agent_stops_its_worker
+           seen failing: M2 (NotBound ignored), M6 (sub-agent ignored)
+  session not as launched (sub-agents on, a Human's server running, thread/start refused): stopped before any batch — pass — a_codex_worker_whose_session_is_not_as_launched_is_stopped_before_any_batch
+           seen failing: M1 (refusals ignored), M3 (no wait for the handshake)
+  daemon killed after offer, write, bind and settle, for Codex — pass — a_daemon_killed_at_each_step_of_a_codex_delivery_starts_again_on_a_state_that_holds
+           seen failing: M4 (no bind crash point)
+  version against Codex's own lists — pass — a_codex_worker_starts_with_a_warning_at_an_untested_version
+           seen failing: n/a, written with the change
+  Claude Code worker tests unchanged — pass — same run; the crash test gains the step "bind" for Claude Code too
+OUTSIDE THE PACKAGE: codex::Session::can_deliver added in crates/agents; WP-012's guard and its test removed, as its own text said.
+DECISIONS: the per-worker task holds a Driver per agent. The Human's servers come from CODEX_HOME (or ~/.codex) config.toml and the team directory's .codex/config.toml; a server these miss is caught by the start checks. The tests' daemon gets CODEX_HOME beside its state directory, never the real one.
+NOT DONE: design 'Workers' says health reports a Codex sub-agent; health keeps Claude Code's row only, and WP-022 names no health change. That is proposed as its own work item.
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-002/WP-022
+CHECK: SEND BACK
+ROUND: 1
+BY: Codex 0.163.0, codex exec read-only, reasoning high
+TREE: 76727a36f925d0e35d5001202b7ecfc10b2b5e14, recorded verification reused
+RAN: read the diff and the design; no build in its sandbox
+FINDINGS:
+  1. crates/daemon/src/workers.rs:797 — the first end replayed after a bind offers the next batch before the line's other events are handled — an end that names no turn, read before the bind, can then end the newly offered turn as failed and stop the worker — handle every event of the line, then offer — breaks: design § Mail lifecycle
+  2. crates/daemon/tests/workers.rs:1458 — Codex interrupts before any output and during a tool call are not exercised — AC-010 unproven at those boundaries — assemble both from recorded lines and test them — breaks: AC-010
+CAUSE: code-error
+```

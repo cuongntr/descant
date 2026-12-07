@@ -1454,8 +1454,14 @@ fn a_codex_worker_completes_its_turns_and_gives_again_what_did_not_complete() {
     human.stop(&mut c, peer);
     assert!(!alive(pid));
 
-    // Ended otherwise: interrupted, or reported failed; given again, then completed.
-    for first in ["interrupted", "completed+failed"] {
+    // Ended otherwise: interrupted before any output, during output or during a tool call, or
+    // reported failed; given again, then completed.
+    for first in [
+        "interrupted-before-output",
+        "interrupted",
+        "interrupted-in-tool",
+        "completed+failed",
+    ] {
         plan_roles(
             &world.state,
             &[("peer", &format!("codex:{first},completed"))],
@@ -1581,6 +1587,27 @@ fn a_codex_end_settles_only_the_turn_it_names() {
     release(&world.state, peer, 1);
     let row = world.wait_mail(second, "acknowledged", acknowledged);
     assert!(!row.redelivered);
+}
+
+/// An answer to `turn/start` read after the turn's ends: they are all settled before the next
+/// batch is offered, so an end that names no turn settles nothing and the next batch completes.
+#[test]
+fn a_codex_turn_whose_ends_come_before_its_bind_settles_before_the_next_batch() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "codex:early-ends~held,completed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let first = human.send(&mut c, peer, "1", "first");
+    world.wait_mail(first, "offered", offered);
+    let second = human.send(&mut c, peer, "2", "second");
+    release(&world.state, peer, 0);
+    let row = world.wait_mail(first, "acknowledged", acknowledged);
+    assert!(!row.redelivered);
+    let row = world.wait_mail(second, "acknowledged", acknowledged);
+    assert!(!row.redelivered);
+    assert!(world.running(peer));
 }
 
 /// AC-019 for Codex: at an untested version a worker starts with a warning naming Codex.

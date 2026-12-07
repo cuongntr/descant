@@ -146,6 +146,16 @@ pub(crate) struct Started {
     pub(crate) warning: Option<String>,
 }
 
+/// What the task does after an event of the worker's.
+enum Next {
+    /// Reads on.
+    Read,
+    /// Offers the worker's pending mail, once the line's events are all handled.
+    Deliver,
+    /// Ends the worker.
+    End(Ending),
+}
+
 /// A worker's process, just started and recorded.
 struct Launched {
     process: descant_supervisor::Worker,
@@ -794,10 +804,19 @@ impl Task {
                         return Some(ending);
                     }
                 }
+                // Every event of the line is handled before any batch is offered: an answer
+                // to `turn/start` may carry the bind and ends that came before it, and a batch
+                // offered between them would be open while they are settled.
+                let mut deliver = false;
                 for event in read.events {
-                    if let Some(ending) = self.handle_codex(event).await {
-                        return Some(ending);
+                    match self.handle_codex(event).await {
+                        Next::Read => {}
+                        Next::Deliver => deliver = true,
+                        Next::End(ending) => return Some(ending),
                     }
+                }
+                if deliver {
+                    return self.deliver().await;
                 }
                 None
             }
@@ -806,7 +825,12 @@ impl Task {
 
     async fn handle_claude_code(&mut self, line: &str) -> Option<Ending> {
         match claude_code::read_line(line) {
-            Event::TurnEnded(end) => self.settle(end).await,
+            Event::TurnEnded(end) => match self.settle(end).await {
+                // Mail that came during the turn waits for it to end.
+                Next::Deliver => self.deliver().await,
+                Next::Read => None,
+                Next::End(ending) => Some(ending),
+            },
             Event::PermissionDenied { tool } => {
                 self.note(
                     RecordKind::PermissionDenied,
@@ -823,17 +847,17 @@ impl Task {
         }
     }
 
-    async fn handle_codex(&mut self, event: codex::Event) -> Option<Ending> {
+    async fn handle_codex(&mut self, event: codex::Event) -> Next {
         let id = self.id;
         match event {
             codex::Event::Started(started) => {
                 let Driver::Codex { tools, .. } = &self.driver else {
-                    return None;
+                    return Next::Read;
                 };
                 let wrong = codex::refusals(&started, &tools.tools());
                 if wrong.is_empty() {
                     // Mail that waited for the session.
-                    return self.deliver().await;
+                    return Next::Deliver;
                 }
                 let why = format!(
                     "worker {}: its Codex session was not as Descant launched it: {}",
@@ -841,7 +865,7 @@ impl Task {
                     wrong.join("; ")
                 );
                 self.note(RecordKind::Stop, why).await;
-                Some((
+                Next::End((
                     AbandonCause::ProcessExited,
                     "its session was not as launched, which a worker must not be; the team's \
                      record says how",
@@ -853,13 +877,16 @@ impl Task {
                     id.get()
                 );
                 self.note(RecordKind::Stop, why).await;
-                Some((AbandonCause::ProcessExited, "its session did not start"))
+                Next::End((AbandonCause::ProcessExited, "its session did not start"))
             }
-            codex::Event::Bound(agent_turn) => self.bind_offered(agent_turn).await,
+            codex::Event::Bound(agent_turn) => match self.bind_offered(agent_turn).await {
+                Some(ending) => Next::End(ending),
+                None => Next::Read,
+            },
             codex::Event::NotBound(why) => {
                 let why = format!("worker {}: its turn did not start: {why}", id.get());
                 self.note(RecordKind::Stop, why).await;
-                Some((AbandonCause::StartFailed, "its turn did not start"))
+                Next::End((AbandonCause::StartFailed, "its turn did not start"))
             }
             codex::Event::TurnEnded(end) => self.settle(end).await,
             codex::Event::Refused { request } => {
@@ -868,18 +895,19 @@ impl Task {
                     format!("the agent asked for {request}, which was refused"),
                 )
                 .await;
-                None
+                Next::Read
             }
-            codex::Event::SubAgentUsed => Some((
+            codex::Event::SubAgentUsed => Next::End((
                 AbandonCause::ProcessExited,
                 "it used a sub-agent, which a worker must not have",
             )),
-            codex::Event::Unreadable | codex::Event::Other => None,
+            codex::Event::Unreadable | codex::Event::Other => Next::Read,
         }
     }
 
-    /// Settles the open turn on the end the agent reported; a stray end settles nothing.
-    async fn settle(&mut self, end: descant_domain::turn::ReportedEnd) -> Option<Ending> {
+    /// Settles the open turn on the end the agent reported; a stray end settles nothing. A
+    /// turn that ended leaves the worker free for a batch, which the caller offers.
+    async fn settle(&mut self, end: descant_domain::turn::ReportedEnd) -> Next {
         let (id, team) = (self.id, self.team);
         let settled = self
             .workers
@@ -889,15 +917,14 @@ impl Task {
         match settled {
             Some(Ok(Settled::Ended)) => {
                 crash_point("settle");
-                // Mail that came during the turn waits for it to end.
-                self.deliver().await
+                Next::Deliver
             }
-            Some(Ok(Settled::Stray)) => None,
+            Some(Ok(Settled::Stray)) => Next::Read,
             Some(Err(e)) => {
                 eprintln!("descant daemon: worker {}: {e}", id.get());
-                None
+                Next::Read
             }
-            None => Some(DAEMON_STOPPED),
+            None => Next::End(DAEMON_STOPPED),
         }
     }
 

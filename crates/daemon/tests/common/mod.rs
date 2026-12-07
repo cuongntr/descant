@@ -537,8 +537,12 @@ pub mod stand_in {
 /// `turn/completed`, for the test to [`release`] it, and `late-` before the name repeats the
 /// previous turn's completion once the new turn is bound. More steps are no recording: `open`
 /// binds the turn and says nothing more, `no-turn-id` answers `turn/start` without an id,
-/// `sub-agent` starts a sub-agent item in the turn, and `leave-child` starts a child that keeps
-/// the output open and ends the process. `process-ended` ends the process after its lines. A
+/// `sub-agent` starts a sub-agent item in the turn, `early-ends~held` waits for the test, then
+/// writes the turn's completion and a completion that names no turn before it answers
+/// `turn/start`, and `leave-child` starts a child that keeps the output open and ends the
+/// process. Two are assembled from recorded lines: `interrupted-before-output` (the start of the
+/// `interrupted` turn, then its end) and `interrupted-in-tool` (the `command-allow` turn up to
+/// its command's start, then the `interrupted` end). `process-ended` ends the process after its lines. A
 /// stand-in whose input ends stays until it is killed.
 ///
 /// It writes under [`beside`]`/given/<participant>` its arguments, directory and process id
@@ -607,6 +611,46 @@ pub mod stand_in_codex {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// Turn `name` of its recording, on `thread` as turn `own`, without what answers a request
+    /// the recorder alone made (an interrupt, id 1000 and up).
+    fn own_turn(name: &str, thread: &str, own: &str) -> Vec<Value> {
+        let lines = recorded(name);
+        let recorded_thread = lines[1]["result"]["thread"]["id"].as_str().unwrap();
+        let turn = turn_of(&lines);
+        let recorded_turn = turn[0]["result"]["turn"]["id"].as_str().unwrap();
+        turn.iter()
+            .filter(|m| m["id"].as_u64().is_none_or(|id| id < 1000))
+            .map(|m| {
+                let text = m
+                    .to_string()
+                    .replace(recorded_thread, thread)
+                    .replace(recorded_turn, own);
+                serde_json::from_str(&text).unwrap()
+            })
+            .collect()
+    }
+
+    /// The turn a step plays: a recording's, or one assembled from recorded lines.
+    fn assembled(fixture: &str, thread: &str, own: &str) -> Vec<Value> {
+        // Up to the first item of `kind` started, then the recorded interrupted end.
+        let cut = |name: &str, kind: &str, keep: bool| {
+            let mut lines = own_turn(name, thread, own);
+            let at = lines
+                .iter()
+                .position(|m| m["method"] == "item/started" && m["params"]["item"]["type"] == kind)
+                .unwrap();
+            lines.truncate(if keep { at + 1 } else { at });
+            let interrupted = own_turn("interrupted", thread, own);
+            lines.extend_from_slice(&interrupted[interrupted.len() - 2..]);
+            lines
+        };
+        match fixture {
+            "interrupted-before-output" => cut("interrupted", "agentMessage", false),
+            "interrupted-in-tool" => cut("command-allow", "commandExecution", true),
+            _ => own_turn(fixture, thread, own),
+        }
+    }
+
     fn wait_forever() -> ! {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
@@ -623,6 +667,14 @@ pub mod stand_in_codex {
     }
 
     impl Peer {
+        /// Waits for the test to [`release`] turn `index`.
+        fn wait_for(&self, index: usize) {
+            let go = self.file(&format!(".go{index}"));
+            while !go.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
         /// The next message the daemon writes; when its input ends, it stays until killed, as
         /// an agent's leftover child would.
         fn next(&mut self) -> Value {
@@ -794,6 +846,19 @@ pub mod stand_in_codex {
                 peer.say(&json!({"id": id, "result": {"turn": {"status": "inProgress"}}}));
                 return own;
             }
+            "early-ends~held" => {
+                peer.wait_for(index);
+                let end = |turn: Value| {
+                    json!({"method": "turn/completed", "params": {"threadId": thread,
+                        "turn": turn}})
+                };
+                peer.say(&end(
+                    json!({"id": own, "status": "completed", "error": null}),
+                ));
+                peer.say(&end(json!({"status": "failed", "error": null})));
+                peer.say(&bound);
+                return own;
+            }
             "sub-agent" => {
                 peer.say(&bound);
                 peer.say(
@@ -811,18 +876,7 @@ pub mod stand_in_codex {
             .strip_prefix("late-")
             .map_or((step, false), |step| (step, true));
         let (fixture, change) = step.split_once('+').unwrap_or((step, ""));
-        let lines = recorded(fixture);
-        let recorded_thread = lines[1]["result"]["thread"]["id"].as_str().unwrap();
-        let recorded_turn = turn_of(&lines)[0]["result"]["turn"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        for message in turn_of(&lines) {
-            let text = message
-                .to_string()
-                .replace(recorded_thread, thread)
-                .replace(&recorded_turn, &own);
-            let mut message: Value = serde_json::from_str(&text).unwrap();
+        for mut message in assembled(fixture, thread, &own) {
             if message["id"] == 5 {
                 message["id"] = id.clone();
             }
@@ -836,10 +890,7 @@ pub mod stand_in_codex {
                     _ => {}
                 }
                 if held {
-                    let go = peer.file(&format!(".go{index}"));
-                    while !go.exists() {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
+                    peer.wait_for(index);
                 }
             }
             peer.play(&message);
