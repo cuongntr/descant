@@ -23,6 +23,8 @@ pub enum StoreError {
     },
     /// The file holds a value this binary cannot read.
     Corrupt(String),
+    /// The backup before an upgrade could not be made; the file was not changed.
+    Backup(String),
     /// SQLite failed.
     Database(DatabaseError),
 }
@@ -50,6 +52,7 @@ impl fmt::Display for StoreError {
                 "the database is at version {found}, newer than this Descant ({supported})"
             ),
             Self::Corrupt(what) => write!(f, "unreadable value in the database: {what}"),
+            Self::Backup(what) => write!(f, "backing up the database before upgrading it: {what}"),
             Self::Database(e) => write!(f, "database error: {e}"),
         }
     }

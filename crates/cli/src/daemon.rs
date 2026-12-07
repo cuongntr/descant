@@ -70,6 +70,14 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
     let deadline = Instant::now() + WAIT;
     loop {
         if let Ok(client) = Client::connect(state, "cli") {
+            // What the daemon said the Human must know as it started, such as the downgrade
+            // notice before an upgrade of its database.
+            let mut said = String::new();
+            let _ = log.seek(SeekFrom::Start(from));
+            let _ = log.read_to_string(&mut said);
+            for notice in notices(&said) {
+                eprintln!("notice: {notice}");
+            }
             println!(
                 "the daemon is running (descant {})",
                 client.daemon_version()
@@ -96,6 +104,13 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// The notices among the lines a daemon wrote to its log: `descant daemon: notice: <text>`.
+fn notices(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter_map(|line| line.strip_prefix("descant daemon: notice: "))
+        .collect()
 }
 
 pub(crate) fn stop(state: &StateDir) -> Result<(), String> {
@@ -148,4 +163,18 @@ pub(crate) fn status(state: &StateDir) -> Result<(), String> {
         println!("team {} (score {})", team.name, team.score);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::notices;
+
+    #[test]
+    fn only_the_daemons_notices_are_passed_on() {
+        let log = "descant daemon: notice: upgrading the state database\n\
+                   descant daemon 0.0.0 (protocol 1, pid 7) serving on /s/daemon.sock\n\
+                   descant daemon: something else\n\
+                   a worker wrote notice: this\n";
+        assert_eq!(notices(log), ["upgrading the state database"]);
+    }
 }

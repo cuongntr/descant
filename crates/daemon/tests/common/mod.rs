@@ -64,7 +64,12 @@ fn not_dumpable() -> ! {
 /// Starts a process of this user whose environment cannot be read, and carries no tag.
 pub fn start_not_dumpable() -> Child {
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["daemon_helper", "--exact", "--test-threads=1"])
+        .args([
+            "daemon_helper",
+            "--exact",
+            "--test-threads=1",
+            "--nocapture",
+        ])
         .env(NOT_DUMPABLE_ENV, "1")
         .env_remove(HELPER_ENV)
         .stdout(Stdio::null())
@@ -119,6 +124,44 @@ impl Daemon {
     /// session the tests are run from.
     pub fn start_real(state: &StateDir, env: &[(&str, &str)]) -> Self {
         Self::launch(state, env, true)
+    }
+
+    /// Runs the daemon of `state` with `env`, as [`Daemon::start_with`] does, when it is to
+    /// refuse to start: waits until it has ended, and gives how it ended.
+    pub fn refused(state: &StateDir, env: &[(&str, &str)]) -> std::process::ExitStatus {
+        let test = beside(state);
+        std::fs::create_dir_all(&test).unwrap();
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(test.join("daemon.log"))
+            .unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "daemon_helper",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .current_dir(&test)
+            .env(HELPER_ENV, state.root())
+            .envs(env.iter().copied())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the daemon did not refuse to start");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn launch(state: &StateDir, env: &[(&str, &str)], real: bool) -> Self {
@@ -176,7 +219,12 @@ impl Daemon {
         // Its own directory, from which a relative entry of its `PATH` counts.
         command.current_dir(&test);
         let child = command
-            .args(["daemon_helper", "--exact", "--test-threads=1"])
+            .args([
+                "daemon_helper",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
             .env(HELPER_ENV, state.root())
             .env("PATH", path)
             .env("DESCANT_CONFIG_DIR", &test)

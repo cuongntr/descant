@@ -517,7 +517,17 @@ in one transaction. The newer-database check reads the version on a read-only co
 before the file is opened for writing, so the database and its WAL are left exactly as they
 were; SQLite may create or update its shared-memory index (`-shm`) beside them, which holds no
 data and which any later connection rebuilds. The owner accepted this guarantee on 2026-12-04,
-over copying the file to check it.
+over copying the file to check it. A file without a WAL, as every clean stop leaves it, holds
+every commit in itself and is read as immutable, so nothing at all appears beside it.
+
+Before an upgrade (FEAT-002/WP-003) the daemon, as the only process with the state directory open, copies the database with what
+its WAL holds (`VACUUM INTO`) to `descant.db.v<version>-<milliseconds>.bak` beside it, a new file
+of mode 0600 that never replaces another; a copy that cannot be made stops the start, with the
+file unchanged. Then it writes the downgrade notice to its log, which `descant daemon start`
+shows: the versions, that an older Descant refuses the upgraded file, and how to put the copy
+back. Only then do the migrations run, in one transaction. A test-only migration, read from the
+file `DESCANT_TEST_MIGRATION` names in a build with the `test-hooks` feature, stands for a later
+release's (AC-017).
 
 ## Security
 

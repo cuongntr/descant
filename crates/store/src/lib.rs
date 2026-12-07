@@ -26,7 +26,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
 pub use read::{Delivery, DeliveryOutcome, HumanMail, OfferedMail, RecordEntry, Team, Worker};
-pub use schema::VERSION;
+pub use schema::{Schema, Upgrade, VERSION};
 
 /// The state database.
 #[derive(Debug)]
@@ -84,18 +84,52 @@ pub enum RecordKind {
 }
 
 impl Store {
-    /// Opens the database at `path`, creating it at [`VERSION`] if it does not exist.
+    /// Opens the database at `path`, creating it at [`VERSION`] if it does not exist, and
+    /// bringing an older one to it.
     ///
     /// # Errors
     ///
     /// [`StoreError::NewerDatabase`] when the file was written by a newer Descant, before
     /// anything in it changes; [`StoreError::Database`] when SQLite fails.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with(path, &Schema::shipped())
+    }
+
+    /// The upgrade [`Store::open_with`] would run on the file at `path`, without changing it:
+    /// none when the file is new or at `schema`'s version. Before an upgrade, the daemon backs
+    /// the file up ([`Store::back_up`]) and shows the downgrade notice.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NewerDatabase`] when the file was written by a newer Descant;
+    /// [`StoreError::Database`] when SQLite fails.
+    pub fn upgrade(path: &Path, schema: &Schema) -> Result<Option<Upgrade>, StoreError> {
+        schema::upgrade(path, schema)
+    }
+
+    /// Copies the database at `path`, with what its WAL holds, into a new file `to` of mode
+    /// 0600, leaving the database as it was. Nothing may write the database meanwhile: the
+    /// daemon holds its lock.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Backup`] when `to` exists or cannot be made; [`StoreError::Database`]
+    /// when SQLite fails.
+    pub fn back_up(path: &Path, to: &Path) -> Result<(), StoreError> {
+        schema::back_up(path, to)
+    }
+
+    /// [`Store::open`] with `schema`'s migrations.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::open`].
+    pub fn open_with(path: &Path, schema: &Schema) -> Result<Self, StoreError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         // Before the file is opened for writing: a newer file stays exactly as it was.
-        schema::refuse_newer(path)?;
+        schema::upgrade(path, schema)?;
         let mut conn = Connection::open_with_flags(path, flags)?;
         // FULL: a committed offer survives a power loss as well as a killed process, so no
         // batch is ever written to a worker without its turn on disk.
@@ -105,7 +139,7 @@ impl Store {
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;",
         )?;
-        schema::migrate(&mut conn)?;
+        schema::migrate(&mut conn, schema)?;
         Ok(Self { conn })
     }
 

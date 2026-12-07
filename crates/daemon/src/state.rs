@@ -7,7 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use descant_protocol::StateDir;
-use descant_store::Store;
+use descant_store::{Schema, Store, Upgrade};
 
 use crate::DaemonError;
 use crate::{credential, workers};
@@ -46,11 +46,47 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     // SQLite gives the -wal and -shm files the database file's permissions, so creating it
     // private first keeps all three private.
     create_private(&database)?;
-    let mut store = Store::open(&database)?;
+    let schema = crate::test_schema().unwrap_or_else(Schema::shipped);
+    // A newer file is refused here untouched; an older one is copied before the notice, and
+    // the notice comes before the migrations (REQ-042).
+    if let Some(upgrade) = Store::upgrade(&database, &schema)? {
+        let backup = backup_path(state, upgrade.from);
+        Store::back_up(&database, &backup)?;
+        eprintln!(
+            "descant daemon: notice: {}",
+            upgrade_notice(upgrade, &backup, &database)
+        );
+    }
+    let mut store = Store::open_with(&database, &schema)?;
     let human = credential::human(&state.human_credential(), &mut store)?;
     create_private_dir(&state.workers())?;
     workers::reconcile(&mut store, state)?;
     Ok(Prepared { lock, store, human })
+}
+
+/// Where the copy of the database at `version` goes before an upgrade: beside it, named by the
+/// version and the time, so no earlier copy is replaced.
+fn backup_path(state: &StateDir, version: i64) -> PathBuf {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let name = format!("descant.db.v{version}-{millis}.bak");
+    state.root().join(name)
+}
+
+/// The downgrade notice: what is about to happen, that it cannot be undone by an older
+/// Descant, and how to go back with the copy.
+fn upgrade_notice(upgrade: Upgrade, backup: &Path, database: &Path) -> String {
+    format!(
+        "upgrading the state database from version {from} to {to}. Descant cannot be \
+         downgraded: an older Descant refuses a database this one has upgraded. A copy at \
+         version {from} is at {backup}; to go back to an older Descant, stop the daemon, remove \
+         {database} and its -wal and -shm files, and put the copy in its place.",
+        from = upgrade.from,
+        to = upgrade.to,
+        backup = backup.display(),
+        database = database.display(),
+    )
 }
 
 /// Takes the exclusive lock that keeps one daemon per state directory, and writes this process's id into

@@ -124,6 +124,19 @@ pub(crate) fn test_descant() -> Option<std::path::PathBuf> {
     None
 }
 
+/// The shipped migrations and one more, read from the file a test names with
+/// `DESCANT_TEST_MIGRATION`, standing for a later release's (AC-017); only in a build with the
+/// `test-hooks` feature.
+pub(crate) fn test_schema() -> Option<descant_store::Schema> {
+    #[cfg(feature = "test-hooks")]
+    return std::env::var_os("DESCANT_TEST_MIGRATION").map(|file| {
+        let sql = std::fs::read_to_string(&file).expect("the test's migration file");
+        descant_store::Schema::with_test_migration(sql)
+    });
+    #[cfg(not(feature = "test-hooks"))]
+    None
+}
+
 /// Runs the daemon in the calling thread until it is stopped.
 ///
 /// # Errors
