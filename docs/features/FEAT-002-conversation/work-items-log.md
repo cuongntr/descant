@@ -212,3 +212,37 @@ FINDINGS:
   8 recorder copied the Human's server entries; a process id and the shell kept — fixed, recordings scrubbed again — code-error
 ANSWERED IN: 533b9da, tree 1bf714506ca489b8a25fdb8091a89ce23c2fbab7; cargo xtask verify pass, 296 passed 0 failed; 26 planted bugs in codex.rs all caught (M15 dropped: equivalent once ends always carry an id)
 ```
+
+```text
+ITEM: FEAT-002/WP-012
+CHECK: SEND BACK
+CAUSE: code-error
+ROUND: 2, the findings of round 1 and the diff since tree ad045a0f (4a707fa..533b9da), by Codex 0.163.0 read-only, reasoning high; it reused the recorded verification
+FINDINGS:
+  1 codex.rs as_launched requires command, args and env present but not enabled or default_tools_approval_mode: a config/read answer without them passes, so the check does not prove the server enabled and its tools approved — open: not fixed, as the rounds rule stops fixing after a second SEND BACK; to the owner
+Round 1's eight findings: answered, by the checker's word.
+```
+
+```text
+ITEM: FEAT-002/WP-012
+RESULT: ready to accept
+COMMIT: 533b9da
+TREE: 1bf714506ca489b8a25fdb8091a89ce23c2fbab7
+VERIFIED: full — cargo xtask verify — pass, 296 passed 0 failed — about 4 min
+ACCEPTANCE:
+  transcripts recorded from Codex 0.163.0 (gpt-6-luna, low effort, worker launch arguments): completed; two turns in one thread; interrupted; declined approval; process ended mid-turn; plus a turn/start the worker refused, an allowed command, a disabled server of the Human's — pass — crates/agents/tests/codex.rs
+           seen failing: 26 planted bugs in codex.rs, each caught by a named test
+  forged messages: turn/completed interrupted, failed, with an error, odd or missing status, another turn id, duplicated, no turn open, another thread, no or empty or mistyped id, read before the bind (several, in order); turn/start error, no id, empty id, a reused id; not JSON objects — pass — same file
+           seen failing: as above
+  launch arguments and thread/start parameters for refuse and allow; the Human's MCP servers disabled, names and paths as TOML strings with every control character — pass — the_launch_disables_..., paths_and_names_..., the_session_asks_in_order_...
+           seen failing: M11, M12, M26
+  the Human's MCP servers read from a config.toml — pass — the_humans_servers_are_read_from_a_config_toml
+           seen failing: n/a, a parser of Codex's own format with no branch to break but the table lookup
+  config.toml naming codex for a role — pass — config::tests::a_role_may_name_codex
+           seen failing: before the change (codex was an unknown agent)
+  independent review of the Codex event mapping (D-001) — SEND BACK x2 — see the check blocks; one finding open
+OUTSIDE THE PACKAGE: the daemon refuses a role set to codex (crates/daemon/src/{agent,calls,workers}.rs), with test a_role_set_to_codex_is_refused_and_not_run_as_another_agent, seen failing with the guard removed: adding Agent::Codex would otherwise run Claude Code for such a role. DescantTools and the version standing moved to the crate root, Claude Code's behaviour unchanged (its tests unchanged and passing).
+DECISIONS: Session keeps Descant's side of the JSON-RPC conversation without doing input or output; the daemon only carries lines (WP-022). refuse = untrusted approval policy with the read-only sandbox. Every request of the worker's is refused; approvals declined, others answered with a JSON-RPC error. Codex lists no built-in tools, so its effective settings (config/read) and server inventory (mcpServerStatus/list) stand for the tool list. Design 'Workers' records these.
+NOT DONE: none of the package; running Codex workers is WP-022.
+RISK ACCEPTED: none yet. For the owner: (1) round 2's open finding; (2) an allow thread (danger-full-access) makes Codex write [projects."<dir>"] trust_level = "trusted" into the Human's ~/.codex/config.toml at thread/start, whichever way the sandbox is given (recorded in turn-events-codex.md); AC-025 wants every configuration file unchanged, so WP-023 cannot pass with allow as designed. ~/.codex/config.toml was restored from its copy each time (SHA-256 0772345e… before and after).
+```
