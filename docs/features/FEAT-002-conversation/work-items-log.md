@@ -176,3 +176,22 @@ DECISIONS: the owner, 2026-12-07: round 4's finding fixed in this package (above
 NOT DONE: none
 RISK ACCEPTED: none
 ~~~
+
+```text
+ITEM: FEAT-002/WP-021
+RESULT: ready to accept
+COMMIT: e2df624
+TREE: af2e912307777ba1bf3de041b0cf76d2b4dba8ff
+VERIFIED: full — cargo xtask verify — pass, 264 passed 0 failed — about 4 min
+ACCEPTANCE:
+  stat Z with session -1 reads as gone — pass — linux.rs a_process_being_reaped_is_gone
+           seen failing: before the change (left: Err("unexpected session"), right: Ok(Gone))
+  session -1 in R, S, D, T, t is still an error — pass — same test
+           seen failing: n/a, the behaviour was already so
+  supervise test passes repeatedly — pass — a_worker_that_keeps_starting_processes_is_stopped_whole run 50 times in a row, 50 passed, plus the verify run
+           seen failing: once on 2026-12-07 in WP-003's verification; the race is rare and was not reproduced on demand
+OUTSIDE THE PACKAGE: none
+DECISIONS: the stat decision moved into a pure function read_stat returning Stat::Gone or Stat::There, so it can be tested without a process
+NOT DONE: none
+RISK ACCEPTED: none; independent check not run (risk integration, not required)
+```
