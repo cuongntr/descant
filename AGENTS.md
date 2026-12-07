@@ -17,14 +17,18 @@ toolchain is pinned in `rust-toolchain.toml`.
 | check the crate dependency direction alone | `cargo xtask check-deps` (rules in `xtask/src/deps.rs`) |
 | test one crate | `cargo test -p descant-<crate>` |
 | build the binary | `cargo build -p descant-cli` (produces `descant`) |
-| check the docs | `python3 tools/docs_lint.py .` (copied from the `shaping-work` skill; copy again when the skill changes) |
+| check the docs | `python3 <skills>/product-stewardship/scripts/docs_lint.py .` |
 | check for words the glossary rules out | `python3 tools/check_words.py .` |
-| see or change work-item status | `python3 tools/work_items.py ready\|set <plan.md> …` (copied from the `delivering-work` skill) |
+| see or change work-item status, log a handing-back or check | `python3 <skills>/delivering-work/scripts/work_items.py ready\|set\|log <plan.md> …` |
+
+`<skills>` is the folder your harness installed the skills in (`~/.agents/skills` with
+`npx skills`). Run the skills' scripts from there and do not copy them into this repository:
+a copy falls behind the skill's text.
 
 ## Work items
 
-No tracker yet: status is in `work-items.md` beside each plan and changes only through
-`tools/work_items.py`. Change this section when a tracker is chosen.
+No tracker yet: status is in `work-items.md` beside each plan and changes only through the
+`delivering-work` skill's `work_items.py`. Change this section when a tracker is chosen.
 
 ## What to read
 
