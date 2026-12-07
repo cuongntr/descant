@@ -1167,6 +1167,70 @@ fn a_version_that_cannot_be_read_starts_no_worker_and_leaves_no_process() {
     }
 }
 
+/// A version's process that exits at once, leaving a child that holds its output, is not reaped
+/// until its group is killed: until then its id, which names the group, cannot be given to
+/// another process, so the kill reaches no one else.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_version_process_is_not_reaped_before_its_group_is_killed() {
+    let world = World::new();
+    let daemon = Daemon::start_with(
+        &world.state,
+        &[
+            ("DESCANT_TEST_CLAUDE_VERSION_HANG", "leave"),
+            ("DESCANT_TEST_VERSION_WAIT_MS", "2000"),
+        ],
+    );
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let params = human.params(json!({"role": "peer"}));
+    let start = std::thread::spawn(move || c.call("start", &params));
+    let given = common::beside(&world.state).join("given");
+    let read_pid = |name: &str| -> Option<u32> {
+        std::fs::read_to_string(given.join(name))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    eventually("the version's process", || {
+        read_pid("version-leader.pid").is_some() && read_pid("version-hang.pid").is_some()
+    });
+    let (leader, child) = (
+        read_pid("version-leader.pid").unwrap(),
+        read_pid("version-hang.pid").unwrap(),
+    );
+    // Its state in `/proc`: `Z` once it has exited and is not reaped; none once it is reaped.
+    let state = |pid: u32| {
+        let line = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        line.rsplit(')')
+            .next()?
+            .split_whitespace()
+            .next()
+            .map(str::to_owned)
+    };
+    eventually("the version's process to exit", || {
+        state(leader).as_deref() == Some("Z")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        state(leader).as_deref(),
+        Some("Z"),
+        "reaped before its group was killed"
+    );
+    assert!(alive(child));
+
+    let answer = start.join().unwrap();
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("did not end within 2s")),
+        "{answer}"
+    );
+    eventually("the child to be killed", || !alive(child));
+    eventually("the process to be reaped", || state(leader).is_none());
+}
+
 /// A `claude` on the daemon's `PATH` that the daemon may not run is passed over, as a shell's
 /// search passes it over, though its mode has execute bits (another user's).
 #[test]

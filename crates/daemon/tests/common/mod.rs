@@ -129,11 +129,12 @@ impl Daemon {
         // Asked for its version, it gives the one Descant was tested with, or
         // `DESCANT_TEST_CLAUDE_VERSION`, and exits with `DESCANT_TEST_CLAUDE_VERSION_EXIT`; with
         // `DESCANT_TEST_CLAUDE_VERSION_HANG` it starts a child that holds its output, whose id it
-        // writes to `given/version-hang.pid`, and waits for it, or with `leave` exits at once.
+        // writes to `given/version-hang.pid` (its own to `version-leader.pid`), and waits for it,
+        // or with `leave` exits at once.
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = --version ]; then\n\
              if [ -n \"$DESCANT_TEST_CLAUDE_VERSION_HANG\" ]; then\n\
-             sleep 600 & echo $! > '{given}/version-hang.pid'\n\
+             echo $$ > '{given}/version-leader.pid'; sleep 600 & echo $! > '{given}/version-hang.pid'\n\
              [ \"$DESCANT_TEST_CLAUDE_VERSION_HANG\" = leave ] && exit 0; wait\nfi\n\
              echo \"${{{VERSION_ENV}:-{tested}}} (Claude Code)\"\n\
              exit \"${{DESCANT_TEST_CLAUDE_VERSION_EXIT:-0}}\"\nfi\n\
