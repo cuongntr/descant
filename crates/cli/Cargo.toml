@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "descant"
@@ -27,3 +28,7 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+# The one package the release ships, though no crate is published to crates.io.
+[package.metadata.dist]
+dist = true

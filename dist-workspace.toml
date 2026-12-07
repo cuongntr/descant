@@ -1,0 +1,18 @@
+# Release archives and the shell installer (decision D-008), built by `dist` (cargo-dist).
+# .github/workflows/release.yml was generated from this file by `dist generate` and then edited
+# by hand (see the comments marked "Descant:" in it), so `dist` no longer rewrites it
+# (`allow-dirty`). After a change here, run `dist generate` and carry those edits over.
+
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+allow-dirty = ["ci"]
+installers = ["shell"]
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+# Only the `descant` binary is shipped; the other crates are libraries or tooling.
+precise-builds = true
+install-path = ["$XDG_BIN_HOME/", "~/.local/bin/"]
+install-updater = false

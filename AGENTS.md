@@ -17,6 +17,8 @@ toolchain is pinned in `rust-toolchain.toml`.
 | check the crate dependency direction alone | `cargo xtask check-deps` (rules in `xtask/src/deps.rs`) |
 | test one crate | `cargo test -p descant-<crate>` |
 | build the binary | `cargo build -p descant-cli` (produces `descant`) |
+| build the release archives and installer locally | `dist build` ([cargo-dist](https://github.com/axodotdev/cargo-dist) 0.34.0; settings in `dist-workspace.toml`) |
+| install a built release on a clean Linux container | `sh tools/install-check-container.sh ubuntu:24.04 target/distrib` |
 | check the docs | `python3 <skills>/product-stewardship/scripts/docs_lint.py .` |
 | check for words the glossary rules out | `python3 tools/check_words.py .` |
 | see or change work-item status, log a handing-back or check | `python3 <skills>/delivering-work/scripts/work_items.py ready\|set\|log <plan.md> …` |
