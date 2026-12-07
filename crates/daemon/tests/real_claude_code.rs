@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -137,44 +138,31 @@ impl Real {
     }
 }
 
-/// The `descant` binary of this build, which `cargo build -p descant-cli` puts beside the
-/// directory of this test binary. One older than any source of the workspace may not be what
-/// is under test, and is refused.
+/// The `descant` binary of the tree under test, built by this test into a target directory of
+/// its own, so no other build's binary can stand in for it.
 fn descant_binary() -> String {
-    let exe = std::env::current_exe().unwrap();
-    let descant = exe.parent().unwrap().parent().unwrap().join("descant");
-    let fix = "run `cargo build -p descant-cli` first";
-    let built = std::fs::metadata(&descant)
-        .and_then(|m| m.modified())
-        .unwrap_or_else(|e| panic!("{}: {e}; {fix}", descant.display()));
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut newer = Vec::new();
-    for top in ["crates", "scores", "Cargo.toml", "Cargo.lock"] {
-        sources_newer(&workspace.join(top), built, &mut newer);
-    }
-    assert!(
-        newer.is_empty(),
-        "{} is older than {newer:?}; {fix}",
-        descant.display()
-    );
-    descant.to_str().unwrap().to_owned()
-}
-
-/// The files under `path` that make up the binary (not tests) and changed after `built`.
-fn sources_newer(path: &Path, built: std::time::SystemTime, newer: &mut Vec<PathBuf>) {
-    if path.is_dir() {
-        if path.file_name().is_some_and(|n| n == "tests") {
-            return;
-        }
-        for entry in std::fs::read_dir(path).unwrap() {
-            sources_newer(&entry.unwrap().path(), built, newer);
-        }
-    } else if std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .is_ok_and(|changed| changed > built)
-    {
-        newer.push(path.to_owned());
-    }
+    static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("real-descant");
+            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let status = Command::new(env!("CARGO"))
+                .args([
+                    "build",
+                    "--quiet",
+                    "--locked",
+                    "-p",
+                    "descant-cli",
+                    "--target-dir",
+                ])
+                .arg(&target)
+                .current_dir(&workspace)
+                .status()
+                .unwrap();
+            assert!(status.success(), "building the descant binary failed");
+            target.join("debug/descant").to_str().unwrap().to_owned()
+        })
+        .clone()
 }
 
 fn marks(dir: &Path) -> Vec<String> {
@@ -638,8 +626,9 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
     let worker = human.start(&mut c, "refuser");
     let credential = real.state.workers().join(format!("{worker}.credential"));
     let state = real.state.root().to_str().unwrap().to_owned();
+    let (wrapper, told) = recording_descant(&real);
     let tools = claude_code::DescantTools {
-        program: &real.descant,
+        program: wrapper.to_str().unwrap(),
         credential_file: credential.to_str().unwrap(),
         state_dir: &state,
     };
@@ -674,6 +663,15 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
         ],
         "{init}"
     );
+
+    // The tools were given to the agent as `protocol` defines them: names, descriptions and
+    // parameters.
+    let listed = listed_tools(&told);
+    let defined: Vec<Value> = Tool::ALL
+        .iter()
+        .map(|t| json!({"name": t.name(), "description": t.description(), "inputSchema": t.input_schema()}))
+        .collect();
+    assert_eq!(listed, defined);
 
     let calls = tool_calls(&events);
     let call = |tool: Tool| {
@@ -741,6 +739,30 @@ fn human_outside_the_routes(c: &mut Connection, human: &Human, project: &Path) -
     );
     let start = c.call("start", &as_human(json!({"role": "other"})));
     (refused(send), refused(start))
+}
+
+/// `descant mcp` behind a wrapper that keeps a copy of all it tells the agent: the wrapper, and
+/// the file of the copy.
+fn recording_descant(real: &Real) -> (PathBuf, PathBuf) {
+    let told = real.dir.path().join("told.jsonl");
+    let wrapper = real.dir.path().join("descant-recorded");
+    let script = format!(
+        "#!/bin/sh\n'{}' \"$@\" | tee '{}'\n",
+        real.descant,
+        told.display()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (wrapper, told)
+}
+
+/// The tools `descant mcp` listed to the agent, from the copy [`recording_descant`] kept.
+fn listed_tools(told: &Path) -> Vec<Value> {
+    let told = std::fs::read_to_string(told).unwrap();
+    told.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|answer| answer["result"]["tools"].as_array().cloned())
+        .unwrap_or_else(|| panic!("no tools/list answer in: {told}"))
 }
 
 /// Each tool call in a stream: what the agent sent, the text it was given back, and whether

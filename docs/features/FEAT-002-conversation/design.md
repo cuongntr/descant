@@ -554,8 +554,8 @@ over copying the file to check it.
   `CLAUDE_CODE_OAUTH_TOKEN` with the user configuration in a temporary `CLAUDE_CONFIG_DIR`: a
   subscription login works, no API key is needed, and the Human's own configuration is neither
   read nor written. The daemon of those tests runs inside the test binary, so its workers run
-  the `descant` binary built beside it as their MCP server: `cargo build -p descant-cli` comes
-  first, and a binary older than any source of the workspace is refused.
+  a `descant` binary the tests build from the tree under test, into a target directory of
+  their own, as their MCP server.
 - The network-denied run uses an unprivileged user and network namespace (`unshare -rn`) on
   Linux; where those are disabled the run is skipped and the skip is recorded, never passed.
 - The exit suite measures send latency and the status and waiting-view latency at 100,000 mails.
