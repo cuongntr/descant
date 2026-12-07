@@ -276,80 +276,79 @@ fn a_worker_may_not_read_the_humans_inbox() {
     );
 }
 
-/// A daemon that dies while serving a tool's call leaves the agent told it is unreachable, and
-/// how to send again without sending twice. The daemon here is a stand-in that says `hello`,
-/// reads the call and closes the connection.
+/// A daemon that dies while a tool's call is with it, before or after its `hello`, leaves the
+/// agent told it is unreachable. The daemon here is a stand-in that closes the connection: at
+/// once, or after answering `hello` and reading the call.
 #[test]
-fn a_call_the_daemon_dies_in_is_unreachable_with_how_to_send_again() {
+fn a_call_the_daemon_dies_in_is_unreachable() {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
-    let home = Home::new();
-    std::fs::create_dir(&home.state).unwrap();
-    std::fs::set_permissions(&home.state, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = home.state.join("daemon.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let credential = home.state.join("a.credential");
-    std::fs::write(&credential, "00\n").unwrap();
-    let server = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut writer = stream;
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let hello = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocol": 1, "daemon": "x"}});
-        writeln!(writer, "{hello}").unwrap();
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        line
-    });
-    let mut mcp = Mcp::start(&home, &credential);
-    let send = json!({"to": "lead", "body": "x", "client_id": "c1"});
-    let error = mcp.call("send", &send).unwrap_err();
-    assert_eq!(error["refusal"], "daemon_unreachable", "{error}");
-    assert!(
-        error["message"]
-            .as_str()
-            .unwrap()
-            .contains("same client_id"),
-        "{error}"
-    );
-    assert!(server.join().unwrap().contains("\"method\":\"send\""));
+    for says_hello in [false, true] {
+        let home = Home::new();
+        std::fs::create_dir(&home.state).unwrap();
+        std::fs::set_permissions(&home.state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = home.state.join("daemon.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let credential = home.state.join("a.credential");
+        std::fs::write(&credential, "00\n").unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if !says_hello {
+                return line;
+            }
+            let hello =
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"protocol": 1, "daemon": "x"}});
+            writeln!(writer, "{hello}").unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            line
+        });
+        let mut mcp = Mcp::start(&home, &credential);
+        let send = json!({"to": "lead", "body": "x", "client_id": "c1"});
+        let error = mcp.call("send", &send).unwrap_err();
+        assert_eq!(
+            error["refusal"], "daemon_unreachable",
+            "{says_hello}: {error}"
+        );
+        let read = server.join().unwrap();
+        if says_hello {
+            // The call reached it: the agent is told how to send again without sending twice.
+            assert!(read.contains("\"method\":\"send\""), "{read}");
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains("same client_id"), "{error}");
+        } else {
+            assert!(read.contains("\"method\":\"hello\""), "{read}");
+        }
+    }
 }
 
-/// The daemon and the team may be in different directories, and the state directory named
-/// relative to the daemon's: a worker's tools still reach its daemon, from its team's directory,
-/// run as the worker's MCP configuration says.
-#[test]
-fn a_workers_tools_reach_its_daemon_from_its_teams_directory() {
-    let home = Home::new();
-    let top = home.state.parent().unwrap().to_owned();
-    let project = top.join("project");
-    std::fs::create_dir(&project).unwrap();
-    let args = top.join("args");
+/// What the stand-in `claude` of `home` records of its arguments, one per line, in `file`.
+fn recording_claude(home: &Home, file: &Path) {
     home.claude(&format!(
         "#!/bin/sh\n[ \"$1\" = --version ] && exec echo '2.1.337 (Claude Code)'\n\
          printf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\n",
-        args.display()
+        file.display()
     ));
-    let run = |dir: &Path, state: &str, args: &[&str]| {
-        let out = home.descant_at(dir, state.as_ref(), args);
-        assert!(out.status.success(), "{args:?}: {}", common::stderr(&out));
-    };
-    run(&top, "state", &["daemon", "start"]);
-    run(&project, "../state", &["team", "found", "lead-peer"]);
-    run(&project, "../state", &["start", "peer"]);
+}
 
+/// Runs Descant's MCP server as the worker's configuration recorded in `file` names it, in
+/// `dir`, and calls its `team` tool.
+fn team_as_configured(file: &Path, dir: &Path) -> Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !args.exists() {
+    while !file.exists() {
         assert!(
             std::time::Instant::now() < deadline,
             "the worker did not start"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let given = std::fs::read_to_string(&args).unwrap();
+    let given = std::fs::read_to_string(file).unwrap();
     let lines: Vec<&str> = given.lines().collect();
     let at = lines.iter().position(|l| *l == "--mcp-config").unwrap();
     let config: Value = serde_json::from_str(lines[at + 1]).unwrap();
@@ -366,18 +365,66 @@ fn a_workers_tools_reach_its_daemon_from_its_teams_directory() {
             "DESCANT_STATE_DIR",
             server["env"]["DESCANT_STATE_DIR"].as_str().unwrap(),
         )
-        .current_dir(&project)
+        .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap_or_else(|e| panic!("running {server}: {e}"));
     let mut mcp = Mcp {
         input: child.stdin.take().unwrap(),
         output: BufReader::new(child.stdout.take().unwrap()),
         child,
         next: 1,
     };
-    let team = mcp.call("team", &json!({})).unwrap();
-    assert_eq!(team["role"], "peer", "{team}");
+    mcp.call("team", &json!({})).unwrap()
+}
+
+/// The daemon and the team may be in different directories, and the state directory named
+/// relative to the daemon's: a worker's tools still reach its daemon, from its team's directory,
+/// run as the worker's MCP configuration says.
+#[test]
+fn a_workers_tools_reach_its_daemon_from_its_teams_directory() {
+    let home = Home::new();
+    let top = home.state.parent().unwrap().to_owned();
+    let project = top.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let args = top.join("args");
+    recording_claude(&home, &args);
+    let run = |dir: &Path, state: &str, args: &[&str]| {
+        let out = home.descant_at(dir, state.as_ref(), args);
+        assert!(out.status.success(), "{args:?}: {}", common::stderr(&out));
+    };
+    run(&top, "state", &["daemon", "start"]);
+    run(&project, "../state", &["team", "found", "lead-peer"]);
+    run(&project, "../state", &["start", "peer"]);
+    assert_eq!(team_as_configured(&args, &project)["role"], "peer");
     run(&top, "state", &["daemon", "stop"]);
+}
+
+/// The `descant` binary replaced while its daemon runs, as an upgrade replaces it: a worker
+/// started afterwards is given a binary it can run, not the deleted file the daemon runs from.
+#[test]
+fn a_worker_started_after_the_binary_is_replaced_can_run_its_tools() {
+    let home = Home::new();
+    let top = home.state.parent().unwrap().to_owned();
+    let install = top.join("install");
+    std::fs::create_dir(&install).unwrap();
+    let installed = install.join("descant");
+    std::fs::copy(env!("CARGO_BIN_EXE_descant"), &installed).unwrap();
+    let args = top.join("args");
+    recording_claude(&home, &args);
+    let started = Command::new(&installed)
+        .args(["daemon", "start"])
+        .env("DESCANT_STATE_DIR", &home.state)
+        .env("PATH", home.path())
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{}", common::stderr(&started));
+    let fresh = install.join("descant.new");
+    std::fs::copy(env!("CARGO_BIN_EXE_descant"), &fresh).unwrap();
+    std::fs::rename(&fresh, &installed).unwrap();
+
+    home.ok(&["team", "found", "lead-peer"]);
+    home.ok(&["start", "peer"]);
+    assert_eq!(team_as_configured(&args, &top)["role"], "peer");
 }

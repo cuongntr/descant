@@ -72,7 +72,7 @@ impl Home {
         child.wait_with_output().unwrap()
     }
 
-    fn path(&self) -> std::ffi::OsString {
+    pub fn path(&self) -> std::ffi::OsString {
         let mut path = self.bin.clone().into_os_string();
         if let Some(rest) = std::env::var_os("PATH") {
             path.push(":");

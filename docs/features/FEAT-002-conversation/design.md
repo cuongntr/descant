@@ -326,7 +326,7 @@ How each agent runs as a worker, as observed:
 |---|---|---|---|
 | Process | `claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence` | `codex app-server` on stdio, thread started `ephemeral` | `pi --mode rpc --no-session` |
 | Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config --settings '{"disableAllHooks": true}'`: user settings are not read and the project's hooks do not run (observed with a sentinel project hook) | `--disable hooks`; each MCP server named in the Human's `config.toml` or in the working directory's `.codex/config.toml` disabled before launch with `-c mcp_servers.<name>.enabled=false`; app tools off with `-c features.apps=false` (all observed); the worker's reported tools are checked at start and a worker with any MCP server other than Descant's is stopped (fails closed) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
-| Descant's tools | `--mcp-config` with, as JSON, one stdio server `descant` running this daemon's own binary as `descant mcp --credential-file <path>` with `DESCANT_STATE_DIR` set, both paths absolute; allowed by the server's name, `--allowedTools mcp__descant` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
+| Descant's tools | `--mcp-config` with, as JSON, one stdio server `descant` running the daemon's binary, by the path it had when the daemon started (an upgrade that replaces the file leaves that path to the new binary, whose protocol the client then checks), as `descant mcp --credential-file <path>` with `DESCANT_STATE_DIR` set, both paths absolute; allowed by the server's name, `--allowedTools mcp__descant` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
 | Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `-c agents.enabled=false -c features.multi_agent_v2=false`, which Codex's source names as the reliable setting (observed: no agent tool listed); the tool list is checked and `health` reports one if present | pi has none of its own |
 | A batch is given as | a user message on stdin | `turn/start` | `prompt` |
 | The turn ends with | `result` with `subtype: success`, `is_error: false` and `terminal_reason: completed`, matched by `result_index` | `turn/completed` with `status: completed`, matched by `turn.id` | `agent_settled` with `aborted: false`, for the one open turn |
@@ -379,9 +379,10 @@ tool error whose text is `{"refusal": <code>, "message": ...}`, with the code th
 the message alone when the call failed otherwise. `descant mcp` keeps nothing between calls: for
 each one it connects to the daemon, so a daemon that is down is `daemon_unreachable` whatever
 became of the credential file, then reads the credential file, so a stopped worker's call is
-`not_registered`. A call whose connection breaks before the answer is also
-`daemon_unreachable`, with the advice that a `send` given again with its `client_id` is recorded
-at most once.
+`not_registered`. A daemon that takes the connection and closes it before
+answering `hello` is `daemon_unreachable`, for every client; a call whose connection breaks
+before its answer is too, with the advice that a `send` given again with its `client_id` is
+recorded at most once.
 
 Refusal codes, closed and never renamed: `daemon_unreachable`, `version_mismatch`,
 `not_registered`, `not_a_member`, `unknown_recipient`, `ambiguous_recipient`, `unknown_role`,
@@ -554,7 +555,7 @@ over copying the file to check it.
   subscription login works, no API key is needed, and the Human's own configuration is neither
   read nor written. The daemon of those tests runs inside the test binary, so its workers run
   the `descant` binary built beside it as their MCP server: `cargo build -p descant-cli` comes
-  first.
+  first, and a binary older than any source of the workspace is refused.
 - The network-denied run uses an unprivileged user and network namespace (`unshare -rn`) on
   Linux; where those are disabled the run is skipped and the skip is recorded, never passed.
 - The exit suite measures send latency and the status and waiting-view latency at 100,000 mails.

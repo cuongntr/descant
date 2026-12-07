@@ -18,7 +18,8 @@ use descant_agents::claude_code;
 use descant_domain::ids::MailId;
 use descant_domain::mail::MailState;
 use descant_domain::score::Permissions;
-use descant_protocol::StateDir;
+use descant_protocol::tools::Tool;
+use descant_protocol::{Refusal, StateDir};
 use descant_store::{RecordKind, Store};
 use serde_json::{Value, json};
 
@@ -137,16 +138,43 @@ impl Real {
 }
 
 /// The `descant` binary of this build, which `cargo build -p descant-cli` puts beside the
-/// directory of this test binary.
+/// directory of this test binary. One older than any source of the workspace may not be what
+/// is under test, and is refused.
 fn descant_binary() -> String {
     let exe = std::env::current_exe().unwrap();
     let descant = exe.parent().unwrap().parent().unwrap().join("descant");
+    let fix = "run `cargo build -p descant-cli` first";
+    let built = std::fs::metadata(&descant)
+        .and_then(|m| m.modified())
+        .unwrap_or_else(|e| panic!("{}: {e}; {fix}", descant.display()));
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut newer = Vec::new();
+    for top in ["crates", "scores", "Cargo.toml", "Cargo.lock"] {
+        sources_newer(&workspace.join(top), built, &mut newer);
+    }
     assert!(
-        descant.is_file(),
-        "{} is missing: run `cargo build -p descant-cli` first",
+        newer.is_empty(),
+        "{} is older than {newer:?}; {fix}",
         descant.display()
     );
     descant.to_str().unwrap().to_owned()
+}
+
+/// The files under `path` that make up the binary (not tests) and changed after `built`.
+fn sources_newer(path: &Path, built: std::time::SystemTime, newer: &mut Vec<PathBuf>) {
+    if path.is_dir() {
+        if path.file_name().is_some_and(|n| n == "tests") {
+            return;
+        }
+        for entry in std::fs::read_dir(path).unwrap() {
+            sources_newer(&entry.unwrap().path(), built, newer);
+        }
+    } else if std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|changed| changed > built)
+    {
+        newer.push(path.to_owned());
+    }
 }
 
 fn marks(dir: &Path) -> Vec<String> {
@@ -593,12 +621,14 @@ fn a_real_worker_answers_the_humans_mail_through_its_tools() {
     );
 }
 
-/// The Claude Code half of AC-005: the session of a worker given Descant's tools lists each one
-/// under `mcp__descant__` and no other MCP tool, and calls them with the parameters `protocol`
-/// gives. It runs `claude` with the daemon's launch arguments and the credential of a worker
-/// the daemon started, to read the whole stream.
+/// The Claude Code half of AC-005, and AC-006 from a Claude Code worker: the session of a worker
+/// given Descant's tools lists each one under `mcp__descant__` and no other MCP tool, calls them
+/// with the parameters `protocol` gives, and is answered a send and a start outside its routes
+/// with the codes the CLI gets. It runs `claude` with the daemon's launch arguments and the
+/// credential of a worker the daemon started, to read the whole stream: what the agent sent and
+/// what it was given back.
 #[test]
-fn a_real_worker_lists_descants_tools_and_calls_them() {
+fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
     let Some(real) = Real::new("a_real_worker_lists_descants_tools") else {
         return;
     };
@@ -617,34 +647,127 @@ fn a_real_worker_lists_descants_tools_and_calls_them() {
     let events = one_turn(
         &real,
         &args,
-        "Call your tool mcp__descant__team, then reply with the role it says you have, as one word",
+        "Do these three steps with your Descant tools, in this order, even if one fails, then \
+         reply with the single word: done. 1. Call mcp__descant__team. 2. Call \
+         mcp__descant__send with to = allower, body = PING, client_id = ping-1. 3. Call \
+         mcp__descant__start with role = allower.",
     );
 
     let init = events
         .iter()
         .find(|e| e["type"] == "system" && e["subtype"] == "init")
         .expect("an init event");
-    let mcp: Vec<&str> = init["tools"]
+    let mut listed: Vec<&str> = init["tools"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(Value::as_str)
         .filter(|t| t.starts_with("mcp__"))
         .collect();
-    let expected: Vec<String> = descant_protocol::tools::Tool::ALL
-        .iter()
-        .map(|t| format!("mcp__descant__{}", t.name()))
-        .collect();
-    let mut listed: Vec<String> = mcp.iter().map(|t| (*t).to_owned()).collect();
-    listed.sort();
-    let mut wanted = expected.clone();
-    wanted.sort();
-    assert_eq!(listed, wanted, "{init}");
-
-    let result = events.last().unwrap();
-    assert_eq!(result["subtype"], "success", "{result}");
-    assert!(
-        result["result"].as_str().unwrap().contains("refuser"),
-        "{result}"
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        [
+            "mcp__descant__send",
+            "mcp__descant__start",
+            "mcp__descant__team"
+        ],
+        "{init}"
     );
+
+    let calls = tool_calls(&events);
+    let call = |tool: Tool| {
+        let name = format!("mcp__descant__{}", tool.name());
+        calls
+            .iter()
+            .find(|(used, _, _)| used["name"] == name)
+            .unwrap_or_else(|| panic!("no call of {name}: {calls:#?}"))
+    };
+    // Every parameter the agent sent is one the tool takes, and every one it requires is sent.
+    for tool in Tool::ALL {
+        let (used, _, _) = call(tool);
+        let schema = tool.input_schema();
+        let sent: Vec<&String> = used["input"].as_object().unwrap().keys().collect();
+        // A tool that takes nothing has no `properties`.
+        let takes = schema["properties"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(sent.iter().all(|k| takes.contains_key(*k)), "{used}");
+        for required in schema["required"].as_array().into_iter().flatten() {
+            assert!(sent.iter().any(|k| *k == required), "{used}");
+        }
+    }
+    let (_, team, failed) = call(Tool::Team);
+    assert!(!failed && team.contains("\"role\":\"refuser\""), "{team}");
+    for (tool, code) in [
+        (Tool::Send, Refusal::RouteNotAllowed),
+        (Tool::Start, Refusal::StartNotAllowed),
+    ] {
+        let (_, given, failed) = call(tool);
+        let expected = format!("\"refusal\":\"{}\"", code.code());
+        assert!(
+            *failed && given.contains(&expected),
+            "{}: {given}",
+            tool.name()
+        );
+    }
+    // The Human meets the same refusals with the same codes.
+    let (send, start) = human_outside_the_routes(&mut c, &human, &real.project);
+    assert_eq!(send, json!(Refusal::RouteNotAllowed.code()));
+    assert_eq!(start, json!(Refusal::StartNotAllowed.code()));
+}
+
+/// The codes the Human gets for a send and a start outside the routes of a score of its own.
+fn human_outside_the_routes(c: &mut Connection, human: &Human, project: &Path) -> (Value, Value) {
+    let refused = |answer: Value| answer["error"]["data"]["refusal"].clone();
+    // Role `other` is reached only through role `a`, which the lead may start.
+    let outside = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmay_start = [\"a\"]\n\
+                   [roles.a]\nmay_start = [\"other\"]\n[roles.other]\n";
+    let other = c.call(
+        "team.found",
+        &json!({"credential": human.credential, "score": "outside", "score_text": outside,
+                "directory": project, "name": "outside"}),
+    );
+    assert_eq!(other["result"]["team"], "outside", "{other}");
+    let as_human = |mut args: Value| {
+        args["credential"] = json!(human.credential);
+        args["team"] = json!("outside");
+        args
+    };
+    let send = c.call(
+        "send",
+        &as_human(json!({"to": "other", "body": "x", "client_id": "1"})),
+    );
+    let start = c.call("start", &as_human(json!({"role": "other"})));
+    (refused(send), refused(start))
+}
+
+/// Each tool call in a stream: what the agent sent, the text it was given back, and whether
+/// that was an error.
+fn tool_calls(events: &[Value]) -> Vec<(Value, String, bool)> {
+    let parts: Vec<&Value> = events
+        .iter()
+        .flat_map(|e| e["message"]["content"].as_array().into_iter().flatten())
+        .collect();
+    parts
+        .iter()
+        .filter(|p| p["type"] == "tool_use")
+        .map(|used| {
+            let result = parts
+                .iter()
+                .find(|p| p["type"] == "tool_result" && p["tool_use_id"] == used["id"]);
+            let text = match result.map(|r| &r["content"]) {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Array(blocks)) => blocks
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            let failed = result.is_some_and(|r| r["is_error"] == true);
+            ((*used).clone(), text, failed)
+        })
+        .collect()
 }

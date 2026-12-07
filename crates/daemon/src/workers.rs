@@ -131,6 +131,11 @@ pub(crate) struct Workers {
     /// What the last worker to start a session listed of the sub-agent tools it must not have,
     /// if it listed any, for `health`.
     sub_agents: Mutex<Option<String>>,
+    /// The `descant` binary workers run as their MCP server, found as the daemon started: an
+    /// upgrade that replaces the file meanwhile leaves this path to the new binary, whose
+    /// protocol the client checks, where the running binary's own path would name a deleted
+    /// file.
+    descant: Result<std::path::PathBuf, String>,
 }
 
 /// A worker that started, and the warning its start gave, if any.
@@ -268,6 +273,7 @@ impl Workers {
             state,
             lifecycles: Mutex::new(Lifecycles::default()),
             sub_agents: Mutex::new(None),
+            descant: descant_program(),
         })
     }
 
@@ -481,8 +487,10 @@ impl Workers {
         let choice = config::load()?.worker(&worker.role);
         let path = self.state.worker_credential(id.get());
         // The program is the file whose version was just asked for.
+        let descant = self.descant.as_deref().map_err(Clone::clone)?;
         let args = launch_args(
             &self.state,
+            descant,
             &path,
             choice.model.as_deref(),
             plan.permissions,
@@ -548,6 +556,7 @@ impl Workers {
 /// Descant's tools.
 fn launch_args(
     state: &StateDir,
+    descant: &std::path::Path,
     credential_file: &std::path::Path,
     model: Option<&str>,
     permissions: descant_domain::score::Permissions,
@@ -563,7 +572,7 @@ fn launch_args(
             )
         })
     };
-    let program = utf8("the descant binary", &descant_program()?)?;
+    let program = utf8("the descant binary", descant)?;
     let credential_file = utf8("the credential file", credential_file)?;
     let state_dir = utf8("the state directory", state.root())?;
     let tools = claude_code::DescantTools {

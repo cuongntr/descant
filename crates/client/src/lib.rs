@@ -144,7 +144,18 @@ impl Client {
             protocol: PROTOCOL_VERSION,
             client: format!("descant {} ({client})", env!("CARGO_PKG_VERSION")),
         };
-        let answer: HelloResult = this.call(Call::Hello(hello))?;
+        // A daemon that took the connection but does not answer `hello` is not reached: nothing
+        // was asked of it yet.
+        let answer: HelloResult = this.call(Call::Hello(hello)).map_err(|e| match e {
+            ClientError::Io(e) => ClientError::refused(
+                Refusal::DaemonUnreachable,
+                format!(
+                    "the Descant daemon did not answer ({e}); if it stopped, start it with \
+                     `descant daemon start`"
+                ),
+            ),
+            other => other,
+        })?;
         if answer.protocol != PROTOCOL_VERSION {
             return Err(ClientError::refused(
                 Refusal::VersionMismatch,
