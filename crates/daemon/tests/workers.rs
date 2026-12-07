@@ -1047,15 +1047,22 @@ fn a_worker_starts_with_a_warning_at_an_untested_version_and_not_at_a_breaking_o
 
 /// AC-003 for Claude Code, forced: a worker whose session lists a sub-agent tool is stopped
 /// before its turn ends, its batch is given again, and `health` names it with the fix until a
-/// worker starts a session that lists none. That the real agent lists none is in
-/// `real_claude_code.rs`.
+/// worker starts a session that lists none; a later turn of a worker that already ran clears
+/// nothing, though Claude Code says its tools again with each turn. That the real agent lists
+/// none is in `real_claude_code.rs`.
 #[test]
 fn a_worker_that_lists_a_sub_agent_tool_is_stopped_and_named_by_health() {
     let world = World::new();
-    plan_roles(&world.state, &[("peer", "completed+sub-agents")]);
+    plan_roles(
+        &world.state,
+        &[("peer", "completed+sub-agents"), ("stuck", "completed")],
+    );
     let daemon = Daemon::start(&world.state);
     let mut c = daemon.connect();
     let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let earlier = human.start(&mut c, "stuck");
+    let mail = human.send(&mut c, earlier, "0", "hello");
+    world.wait_mail(mail, "acknowledged", acknowledged);
     let peer = human.start(&mut c, "peer");
     let mail = human.send(&mut c, peer, "1", "hello");
     eventually("the worker to be stopped", || !world.running(peer));
@@ -1073,10 +1080,105 @@ fn a_worker_that_lists_a_sub_agent_tool_is_stopped_and_named_by_health() {
         )),
         "{row}"
     );
+    let mail = human.send(&mut c, earlier, "1b", "again");
+    world.wait_mail(mail, "acknowledged", acknowledged);
+    assert_eq!(world.batches(earlier).len(), 2);
+    assert_eq!(agent_row(&mut c, &human)["problem"]["what"], json!(what));
 
     plan_roles(&world.state, &[("peer", "completed")]);
     let other = human.start(&mut c, "peer");
     let mail = human.send(&mut c, other, "2", "hello");
     world.wait_mail(mail, "acknowledged", acknowledged);
     assert_eq!(agent_row(&mut c, &human)["problem"], Value::Null);
+}
+
+/// The `claude` a worker runs is the one whose version was asked for: a relative entry of the
+/// daemon's `PATH` counts from the daemon's directory, not from the team's, where another
+/// `claude` waits.
+#[test]
+fn a_worker_runs_the_claude_whose_version_was_asked_for() {
+    let world = World::new();
+    let marks = common::beside(&world.state).join("given/impostor");
+    let impostor = world.project.join("claude");
+    std::fs::write(
+        &impostor,
+        format!("#!/bin/sh\ntouch '{}'\n", marks.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&impostor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(".:{}", std::env::var("PATH").unwrap_or_default());
+    let daemon = Daemon::start_with(&world.state, &[("PATH", &path)]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    wait_started(&world.state, peer);
+    assert!(!marks.exists(), "the team's `claude` ran");
+}
+
+/// A `claude --version` that fails, or does not end within its bound, is no version: the
+/// worker does not start, the reason is in the answer, the team's record and `health`, and
+/// nothing of the version's process is left running.
+#[test]
+fn a_version_that_cannot_be_read_starts_no_worker_and_leaves_no_process() {
+    let world = World::new();
+    let check = |env: &[(&str, &str)], reason: &str| {
+        let daemon = Daemon::start_with(&world.state, env);
+        let mut c = daemon.connect();
+        let human = Human::found(&mut c, &daemon, &format!("t{}", env.len()), &world.project);
+        let before = starts(&world);
+        let answer = c.call("start", &human.params(json!({"role": "peer"})));
+        let said = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(said.contains(reason), "{answer}");
+        assert_eq!(starts(&world), before, "no worker started");
+        let stops = world.records(&human.team, RecordKind::Stop);
+        assert!(stops.last().unwrap().contains(reason), "{stops:?}");
+        let row = agent_row(&mut c, &human);
+        assert_eq!(row["version"], Value::Null, "{row}");
+        assert!(
+            row["problem"]["what"]
+                .as_str()
+                .is_some_and(|what| what.contains(reason)),
+            "{row}"
+        );
+    };
+    check(
+        &[("DESCANT_TEST_CLAUDE_VERSION_EXIT", "3")],
+        "failed: exit status: 3",
+    );
+    check(
+        &[
+            ("DESCANT_TEST_CLAUDE_VERSION_HANG", "1"),
+            ("DESCANT_TEST_VERSION_WAIT_MS", "300"),
+        ],
+        "did not end within 300ms",
+    );
+    let hung = common::beside(&world.state).join("given/version-hang.pid");
+    let pid: u32 = std::fs::read_to_string(hung)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    eventually("the version's child to be killed", || !alive(pid));
+}
+
+/// A daemon started from a Claude Code session gives its workers none of that session's
+/// variables, such as its messaging token, and keeps the Human's own, such as
+/// `CLAUDE_CONFIG_DIR`.
+#[test]
+fn a_worker_inherits_nothing_of_a_claude_code_session() {
+    let world = World::new();
+    let session: Vec<(&str, &str)> = descant_agents::claude_code::SESSION_VARIABLES
+        .iter()
+        .map(|name| (*name, "from-the-session"))
+        .chain([("CLAUDE_CONFIG_DIR", "/kept")])
+        .collect();
+    let daemon = Daemon::start_with(&world.state, &session);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    wait_started(&world.state, peer);
+    let names =
+        std::fs::read_to_string(common::beside(&world.state).join(format!("given/{peer}.env")))
+            .unwrap();
+    assert_eq!(names, "CLAUDE_CONFIG_DIR");
 }

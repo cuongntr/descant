@@ -29,6 +29,26 @@ pub const TESTED: &[&str] = &["2.1.337"];
 /// The versions known to break Descant, each with the reason.
 pub const BREAKING: &[(&str, &str)] = &[];
 
+/// The variables a Claude Code session sets for the processes it runs (observed in 2.1.337),
+/// which a worker started from one must not inherit: a worker is no part of the Human's session,
+/// and some of them, such as its messaging token, would let the worker reach that session. The
+/// Human's own settings, such as `CLAUDE_CONFIG_DIR` or a login token, are kept.
+pub const SESSION_VARIABLES: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+];
+
 /// The argument that makes `claude` print its version and end.
 pub const VERSION_ARG: &str = "--version";
 

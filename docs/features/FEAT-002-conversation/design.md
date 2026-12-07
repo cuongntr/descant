@@ -298,16 +298,22 @@ while that sweep fails so, and at every daemon start.
 At daemon start every worker's credential is cleared before any call is served, so none of an
 earlier run is honoured, whatever point that run was killed at.
 
-**The agent's version and session.** Before each worker starts, the daemon asks the agent on its
-`PATH` for its version (`claude --version`, bounded to 10 seconds), so a version installed while
-the daemon runs counts. `agents` keeps each agent's tested versions and the versions known to
+**The agent's version and session.** Before each worker starts, the daemon finds the agent on
+its `PATH` as an absolute path (a relative entry counts from the daemon's directory) and asks
+that file for its version (`claude --version`, in a process group of its own killed whole after
+10 seconds; a failed exit is no version), then runs the same file as the worker, so a version
+installed while the daemon runs counts and the version checked is the version run. `agents` keeps each agent's tested versions and the versions known to
 break Descant, each with its reason (REQ-041). At a breaking version, or one that cannot be read,
 the worker does not start, and the reason is in the answer and the team's record; at a version
 that is not listed the worker starts, and the warning is in the answer and in the record of its
 start. When a worker's session starts it lists its tools: a worker that lists a sub-agent tool,
 which its launch arguments should have kept out, is stopped at once, its open turn ends
 unfinished, and `health` names it with the fix until a worker of that agent starts a session that
-lists none.
+lists none; Claude Code lists its tools again with each turn, and only a new process's first list
+clears it. A worker gets the daemon's environment without the variables a Claude Code session
+sets for its own processes (`claude_code::SESSION_VARIABLES`, such as its session id and
+messaging token), since the daemon may be started from one; the Human's own, such as
+`CLAUDE_CONFIG_DIR` or a login token, are kept.
 
 Rejected: a shim process per worker that keeps its pipes open across daemon restarts. It would
 let workers survive a daemon crash but doubles the process tree to supervise. Revisit if the

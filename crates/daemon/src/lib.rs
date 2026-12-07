@@ -94,6 +94,18 @@ pub(crate) fn crash_point(step: &str) {
     let _ = step;
 }
 
+/// How long a test lets `claude --version` take, with `DESCANT_TEST_VERSION_WAIT_MS`; only in a
+/// build with the `test-hooks` feature.
+pub(crate) fn test_version_wait() -> Option<std::time::Duration> {
+    #[cfg(feature = "test-hooks")]
+    return std::env::var("DESCANT_TEST_VERSION_WAIT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(std::time::Duration::from_millis);
+    #[cfg(not(feature = "test-hooks"))]
+    None
+}
+
 /// A version of Claude Code a test lists as breaking with `DESCANT_TEST_BREAKING=<version>`,
 /// since the shipped list may hold none; only in a build with the `test-hooks` feature.
 pub(crate) fn test_breaking() -> Option<String> {

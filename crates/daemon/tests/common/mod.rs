@@ -126,12 +126,21 @@ impl Daemon {
         std::fs::create_dir_all(test.join("given")).unwrap();
         let claude = test.join("claude");
         // Its version is the one Descant was tested with, or `DESCANT_TEST_CLAUDE_VERSION`.
+        // Asked for its version, it gives the one Descant was tested with, or
+        // `DESCANT_TEST_CLAUDE_VERSION`, and exits with `DESCANT_TEST_CLAUDE_VERSION_EXIT`; with
+        // `DESCANT_TEST_CLAUDE_VERSION_HANG` it first waits for a child that holds its output,
+        // whose id it writes to `given/version-hang.pid`.
         let script = format!(
-            "#!/bin/sh\n[ \"$1\" = --version ] && exec echo \"${{{VERSION_ENV}:-{}}} (Claude Code)\"\n\
-             exec env -u {HELPER_ENV} {STAND_IN_ENV}=\"$*\" '{}' daemon_helper --exact \
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then\n\
+             if [ -n \"$DESCANT_TEST_CLAUDE_VERSION_HANG\" ]; then\n\
+             sleep 600 & echo $! > '{given}/version-hang.pid'; wait\nfi\n\
+             echo \"${{{VERSION_ENV}:-{tested}}} (Claude Code)\"\n\
+             exit \"${{DESCANT_TEST_CLAUDE_VERSION_EXIT:-0}}\"\nfi\n\
+             exec env -u {HELPER_ENV} {STAND_IN_ENV}=\"$*\" '{exe}' daemon_helper --exact \
              --test-threads=1 --nocapture --quiet\n",
-            descant_agents::claude_code::TESTED[0],
-            std::env::current_exe().unwrap().display()
+            given = test.join("given").display(),
+            tested = descant_agents::claude_code::TESTED[0],
+            exe = std::env::current_exe().unwrap().display()
         );
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -147,11 +156,23 @@ impl Daemon {
             .unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
         if real {
-            command.env_clear().envs(
-                std::env::vars()
-                    .filter(|(k, _)| !k.starts_with("CLAUDE") && !k.starts_with("ANTHROPIC")),
-            );
+            // As if started from a Claude Code session, with made-up values: the daemon keeps
+            // them from its workers.
+            command
+                .env_clear()
+                .envs(
+                    std::env::vars()
+                        .filter(|(k, _)| !k.starts_with("CLAUDE") && !k.starts_with("ANTHROPIC")),
+                )
+                .envs([
+                    ("CLAUDECODE", "1"),
+                    ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+                    ("CLAUDE_CODE_SESSION_ID", "not-a-session"),
+                    ("CLAUDE_CODE_MESSAGING_TOKEN", "not-a-token"),
+                ]);
         }
+        // Its own directory, from which a relative entry of its `PATH` counts.
+        command.current_dir(&test);
         let child = command
             .args(["daemon_helper", "--exact", "--test-threads=1"])
             .env(HELPER_ENV, state.root())
@@ -261,8 +282,8 @@ pub fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 /// stand-in whose input ends stays until it is killed.
 ///
 /// Each stand-in writes, under [`beside`]`/given/<participant>`, its arguments, directory and
-/// process id (`.start`), each line it reads (`.jsonl`), and the process id of a child it leaves
-/// (`.child`).
+/// process id (`.start`), the names of its `CLAUDE*` variables (`.env`), each line it reads
+/// (`.jsonl`), and the process id of a child it leaves (`.child`).
 pub mod stand_in {
     use std::io::{BufRead, Write};
     use std::path::Path;
@@ -319,6 +340,13 @@ pub mod stand_in {
             format!("{}\n{}\n{args}\n", std::process::id(), here.display()),
         )
         .unwrap();
+        // The names of its `CLAUDE*` variables.
+        let mut names: Vec<String> = std::env::vars()
+            .map(|(name, _)| name)
+            .filter(|name| name.starts_with("CLAUDE"))
+            .collect();
+        names.sort();
+        std::fs::write(given.join(format!("{tag}.env")), names.join("\n")).unwrap();
         if plan == "mute" || plan == "stall" {
             stop_reading(plan == "stall", &given.join(format!("{tag}.stalled")));
         }

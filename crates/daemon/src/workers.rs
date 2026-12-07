@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{ChildStdout, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -363,6 +363,7 @@ impl Workers {
                     team,
                     process: Some(process),
                     written: 0,
+                    session: false,
                 };
                 tokio::spawn(task.run(output, received, hold));
                 let _ = requests.send(Request::Deliver);
@@ -460,10 +461,10 @@ impl Workers {
         }
 
         // Refused at a version known to break Descant; warned at one it was not tested with.
-        let warning = agent::find().await.admits()?;
+        let (program, warning) = agent::find().await.admits()?;
         let choice = config::load()?.worker(&worker.role);
-        let Launch { program, args } =
-            claude_code::launch(choice.model.as_deref(), plan.permissions);
+        // The program is the file whose version was just asked for.
+        let Launch { args, .. } = claude_code::launch(choice.model.as_deref(), plan.permissions);
         let path = self.state.worker_credential(id.get());
         let fresh = credential::generate().map_err(|e| e.to_string())?;
         state::write_private(&path, &format!("{}\n", fresh.expose())).map_err(|e| e.to_string())?;
@@ -475,7 +476,7 @@ impl Workers {
             .map_err(|e| e.to_string())?;
         crash_point("credential");
 
-        let mut command = Command::new(&program);
+        let mut command = agent::command(&program);
         // Its error output is not kept: the agent may write what it was given there, and no
         // mail text reaches the daemon's log (design, "Security").
         command
@@ -487,7 +488,13 @@ impl Workers {
             tokio::task::spawn_blocking(move || descant_supervisor::start(command, &tag))
                 .await
                 .map_err(|e| e.to_string())?
-                .map_err(|e| format!("starting `{program}` in {}: {e}", worker.directory))?;
+                .map_err(|e| {
+                    format!(
+                        "starting `{}` in {}: {e}",
+                        program.display(),
+                        worker.directory
+                    )
+                })?;
 
         let Identity { pid, start, boot } = process.recorded().leader;
         let team = worker.team;
@@ -535,6 +542,8 @@ struct Task {
     process: Option<descant_supervisor::Worker>,
     /// Batches written to this process: the next one is bound to this `result_index`.
     written: u64,
+    /// Whether this process has started its session: Claude Code says so again with each turn.
+    session: bool,
 }
 
 impl Task {
@@ -647,14 +656,18 @@ impl Task {
         }
     }
 
-    /// Checks what the worker says of itself as its session starts: a worker that lists a
-    /// sub-agent tool, which its launch arguments should have kept out, is stopped (REQ-005), and
-    /// `health` says so until a worker starts a session without one.
-    fn check_session(&self, started: &claude_code::Started) -> Option<Ending> {
+    /// Checks what the worker says of itself, as its session starts and again with each turn: a
+    /// worker that lists a sub-agent tool, which its launch arguments should have kept out, is
+    /// stopped (REQ-005), and `health` says so until a worker starts a session without one. A
+    /// later turn of a worker that runs already says nothing new, and clears nothing.
+    fn check_session(&mut self, started: &claude_code::Started) -> Option<Ending> {
+        let first = !std::mem::replace(&mut self.session, true);
         let tools = claude_code::sub_agent_tools(started);
         let mut seen = self.workers.sub_agents();
         if tools.is_empty() {
-            *seen = None;
+            if first {
+                *seen = None;
+            }
             return None;
         }
         *seen = Some(format!(

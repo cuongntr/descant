@@ -9,7 +9,8 @@ publish.workspace = true
 
 [features]
 # Lets a test kill the daemon right after a step of delivery (`DESCANT_CRASH_AFTER`), or list a
-# version of Claude Code as breaking (`DESCANT_TEST_BREAKING`); never in a release build.
+# version of Claude Code as breaking (`DESCANT_TEST_BREAKING`), or shorten the wait for its version
+# (`DESCANT_TEST_VERSION_WAIT_MS`); never in a release build.
 test-hooks = []
 
 [dependencies]
@@ -20,13 +21,13 @@ descant-score = { path = "../score" }
 descant-store = { path = "../store" }
 descant-supervisor = { path = "../supervisor" }
 getrandom = "0.4"
+rustix = { version = "1", features = ["process"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "signal", "macros", "time", "process"] }
 
 [dev-dependencies]
 descant-daemon = { path = ".", features = ["test-hooks"] }
-rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 
 [lints]
