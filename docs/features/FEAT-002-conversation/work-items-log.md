@@ -293,3 +293,31 @@ FINDINGS:
   2. crates/daemon/tests/workers.rs:1458 — Codex interrupts before any output and during a tool call are not exercised — AC-010 unproven at those boundaries — assemble both from recorded lines and test them — breaks: AC-010
 CAUSE: code-error
 ```
+
+```text
+ITEM: FEAT-002/WP-022
+RESULT: ready for check
+COMMIT: d1daedb
+TREE: b1bdb7eed6017d018de772da55043a46814b9424
+VERIFIED: full — cargo xtask verify — pass, 305 passed 0 failed — about 4 min
+ACCEPTANCE:
+  round 1 finding 1: a line's events all handled before the next batch is offered — pass — a_codex_turn_whose_ends_come_before_its_bind_settles_before_the_next_batch
+           seen failing: with 5dc3b15's workers.rs (timed out waiting for mail 2 acknowledged)
+  round 1 finding 2: Codex interrupts before any output and during a tool call give the batch again — pass — a_codex_worker_completes_its_turns_and_gives_again_what_did_not_complete
+           seen failing: n/a, the turns are assembled from recorded lines and settle through the path the interrupted recording already proves
+  everything else as in the first hand-back
+OUTSIDE THE PACKAGE: none beyond the first hand-back
+DECISIONS: settle returns what comes next (read on, offer, end); Claude Code offers at once as before, Codex after the line.
+NOT DONE: as in the first hand-back (health row for a Codex sub-agent)
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-002/WP-022
+CHECK: PASS
+ROUND: 2, round 1's findings and the diff 5dc3b15..d1daedb (tree b1bdb7eed6017d018de772da55043a46814b9424)
+BY: Codex 0.163.0, codex exec read-only, reasoning high
+TREE: b1bdb7eed6017d018de772da55043a46814b9424, recorded verification reused
+RAN: read the diff, the stand-in's assembled turns and the offer paths
+FINDINGS: none
+```
