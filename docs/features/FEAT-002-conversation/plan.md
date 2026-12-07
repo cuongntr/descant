@@ -157,7 +157,7 @@ in the mail package; check 3 in the release package; check 4 in the pi package.
 ### WP-023 — Codex worker against the real agent
 
 - outcome: the real Codex runs as a worker under WP-022's runtime with Descant's tools, its version is reported by `health`, the settings that keep the Human's configuration, app tools and sub-agents out are shown to hold, and Codex and Claude Code workers exchange mail in one team
-- acceptance: AC-003 and AC-019 for Codex, with its `health` row; the Codex part of AC-005, AC-006, AC-024 and AC-025; a Codex and a Claude Code worker exchanging mail both ways, each mail acknowledged only by its recipient's completed turn; D-001 early check 1 with two agents supervised; the Human's `~/.codex/config.toml` byte-identical before and after each run, and no copy of its login made
+- acceptance: AC-003 and AC-019 for Codex, with its `health` row; the Codex part of AC-005, AC-006, AC-024 and AC-025; a Codex and a Claude Code worker exchanging mail both ways, each mail acknowledged only by its recipient's completed turn; D-001 early check 1 with two agents supervised; every key the Human had in `~/.codex/config.toml` keeping its value after each run, the one key added being Codex's trust entry for the team's directory under `allow` (AC-025), and no copy of its login made
 - reads: design.md#workers, design.md#agent-tools, design.md#control-methods, design.md#verification, ../../research/turn-events-codex.md
 - depends: WP-022, WP-020
 - risk: integration
