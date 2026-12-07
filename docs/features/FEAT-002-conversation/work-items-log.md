@@ -100,7 +100,6 @@ FINDINGS: none
 ```
 
 ~~~text
-```
 ITEM: FEAT-002/WP-003
 CHECK: SEND BACK
 ROUND: 1
@@ -144,11 +143,9 @@ OUTSIDE THE PACKAGE: crates/cli (notice before starting the daemon; dev-dependen
 DECISIONS: backup named descant.db.v<version>-<milliseconds>.bak beside the database; a file with no WAL is read as immutable so the check puts nothing beside it; test hooks DESCANT_TEST_MIGRATION and DESCANT_TEST_HOLD_MIGRATION
 NOT DONE: none
 RISK ACCEPTED: none in this package. Found meanwhile, outside it: crates/supervisor/src/linux.rs:54 treats only state X as gone; a zombie being reaped reads state Z with session -1 and gives an error (seen once as a flaky supervise test) — to be a work item of its own
-```
 ~~~
 
 ~~~text
-```
 ITEM: FEAT-002/WP-003
 CHECK: SEND BACK
 ROUND: 4 (one past the last round the rules allow; run by mistake): the finding of round 3 and the diff since 837be75^ (evidence only; code tree 763487b5 unchanged)
@@ -159,5 +156,23 @@ FINDINGS:
   1. work-items-log.md — no seen-failing run recorded for store tests a_migration_that_fails_leaves_the_file_as_it_was, the_backup_holds_what_is_still_in_the_wal, a_backup_never_replaces_a_file, a_new_or_current_file_needs_no_upgrade, nor cli a_current_database_needs_no_notice — their coverage of AC-017 is not shown — plant mutations and record them — AC-017
 CAUSE: code-error
 OPEN, FOR THE OWNER: this finding; and round 2's finding 2 (beyond the package), which was fixed inside the package instead of becoming a work item
-```
+~~~
+
+~~~text
+ITEM: FEAT-002/WP-003
+RESULT: ready to accept
+COMMIT: a07ccc6
+TREE: 763487b5ee3931b05346d3c9773dc6f8a001a647 for the code (unchanged since aeabbd9; later commits touch the work-item files only)
+VERIFIED: full — cargo xtask verify — pass on tree 763487b5 (recorded in the hand-back above)
+ACCEPTANCE:
+  AC-017 — pass — as recorded in the hand-back, with the seen-failing runs the fourth check asked for:
+           seen failing: with mutations planted and reverted on tree 763487b5 —
+             failed migration ignored, the rest committed: store a_migration_that_fails_leaves_the_file_as_it_was failed;
+             main file copied, WAL left out: store the_backup_holds_what_is_still_in_the_wal and a_file_at_version_1_is_backed_up_then_brought_to_version_2 failed;
+             backup may replace a file: store a_backup_never_replaces_a_file failed;
+             a current file counted as due: store a_new_or_current_file_needs_no_upgrade and a_file_at_version_1_is_backed_up_then_brought_to_version_2, cli a_current_database_needs_no_notice failed
+OUTSIDE THE PACKAGE: as in the hand-back
+DECISIONS: the owner, 2026-12-07: round 4's finding fixed in this package (above); round 2's finding 2 (the notice repeated on a failed start, beyond the package) kept as fixed inside it, since it changes nothing else of the product and is correct
+NOT DONE: none
+RISK ACCEPTED: none
 ~~~

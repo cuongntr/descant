@@ -186,6 +186,14 @@ release package; check 4 in the pi package.
 - depends: WP-003, WP-015, WP-018
 - risk: none
 
+### WP-021 — A process being reaped reads as gone
+
+- outcome: `supervisor` takes a process whose `/proc/<pid>/stat` reads state `Z` with session -1, as the kernel shows one while it is being reaped, as gone, as it already does for state `X`, instead of failing with "unexpected session"
+- acceptance: a unit test of the stat parsing with that line answers gone; a session of -1 in any other state is still an error; `a_worker_that_keeps_starting_processes_is_stopped_whole` (found failing once on 2026-12-07, during WP-003's verification) passes repeatedly
+- reads: design.md#workers
+- depends: WP-009
+- risk: integration
+
 ## Risks
 
 Delivery risks only; the design carries the technical ones.
