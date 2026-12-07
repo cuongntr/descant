@@ -311,7 +311,8 @@ start. When a worker's session starts it lists its tools: a worker that lists a 
 which its launch arguments should have kept out, is stopped at once, its open turn ends
 unfinished, and `health` names it with the fix until a worker of that agent starts a session that
 lists none; Claude Code lists its tools again with each turn, and only a new process's first list
-clears it. A worker gets the daemon's environment without the variables a Claude Code session
+clears it. Codex lists no built-in tools: its checks at start (the table below) stand for the list,
+and a sub-agent item in one of its turns is handled as a listed sub-agent tool. A worker gets the daemon's environment without the variables a Claude Code session
 sets for its own processes (`claude_code::SESSION_VARIABLES`, such as its session id and
 messaging token), since the daemon may be started from one; the Human's own, such as
 `CLAUDE_CONFIG_DIR` or a login token, are kept.
@@ -325,18 +326,18 @@ How each agent runs as a worker, as observed:
 | | Claude Code | Codex | pi |
 |---|---|---|---|
 | Process | `claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence` | `codex app-server` on stdio, thread started `ephemeral` | `pi --mode rpc --no-session` |
-| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config --settings '{"disableAllHooks": true}'`: user settings are not read and the project's hooks do not run (observed with a sentinel project hook) | `--disable hooks`; each MCP server named in the Human's `config.toml` or in the working directory's `.codex/config.toml` disabled before launch with `-c mcp_servers.<name>.enabled=false`; app tools off with `-c features.apps=false` (all observed); the worker's reported tools are checked at start and a worker with any MCP server other than Descant's is stopped (fails closed) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
+| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config --settings '{"disableAllHooks": true}'`: user settings are not read and the project's hooks do not run (observed with a sentinel project hook) | `--disable hooks`; each MCP server named in the Human's `config.toml` or in the working directory's `.codex/config.toml` disabled before launch with `-c mcp_servers.<name>.enabled=false`; app tools off with `-c features.apps=false` (all observed); once its thread starts, the worker is asked `config/read` and `mcpServerStatus/list`: hooks, app tools and both sub-agent settings must read as launched, every server other than Descant's must be disabled with no tools, and Descant's must have the launch's command, arguments and environment and nothing else, or the worker is stopped (fails closed; Codex lists no built-in tools, so the settings stand for the list; observed in 0.163.0 that the server list includes disabled servers) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
 | Descant's tools | `--mcp-config` with, as JSON, one stdio server `descant` running the daemon's binary, by the path it had when the daemon started (an upgrade that replaces the file leaves that path to the new binary, whose protocol the client then checks), as `descant mcp --credential-file <path>` with `DESCANT_STATE_DIR` set, both paths absolute; allowed by the server's name, `--allowedTools mcp__descant` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
-| Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `-c agents.enabled=false -c features.multi_agent_v2=false`, which Codex's source names as the reliable setting (observed: no agent tool listed); the tool list is checked and `health` reports one if present | pi has none of its own |
-| A batch is given as | a user message on stdin | `turn/start` | `prompt` |
-| The turn ends with | `result` with `subtype: success`, `is_error: false` and `terminal_reason: completed`, matched by `result_index` | `turn/completed` with `status: completed`, matched by `turn.id` | `agent_settled` with `aborted: false`, for the one open turn |
+| Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `-c agents.enabled=false -c features.multi_agent_v2=false`, which Codex's source names as the reliable setting (observed: no agent tool listed); the settings are checked at start as above, and an item of type `collabAgentToolCall` or `subAgentActivity` in a turn is a sub-agent used, which `health` reports | pi has none of its own |
+| A batch is given as | a user message on stdin | `turn/start`, once `initialize`, `thread/start` and both checks are answered, and never while a turn is open (a `turn/start` then would steer the open turn) | `prompt` |
+| The turn ends with | `result` with `subtype: success`, `is_error: false` and `terminal_reason: completed`, matched by `result_index` | `turn/completed` of the worker's own thread with `status: completed` and no `error`, matched by `turn.id`; one read before the `turn/start` answer is held until the bind | `agent_settled` with `aborted: false`, for the one open turn |
 
 **Permission prompts of a worker**, by the role's choice in the score (brief, decision 1):
 
 | Agent | `refuse` (default) | `allow` |
 |---|---|---|
 | Claude Code | `--permission-prompts none`: whatever would prompt is denied at once and listed in the result | `--permission-mode bypassPermissions` |
-| Codex | the daemon answers each `requestApproval` with `decline` | `approvalPolicy: never` with the `danger-full-access` sandbox |
+| Codex | the `untrusted` approval policy with the `read-only` sandbox, so whatever is not a plain read asks; the daemon answers each approval with `decline` (`denied` for the older approval requests, no permission granted, an elicitation declined) and every other request of the worker's with a JSON-RPC error, so no turn waits on an answer | `approvalPolicy: never` with the `danger-full-access` sandbox; a request that comes anyway is answered as under `refuse` |
 | pi | `--tools read,grep,find,ls` plus Descant's tools: pi's documented read-only set | pi's default tools |
 
 Each refusal is written to the team record. Isolation level `none` is recorded and shown for

@@ -485,6 +485,7 @@ impl Workers {
         // Refused at a version known to break Descant; warned at one it was not tested with.
         let (program, warning) = agent::find().await.admits()?;
         let choice = config::load()?.worker(&worker.role);
+        agent::runs(choice.agent)?;
         let path = self.state.worker_credential(id.get());
         // The program is the file whose version was just asked for.
         let descant = self.descant.as_deref().map_err(Clone::clone)?;

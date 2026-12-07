@@ -23,35 +23,21 @@ pub const PROGRAM: &str = "claude";
 /// `mcp__descant__<tool>`.
 pub const TOOLS_SERVER: &str = "descant";
 
-/// How a worker reaches Descant's tools: `<program> mcp --credential-file <credential_file>`,
-/// with `DESCANT_STATE_DIR` set to `state_dir`, as a stdio MCP server (FEAT-002 design, "Agent
-/// tools"). The file holds the credential; the arguments hold only its path.
-#[derive(Debug, Clone, Copy)]
-pub struct DescantTools<'a> {
-    /// The `descant` binary.
-    pub program: &'a str,
-    /// The worker's credential file.
-    pub credential_file: &'a str,
-    /// The state directory of the daemon that started the worker.
-    pub state_dir: &'a str,
-}
+pub use crate::DescantTools;
 
-impl DescantTools<'_> {
-    /// The value of `--mcp-config`: Descant's server alone, as JSON.
-    #[must_use]
-    pub fn mcp_config(&self) -> String {
-        json!({
-            "mcpServers": {
-                TOOLS_SERVER: {
-                    "type": "stdio",
-                    "command": self.program,
-                    "args": ["mcp", "--credential-file", self.credential_file],
-                    "env": {"DESCANT_STATE_DIR": self.state_dir},
-                }
+/// The value of `--mcp-config`: Descant's server alone, as JSON.
+fn mcp_config(tools: &DescantTools<'_>) -> String {
+    json!({
+        "mcpServers": {
+            TOOLS_SERVER: {
+                "type": "stdio",
+                "command": tools.program,
+                "args": ["mcp", "--credential-file", tools.credential_file],
+                "env": {"DESCANT_STATE_DIR": tools.state_dir},
             }
-        })
-        .to_string()
-    }
+        }
+    })
+    .to_string()
 }
 
 /// The tools a worker never gets: Claude Code's own sub-agents (REQ-005).
@@ -92,25 +78,14 @@ pub const VERSION_ARG: &str = "--version";
 #[must_use]
 pub fn read_version(printed: &str) -> Option<String> {
     let first = printed.split_whitespace().next()?;
-    let number = first.starts_with(|c: char| c.is_ascii_digit())
-        && first.contains('.')
-        && first
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '+');
-    number.then(|| first.to_owned())
+    crate::is_version(first).then(|| first.to_owned())
 }
 
 /// How `version` stands: breaking when `breaking` lists it, tested when [`TESTED`] does, and
 /// untested otherwise.
 #[must_use]
 pub fn standing(version: &str, breaking: &[(&str, &'static str)]) -> Standing {
-    if let Some((_, reason)) = breaking.iter().find(|(listed, _)| *listed == version) {
-        Standing::Breaking(reason)
-    } else if TESTED.contains(&version) {
-        Standing::Tested
-    } else {
-        Standing::Untested
-    }
+    crate::standing(version, TESTED, breaking)
 }
 
 /// The sub-agent tools a worker listed when its session started; none, when the launch
@@ -152,7 +127,7 @@ pub fn launch(model: Option<&str>, permissions: Permissions, tools: &DescantTool
     // Allowed by the server's name, every tool of it, so a refusing role is never asked.
     args.extend([
         "--mcp-config".to_owned(),
-        tools.mcp_config(),
+        mcp_config(tools),
         "--allowedTools".to_owned(),
         format!("mcp__{TOOLS_SERVER}"),
     ]);

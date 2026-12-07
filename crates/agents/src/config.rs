@@ -246,6 +246,20 @@ mod tests {
     }
 
     #[test]
+    fn a_role_may_name_codex() {
+        let config =
+            parse("[workers.roles.reviewer]\nagent = \"codex\"\nmodel = \"gpt-6-luna\"\n").unwrap();
+        assert_eq!(
+            config.worker(&role("reviewer")),
+            WorkerChoice {
+                agent: Agent::Codex,
+                model: Some("gpt-6-luna".to_owned())
+            }
+        );
+        assert_eq!(config.worker(&role("lead")).agent, Agent::ClaudeCode);
+    }
+
+    #[test]
     fn each_mistake_is_a_finding_at_its_line() {
         let text = "colour = 1\n\
                     [workers]\n\
@@ -262,7 +276,7 @@ mod tests {
             shown,
             [
                 "line 1: unknown key `colour` in the file (valid: workers)",
-                "line 3: Descant does not run the agent `gemini` (valid: claude-code)",
+                "line 3: Descant does not run the agent `gemini` (valid: claude-code, codex)",
                 "line 4: `--dangerously` is not a model name",
                 "line 5: `Peer` is not a role name: lowercase letters, digits and `-`, \
                  starting with a letter",

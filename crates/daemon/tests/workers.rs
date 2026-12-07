@@ -1359,3 +1359,24 @@ fn a_workers_send_killed_before_its_reply_is_recorded_once() {
                "may_message_roles": ["lead"], "may_start": ["peer"]})
     );
 }
+
+/// A role the Human's `config.toml` sets to Codex is refused until Codex workers are run
+/// (FEAT-002/WP-022), rather than run as Claude Code: no participant is added, no process runs.
+#[test]
+fn a_role_set_to_codex_is_refused_and_not_run_as_another_agent() {
+    let world = World::new();
+    plan_roles(&world.state, &[]);
+    let config = common::beside(&world.state).join("config.toml");
+    std::fs::write(&config, "[workers.roles.peer]\nagent = \"codex\"\n").unwrap();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let answer = c.call("start", &human.params(json!({"role": "peer"})));
+    let said = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(said.contains("`codex`"), "{answer}");
+    assert!(said.contains("does not run yet"), "{answer}");
+    assert_eq!(starts(&world), 0, "no worker started");
+    let store = world.store();
+    let team = store.teams().unwrap()[0].id;
+    assert_eq!(store.members(team).unwrap().len(), 1, "the Human alone");
+}

@@ -13,23 +13,26 @@ use descant_domain::mail::Body;
 use descant_domain::score::RoleName;
 
 pub mod claude_code;
+pub mod codex;
 pub mod config;
 
-/// A coding agent Descant runs as a worker. Codex and pi come with their own work packages.
+/// A coding agent Descant runs as a worker. pi comes with its own work package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Agent {
     ClaudeCode,
+    Codex,
 }
 
 impl Agent {
     /// Every agent, in the order they are listed to the Human.
-    pub const ALL: [Self; 1] = [Self::ClaudeCode];
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
 
     /// The agent's name in `config.toml` and in `health`.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
         }
     }
 
@@ -55,6 +58,39 @@ pub enum Standing {
     Untested,
     /// Known to break Descant, for the reason given: no worker starts.
     Breaking(&'static str),
+}
+
+/// Whether `word` reads as a version number, such as `2.1.337` or `0.163.0-alpha.1`.
+fn is_version(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_digit())
+        && word.contains('.')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '+')
+}
+
+/// How `version` stands among an agent's `tested` versions and those `breaking` lists.
+fn standing(version: &str, tested: &[&str], breaking: &[(&str, &'static str)]) -> Standing {
+    if let Some((_, reason)) = breaking.iter().find(|(listed, _)| *listed == version) {
+        Standing::Breaking(reason)
+    } else if tested.contains(&version) {
+        Standing::Tested
+    } else {
+        Standing::Untested
+    }
+}
+
+/// How a worker reaches Descant's tools: `<program> mcp --credential-file <credential_file>`,
+/// with `DESCANT_STATE_DIR` set to `state_dir`, as a stdio MCP server (FEAT-002 design, "Agent
+/// tools"). The file holds the credential; the arguments hold only its path.
+#[derive(Debug, Clone, Copy)]
+pub struct DescantTools<'a> {
+    /// The `descant` binary.
+    pub program: &'a str,
+    /// The worker's credential file.
+    pub credential_file: &'a str,
+    /// The state directory of the daemon that started the worker.
+    pub state_dir: &'a str,
 }
 
 /// How to start a worker's process. The caller sets its working directory, its environment and

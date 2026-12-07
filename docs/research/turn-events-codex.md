@@ -103,3 +103,22 @@ program, given through `-c notify=[...]`.
 A worker process crash, an agent that hangs, and a worker that stops reading its input (the rest
 of the [fault matrix](../product/prd.md#fault-matrix)); a `failed` turn; behaviour on macOS; any
 version other than 0.163.0 (0.173.0 was offered as an update and not installed).
+
+## Follow-up, 2026-12-07 (FEAT-002/WP-012)
+
+Same version, model `gpt-6-luna` at low effort, recording the worker transcripts in
+`crates/agents/tests/transcripts/codex/` with the worker's launch arguments.
+
+- **Starting a thread with the `danger-full-access` sandbox writes to the Human's
+  `config.toml`**: `[projects."<cwd>"] trust_level = "trusted"`, at `thread/start`, before any
+  turn. This was so whether the sandbox was given as a `thread/start` parameter, as `-c
+  sandbox_mode`, or in the thread's `config`, and also with the project trusted already through
+  `-c`. A thread with the `read-only` sandbox wrote nothing. The file was restored from its copy
+  each time.
+- **`config/read` reports the effective configuration**, `-c` overrides included: `features`,
+  `agents` and `mcp_servers` read as launched.
+- **`mcpServerStatus/list` lists every configured server**, disabled ones too, with
+  `runtimeStatus: disabled` and no tools.
+- **Requests of the worker's carry their own ids**, from 0, apart from the client's.
+- `config/read`, `mcpServerStatus/list` and `thread/start` cost no model call.
+

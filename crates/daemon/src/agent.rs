@@ -13,6 +13,18 @@ use tokio::process::Command;
 /// How long `claude --version` may take.
 const VERSION_WAIT: Duration = Duration::from_secs(10);
 
+/// Whether this daemon runs workers of `agent`: Codex is mapped (FEAT-002/WP-012) but its
+/// workers come with WP-022, so a role set to it is refused rather than run as another agent.
+pub(crate) fn runs(agent: Agent) -> Result<(), String> {
+    match agent {
+        Agent::ClaudeCode => Ok(()),
+        Agent::Codex => Err(format!(
+            "the Human's config.toml sets this role to `{agent}`, whose workers this Descant \
+             does not run yet; set the role's `agent` to `claude-code`"
+        )),
+    }
+}
+
 /// What the daemon found of Claude Code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Found {
