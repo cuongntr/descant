@@ -2,7 +2,7 @@
 type: plan
 status: active
 owner: Repository owner
-summary: Phase 1 core in twenty work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
+summary: Phase 1 core in twenty-three work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
 feature: FEAT-002
 review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
@@ -19,8 +19,8 @@ cross-platform build problems surface before the agent work.
 ## Scope locked
 
 **Delivers:** AC-001 to AC-025 of the brief, and D-001's early checks 1 to 4: check 1 closes in
-the Codex package, the second agent supervised; check 2 in the mail package; check 3 in the
-release package; check 4 in the pi package.
+the package that runs the real Codex as a worker (WP-023), the second agent supervised; check 2
+in the mail package; check 3 in the release package; check 4 in the pi package.
 
 **Does not deliver:** anything in the brief's Out list, including everything FEAT-003 delivers.
 
@@ -138,12 +138,28 @@ release package; check 4 in the pi package.
 - depends: WP-019
 - risk: auth
 
-### WP-012 — Codex worker
+### WP-012 — Codex event mapping
 
-- outcome: Codex takes part as a worker over `app-server`, with the design's launch arguments, approval answers and Descant's tools over MCP, and its mail settled only by its completed turn
-- acceptance: AC-010 and AC-011 for Codex; AC-003, AC-019 and its `health` row for Codex; Codex and Claude Code workers exchanging mail both ways; the Codex part of AC-005, AC-006, AC-024 and AC-025; an independent review of the Codex event mapping (D-001); D-001 early check 1 with two agents supervised
-- reads: design.md#workers, design.md#agent-tools, ../../research/turn-events-codex.md, ../../research/spike-attended-sessions.md
-- depends: WP-011, WP-020
+- outcome: `agents` gives a Codex worker's launch command (`codex app-server` with the design's arguments, the Human's MCP servers named in its `config.toml` and the working directory's `.codex/config.toml` disabled, hooks, app tools and sub-agents off, Descant's tools as the `descant` MCP server), the agent and model the Human's `config.toml` names for the role, the JSON-RPC messages a worker is driven with (`initialize`, `thread/start` with the role's permission behaviour, `turn/start` carrying a batch, an approval answered `decline`), and maps the worker's messages to the `turn.id` a `turn/start` response binds, the ends of its turns, its approval requests and its listed tools
+- acceptance: the transcript tests for Codex, on messages recorded from the real agent (a completed turn, two turns in one thread, an interrupted turn, a declined approval, the process ending mid-turn) and on forged messages (`turn/completed` with `interrupted` or `failed`, with another `turn.id`, duplicated, with no turn open; a `turn/start` error or a response without a turn id; lines that are not one JSON object); the launch arguments and `thread/start` parameters for `refuse` and `allow`; the Human's MCP servers found in both files; `config.toml` naming `codex` for a role; an independent review of the Codex event mapping (D-001)
+- reads: design.md#workers, design.md#the-turn-proof, design.md#mail-lifecycle, design.md#agent-tools, ../../research/turn-events-codex.md, ../../research/spike-attended-sessions.md
+- depends: WP-010, WP-011
+- risk: contract
+
+### WP-022 — Codex worker runtime
+
+- outcome: the daemon runs a Codex worker under the same lifecycle as a Claude Code one: it starts the process with WP-012's command, completes the handshake before the first batch, delivers each batch with `turn/start` and binds the batch to the `turn.id` of its response, answers each approval request as the role's permission behaviour says and writes the refusal to the team record, stops a worker that lists a sub-agent tool or an MCP server other than Descant's, and checks the agent's version against its own lists
+- acceptance: AC-010 and AC-011 for Codex, with a stand-in worker that replays WP-012's recorded messages; a `turn/start` that errs or returns no turn id ends the turn unfinished, marks the batch redelivered and stops the worker; the daemon killed after the offer, the write and the bind leaves the state AC-001 names, for a Codex worker; the Claude Code worker tests still pass unchanged
+- reads: design.md#workers, design.md#mail-lifecycle, design.md#the-turn-proof, design.md#credentials
+- depends: WP-012, WP-019
+- risk: integration
+
+### WP-023 — Codex worker against the real agent
+
+- outcome: the real Codex runs as a worker under WP-022's runtime with Descant's tools, its version is reported by `health`, the settings that keep the Human's configuration, app tools and sub-agents out are shown to hold, and Codex and Claude Code workers exchange mail in one team
+- acceptance: AC-003 and AC-019 for Codex, with its `health` row; the Codex part of AC-005, AC-006, AC-024 and AC-025; a Codex and a Claude Code worker exchanging mail both ways, each mail acknowledged only by its recipient's completed turn; D-001 early check 1 with two agents supervised; the Human's `~/.codex/config.toml` byte-identical before and after each run, and no copy of its login made
+- reads: design.md#workers, design.md#agent-tools, design.md#control-methods, design.md#verification, ../../research/turn-events-codex.md
+- depends: WP-022, WP-020
 - risk: integration
 
 ### WP-013 — pi worker and its extension
@@ -159,7 +175,7 @@ release package; check 4 in the pi package.
 - outcome: `descant status` lists teams, participants with their isolation level, open mail with its state and redelivered mark, refusals, and every waiting item with its reason and acting party; `descant team close` (`team.close`, the Human only) stops a team's workers, after which the team takes no call, and `status` and `health` no longer report it as open, so a team whose kept score no longer checks can be put away
 - acceptance: AC-002 with all three agents in one team; AC-022; AC-023; AC-012; AC-014 for `start` and `status`; AC-021; a closed team refuses every call within it and leaves `health` passing, its record and mail kept; a worker calling `team.close` is refused with `not_registered`
 - reads: design.md#waiting-view, design.md#one-binary-several-roles, design.md#control-methods, design.md#data-model-and-migration
-- depends: WP-012, WP-013
+- depends: WP-023, WP-013
 - risk: data
 
 ### WP-018 — Terminal view
