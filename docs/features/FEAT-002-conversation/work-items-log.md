@@ -195,3 +195,20 @@ DECISIONS: the stat decision moved into a pure function read_stat returning Stat
 NOT DONE: none
 RISK ACCEPTED: none; independent check not run (risk integration, not required)
 ```
+
+```text
+ITEM: FEAT-002/WP-012
+CHECK: SEND BACK
+CAUSE: code-error
+ROUND: 1, on tree ad045a0fae71dc4daca4f1aec344b8aa8cc46fdc (4a707fa), by Codex 0.163.0 read-only, reasoning high
+FINDINGS:
+  1 codex.rs early_end held one end only: a duplicate after the own end lost the own end — fixed, kept in order — code-error
+  2 a turn id given twice could let a late end settle the new turn — fixed, refused as not bound — code-error
+  3 a failed start check undone by the other check succeeding — fixed, a failed start is final — code-error
+  4 malformed server list or tools read as empty; Descant's server not required listed; extra settings of it let through — fixed, unreadable answers refused, descant must be connected or starting and match the launch exactly — code-error
+  5 an end naming no turn left a bound turn open for good — fixed, ends the open turn as failed — code-error
+  6 JSON escaping is not TOML escaping — fixed in part as found: escaped controls are valid TOML (tested), but DEL is left raw by JSON and the args array was JSON; own TOML escaper — code-error
+  7 tests named for redelivery, an allowed command and the model checked less than they said — fixed — code-error
+  8 recorder copied the Human's server entries; a process id and the shell kept — fixed, recordings scrubbed again — code-error
+ANSWERED IN: 533b9da, tree 1bf714506ca489b8a25fdb8091a89ce23c2fbab7; cargo xtask verify pass, 296 passed 0 failed; 26 planted bugs in codex.rs all caught (M15 dropped: equivalent once ends always carry an id)
+```
