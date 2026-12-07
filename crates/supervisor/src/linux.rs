@@ -47,26 +47,24 @@ impl Pinned {
             return Ok(None);
         };
         let text = String::from_utf8_lossy(&raw);
-        let (ticks, session, state) = parse_stat(&text).ok_or_else(|| {
-            io::Error::other(format!("unexpected /proc/{}/stat: {text}", self.pid))
-        })?;
-        // Dead and being removed: its session already reads -1.
-        if state == 'X' {
-            return Ok(None);
-        }
-        let Ok(session) = u32::try_from(session) else {
-            return Err(io::Error::other(format!(
-                "unexpected session in /proc/{}/stat: {text}",
+        match read_stat(&text) {
+            Ok(Stat::Gone) => Ok(None),
+            Ok(Stat::There {
+                start,
+                session,
+                state,
+            }) => Ok(Some(Facts {
+                start,
+                session,
+                uid,
+                alive: state != 'Z',
+                stopped: matches!(state, 'T' | 't'),
+            })),
+            Err(what) => Err(io::Error::other(format!(
+                "{what} in /proc/{}/stat: {text}",
                 self.pid
-            )));
-        };
-        Ok(Some(Facts {
-            start: ticks,
-            session,
-            uid,
-            alive: state != 'Z',
-            stopped: matches!(state, 'T' | 't'),
-        }))
+            ))),
+        }
     }
 
     /// The worker tags in the process's environment, as it was when the process started its
@@ -139,7 +137,8 @@ pub(crate) fn own_pids() -> io::Result<Vec<u32>> {
 
 /// Reads `/proc/<pid>/stat`: `pid (comm) state ppid pgrp session ... starttime ...` (proc(5)),
 /// for the start time, the session and the state. `comm` may hold spaces and parentheses, so
-/// fields are counted from the last `)`. The session is -1 once the process is dead (`X`).
+/// fields are counted from the last `)`. The session is -1 once the process is dead (`X`) or
+/// being reaped (`Z`).
 fn parse_stat(stat: &str) -> Option<(u64, i64, char)> {
     let rest = &stat[stat.rfind(')')? + 1..];
     // proc(5) numbers the fields from 1; `rest` starts at field 3.
@@ -151,9 +150,39 @@ fn parse_stat(stat: &str) -> Option<(u64, i64, char)> {
     Some((field(22)?.parse().ok()?, field(6)?.parse().ok()?, state))
 }
 
+/// What `/proc/<pid>/stat` says of a process.
+#[derive(Debug, PartialEq, Eq)]
+enum Stat {
+    /// Dead and being removed: there is nothing left to stop.
+    Gone,
+    /// There, alive or a zombie not yet being reaped.
+    There {
+        start: u64,
+        session: u32,
+        state: char,
+    },
+}
+
+/// Reads `text`, as read from `/proc/<pid>/stat`, into a [`Stat`]; the error says what was
+/// unexpected.
+fn read_stat(text: &str) -> Result<Stat, &'static str> {
+    let (start, session, state) = parse_stat(text).ok_or("unexpected fields")?;
+    // Dead and being removed (`X`), or a zombie being reaped: the kernel has already cleared
+    // its session, which reads -1.
+    if state == 'X' || (state == 'Z' && session == -1) {
+        return Ok(Stat::Gone);
+    }
+    let session = u32::try_from(session).map_err(|_| "unexpected session")?;
+    Ok(Stat::There {
+        start,
+        session,
+        state,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{boot, parse_stat};
+    use super::{Stat, boot, parse_stat, read_stat};
 
     #[test]
     fn the_boot_is_read_whole_and_stays_the_same() {
@@ -174,5 +203,30 @@ mod tests {
                     0 412587854 0 0";
         assert_eq!(parse_stat(dead), Some((412_587_854, -1, 'X')));
         assert!(parse_stat("4242 (cut").is_none());
+    }
+
+    /// A zombie being reaped: the kernel has already cleared its session (found while a worker
+    /// was being stopped, 2026-12-07). Any other state with no session is unexpected.
+    #[test]
+    fn a_process_being_reaped_is_gone() {
+        let reaped = "2258634 (supervise-f5bc9) Z 0 -1 -1 0 -1 4228108 110 0 0 0 0 0 0 0 20 0 0 \
+                      0 412587854 0 0";
+        assert_eq!(read_stat(reaped), Ok(Stat::Gone));
+        let dead = reaped.replace(") Z ", ") X ");
+        assert_eq!(read_stat(&dead), Ok(Stat::Gone));
+        for state in ['R', 'S', 'D', 'T', 't'] {
+            let odd = reaped.replace(") Z ", &format!(") {state} "));
+            assert_eq!(read_stat(&odd), Err("unexpected session"), "{state}");
+        }
+        let zombie = reaped.replace(" -1 -1 0 ", " 4242 4241 0 ");
+        assert_eq!(
+            read_stat(&zombie),
+            Ok(Stat::There {
+                start: 412_587_854,
+                session: 4241,
+                state: 'Z'
+            })
+        );
+        assert_eq!(read_stat("4242 (cut"), Err("unexpected fields"));
     }
 }
