@@ -128,3 +128,54 @@ fn a_current_database_needs_no_notice() {
     home.ok(&["daemon", "stop"]);
     assert_eq!(backups(&home.state), Vec::<PathBuf>::new());
 }
+
+/// Whether an upgrade is due cannot be read: the daemon is not started, so it cannot migrate
+/// without the notice.
+#[test]
+fn a_database_that_cannot_be_read_is_not_started_on() {
+    let home = Home::new();
+    home.ok(&["daemon", "start"]);
+    home.ok(&["daemon", "stop"]);
+    let database = home.state.join("descant.db");
+    common::chmod(&database, 0o000);
+    let out = home.descant(&["daemon", "start"]);
+    common::chmod(&database, 0o600);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("refusing to start the daemon"),
+        "{}",
+        stderr(&out)
+    );
+    let log = std::fs::read_to_string(home.state.join("daemon.log")).unwrap();
+    assert_eq!(log.matches("serving on").count(), 1, "{log}");
+}
+
+/// A migration that fails: the start fails with where the copy is and why, and the notice
+/// shown before is not repeated.
+#[test]
+fn a_failed_migration_reports_the_copy_without_repeating_the_notice() {
+    let home = Home::new();
+    home.ok(&["daemon", "start"]);
+    home.ok(&["daemon", "stop"]);
+    let version_1 = database_files(&home.state);
+    let scratch = tempfile::tempdir().unwrap();
+    let migration = scratch.path().join("0002.sql");
+    std::fs::write(&migration, "INSERT INTO no_such_table VALUES (1);").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_descant"))
+        .args(["daemon", "start"])
+        .env("DESCANT_STATE_DIR", &home.state)
+        .env("PATH", home.path())
+        .env("DESCANT_TEST_MIGRATION", &migration)
+        .output()
+        .unwrap();
+    let said = stderr(&out);
+    assert!(!out.status.success(), "{said}");
+    assert_eq!(
+        said.matches("upgrading the state database").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("the copy at version 1 is"), "{said}");
+    assert!(said.contains("no_such_table"), "{said}");
+    assert_eq!(database_files(&home.state), version_1);
+}

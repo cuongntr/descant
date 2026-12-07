@@ -56,9 +56,11 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
         .open(&log_path)
         .map_err(|e| format!("opening {}: {e}", log_path.display()))?;
     let from = log.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
-    // The downgrade notice comes before the daemon starts, so before it migrates (REQ-042). A
-    // database it cannot read, or a newer one, is for the daemon to refuse.
-    let shown = descant_daemon::upgrade_notice(state).ok().flatten();
+    // The downgrade notice comes before the daemon starts, so before it migrates (REQ-042).
+    // Without knowing whether one is due, the daemon is not started: a database that cannot be
+    // read now, or a newer one, is refused here.
+    let shown = descant_daemon::upgrade_notice(state)
+        .map_err(|e| format!("refusing to start the daemon: {e}"))?;
     if let Some(notice) = &shown {
         eprintln!("notice: {notice}");
     }
@@ -98,9 +100,15 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
             let mut said = String::new();
             let _ = log.seek(SeekFrom::Start(from));
             let _ = log.read_to_string(&mut said);
+            // The notice shown above is not repeated; where the copy is, and why the daemon
+            // ended, are new.
+            let said: Vec<&str> = said
+                .lines()
+                .filter(|line| shown.is_none() || notice(line) != shown.as_deref())
+                .collect();
             return Err(format!(
                 "the daemon did not start ({status}): {}",
-                said.trim_end()
+                said.join("\n").trim_end()
             ));
         }
         if Instant::now() > deadline {
@@ -116,9 +124,12 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
 
 /// The notices among the lines a daemon wrote to its log: `descant daemon: notice: <text>`.
 fn notices(log: &str) -> Vec<&str> {
-    log.lines()
-        .filter_map(|line| line.strip_prefix("descant daemon: notice: "))
-        .collect()
+    log.lines().filter_map(notice).collect()
+}
+
+/// The notice a line of the daemon's log gives, if it is one.
+fn notice(line: &str) -> Option<&str> {
+    line.strip_prefix("descant daemon: notice: ")
 }
 
 pub(crate) fn stop(state: &StateDir) -> Result<(), String> {
