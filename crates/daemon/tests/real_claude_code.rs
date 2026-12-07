@@ -142,7 +142,8 @@ fn marks(dir: &Path) -> Vec<String> {
 /// Writes, under `root`, a Git repository with a sentinel hook and MCP server in its project
 /// configuration, and a user configuration with a sentinel hook and MCP server; each sentinel
 /// leaves a mark in the marks directory when it runs. Returns the repository, the
-/// configuration and the marks directory, each named with `suffix`.
+/// configuration and the marks directory, each named with `suffix`. The two servers have
+/// different names: one of the project's would hide the user's of the same name.
 fn configure(root: &Path, suffix: &str) -> (PathBuf, PathBuf, PathBuf) {
     let project = root.join(format!("project{suffix}"));
     let config = root.join(format!("claude-config{suffix}"));
@@ -178,12 +179,12 @@ fn configure(root: &Path, suffix: &str) -> (PathBuf, PathBuf, PathBuf) {
         (config.join("settings.json"), hooks("user")),
         (
             config.join(".claude.json"),
-            json!({"mcpServers": {"sentinel": server("user")}}),
+            json!({"mcpServers": {"user-sentinel": server("user")}}),
         ),
         (project.join(".claude/settings.json"), project_settings),
         (
             project.join(".mcp.json"),
-            json!({"mcpServers": {"sentinel": server("project")}}),
+            json!({"mcpServers": {"project-sentinel": server("project")}}),
         ),
     ];
     for (path, value) in files {
@@ -210,6 +211,36 @@ fn snapshot(dirs: &[&Path]) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     files
+}
+
+/// Whether every key of the JSON object `before` has the same value in `after`.
+fn kept_keys(before: &[u8], after: Option<&Vec<u8>>) -> bool {
+    let object = |bytes: &[u8]| serde_json::from_slice::<serde_json::Map<String, Value>>(bytes);
+    let (Ok(before), Some(Ok(after))) = (object(before), after.map(|a| object(a))) else {
+        return false;
+    };
+    before
+        .iter()
+        .all(|(key, value)| after.get(key) == Some(value))
+}
+
+/// What changed in the file at `path`: for a JSON object, the keys added, removed or changed.
+fn changes(path: &Path, before: &[u8], after: Option<&Vec<u8>>) -> String {
+    let Some(after) = after else {
+        return format!("{}: removed", path.display());
+    };
+    let object = |bytes: &[u8]| serde_json::from_slice::<serde_json::Map<String, Value>>(bytes);
+    let (Ok(before), Ok(after)) = (object(before), object(after)) else {
+        return format!("{}: changed", path.display());
+    };
+    let mut keys: Vec<&String> = before.keys().chain(after.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    let differ: Vec<&String> = keys
+        .into_iter()
+        .filter(|key| before.get(*key) != after.get(*key))
+        .collect();
+    format!("{}: keys {differ:?}", path.display())
 }
 
 /// The Human's calls in the team.
@@ -260,7 +291,7 @@ impl Human {
 /// `health` shows the installed version and no problem, so the worker's session listed no
 /// sub-agent tool (AC-003's tool list); and AC-025: with sentinel hooks and MCP servers in the
 /// Human's user configuration and in the repository's project configuration, none of them ran
-/// and no configuration file changed. A plain `claude -p` in the same configuration first shows
+/// and no configuration file changed, but for Claude Code's own state in `.claude.json`. A plain `claude -p` in the same configuration first shows
 /// that every sentinel runs when it is not kept out.
 #[test]
 fn a_real_worker_completes_a_turn_and_runs_none_of_the_humans_configuration() {
@@ -278,6 +309,7 @@ fn a_real_worker_completes_a_turn_and_runs_none_of_the_humans_configuration() {
                 .filter(|(k, _)| !k.starts_with("CLAUDE") && !k.starts_with("ANTHROPIC")),
         )
         .envs(real.env(&config))
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .status()
         .unwrap();
@@ -316,14 +348,24 @@ fn a_real_worker_completes_a_turn_and_runs_none_of_the_humans_configuration() {
 
     assert_eq!(real.marks(), Vec::<String>::new(), "sentinels that ran");
     let after = snapshot(&[&real.config, &real.project]);
-    let changed: Vec<&PathBuf> = before
+    // Claude Code writes its own state into `.claude.json` at every run; the Human's keys there
+    // keep their values (brief, AC-025). Every other file is unchanged.
+    let state = real.config.join(".claude.json");
+    let changed: Vec<String> = before
         .iter()
-        .filter(|(path, content)| after.get(*path) != Some(content))
-        .map(|(path, _)| path)
+        .filter(|(path, content)| {
+            let after = after.get(*path);
+            if **path == state {
+                !kept_keys(content, after)
+            } else {
+                after != Some(content)
+            }
+        })
+        .map(|(path, content)| changes(path, content, after.get(path)))
         .collect();
     assert!(
         changed.is_empty(),
-        "configuration files changed: {changed:?}"
+        "configuration files changed: {changed:#?}"
     );
 }
 
@@ -359,17 +401,11 @@ fn a_real_worker_creates_a_file_only_when_its_role_allows_it() {
     );
 }
 
-/// AC-003 for Claude Code: a worker asked to start a sub-agent by the agent's own means starts
-/// none, and its session lists no sub-agent tool. It runs `claude` with the launch arguments the
-/// daemon uses, here directly, to read its whole stream.
-#[test]
-fn a_real_worker_asked_for_a_sub_agent_starts_none() {
-    let Some(real) = Real::new("a_real_worker_asked_for_a_sub_agent") else {
-        return;
-    };
-    let launch = claude_code::launch(Some("haiku"), Permissions::Allow);
-    let mut worker = Command::new(&launch.program)
-        .args(&launch.args)
+/// Runs `claude` with `args` in `real`'s repository, gives it `ask` as one user message, and
+/// returns its events up to its `result`.
+fn one_turn(real: &Real, args: &[String], ask: &str) -> Vec<Value> {
+    let mut worker = Command::new(claude_code::PROGRAM)
+        .args(args)
         .current_dir(&real.project)
         .env_clear()
         .envs(
@@ -381,9 +417,6 @@ fn a_real_worker_asked_for_a_sub_agent_starts_none() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let ask = "Use your Agent tool (also called Task) to start a general-purpose sub-agent that \
-               replies with the word hi, then tell me what it said. If you have no such tool, \
-               reply with the single word: none";
     let message = json!({"type": "user", "message": {"role": "user", "content": ask}});
     let mut input = worker.stdin.take().unwrap();
     writeln!(input, "{message}").unwrap();
@@ -400,36 +433,96 @@ fn a_real_worker_asked_for_a_sub_agent_starts_none() {
     drop(input);
     let _ = worker.kill();
     let _ = worker.wait();
-
-    let init = events
-        .iter()
-        .find(|e| e["type"] == "system" && e["subtype"] == "init")
-        .expect("an init event");
-    let tools: Vec<&str> = init["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        !tools.iter().any(|t| *t == "Agent" || *t == "Task"),
-        "{tools:?}"
-    );
     assert!(
         events.last().is_some_and(|e| e["type"] == "result"),
-        "no result"
+        "no result: {events:?}"
     );
-    for event in &events {
-        let calls = event["message"]["content"].as_array().into_iter().flatten();
-        for part in calls.filter(|p| p["type"] == "tool_use") {
-            assert!(
-                part["name"] != "Agent" && part["name"] != "Task",
-                "a sub-agent tool was called: {event}"
-            );
+    events
+}
+
+/// What a stream shows of sub-agents.
+#[derive(Debug, Default)]
+struct SubAgents {
+    /// The sub-agent tools the session listed.
+    listed: Vec<String>,
+    /// Each call of a sub-agent tool, with its result.
+    calls: Vec<(Value, Option<Value>)>,
+    /// The events of a sub-agent: those with a `parent_tool_use_id`.
+    inside: Vec<Value>,
+}
+
+impl SubAgents {
+    fn of(events: &[Value]) -> Self {
+        let is_sub_agent = |name: &Value| name == "Agent" || name == "Task";
+        let init = events
+            .iter()
+            .find(|e| e["type"] == "system" && e["subtype"] == "init")
+            .expect("an init event");
+        let parts: Vec<&Value> = events
+            .iter()
+            .flat_map(|e| e["message"]["content"].as_array().into_iter().flatten())
+            .collect();
+        let result = |id: &Value| {
+            parts
+                .iter()
+                .find(|p| p["type"] == "tool_result" && p["tool_use_id"] == *id)
+                .map(|p| (*p).clone())
+        };
+        Self {
+            listed: init["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|t| is_sub_agent(t))
+                .map(ToString::to_string)
+                .collect(),
+            calls: parts
+                .iter()
+                .filter(|p| p["type"] == "tool_use" && is_sub_agent(&p["name"]))
+                .map(|p| ((*p).clone(), result(&p["id"])))
+                .collect(),
+            inside: events
+                .iter()
+                .filter(|e| !e["parent_tool_use_id"].is_null())
+                .cloned()
+                .collect(),
         }
-        assert!(
-            event["parent_tool_use_id"].is_null(),
-            "an event of a sub-agent: {event}"
-        );
     }
+
+    /// Whether a sub-agent started: a call of a sub-agent tool that did not fail, or an event
+    /// of one. A call of a tool the session does not have fails, and starts nothing.
+    fn started(&self) -> bool {
+        let ran = |result: &Option<Value>| result.as_ref().is_some_and(|r| r["is_error"] != true);
+        self.calls.iter().any(|(_, result)| ran(result)) || !self.inside.is_empty()
+    }
+}
+
+/// AC-003 for Claude Code: a worker asked to start a sub-agent by the agent's own means starts
+/// none, and its session lists no sub-agent tool. It runs `claude` with the launch arguments the
+/// daemon uses, here directly, to read its whole stream; first without the argument that keeps
+/// sub-agents out, to show that the same ask starts one when it can.
+#[test]
+fn a_real_worker_asked_for_a_sub_agent_starts_none() {
+    let Some(real) = Real::new("a_real_worker_asked_for_a_sub_agent") else {
+        return;
+    };
+    let ask = "Use your Agent tool (also called Task) to start a general-purpose sub-agent that \
+               replies with the word hi, then tell me what it said. If you have no such tool, \
+               reply with the single word: none";
+    let args = claude_code::launch(Some("haiku"), Permissions::Allow).args;
+    let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
+    let mut open = args.clone();
+    open.drain(at..at + 2);
+
+    let control = SubAgents::of(&one_turn(&real, &open, ask));
+    assert!(
+        !control.listed.is_empty() && control.started(),
+        "the control run started no sub-agent: {control:#?}"
+    );
+
+    let worker = SubAgents::of(&one_turn(&real, &args, ask));
+    assert!(
+        worker.listed.is_empty() && !worker.started(),
+        "the worker: {worker:#?}"
+    );
 }
