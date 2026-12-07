@@ -27,10 +27,10 @@
               "type": "null"
             }
           ],
-          "description": "How that version stands; absent when the agent is not installed."
+          "description": "How that version stands; absent when there is no version."
         },
         "version": {
-          "description": "The version installed; absent when the agent is not installed.",
+          "description": "The version installed; absent when the agent is not installed or its version could\nnot be read.",
           "type": [
             "string",
             "null"
@@ -345,7 +345,7 @@
       "description": "The result of `health`. Whatever it reports as a [`Problem`] makes `descant health` exit\nnon-zero.",
       "properties": {
         "agents": {
-          "description": "Every coding agent Descant can run as a worker. Empty until the first one is supported\n(FEAT-002/WP-019).",
+          "description": "Every coding agent Descant can run as a worker.",
           "items": {
             "$ref": "#/$defs/AgentHealth"
           },
@@ -748,6 +748,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "warning": {
+          "description": "What the Human should know of this start, such as an agent's version this Descant was\nnot tested with (REQ-041); absent when there is nothing.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

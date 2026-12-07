@@ -8,9 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Lets a test kill the daemon right after a step of delivery (`DESCANT_CRASH_AFTER`); never in a
-# release build.
-crash-points = []
+# Lets a test kill the daemon right after a step of delivery (`DESCANT_CRASH_AFTER`), or list a
+# version of Claude Code as breaking (`DESCANT_TEST_BREAKING`); never in a release build.
+test-hooks = []
 
 [dependencies]
 descant-agents = { path = "../agents" }
@@ -22,10 +22,10 @@ descant-supervisor = { path = "../supervisor" }
 getrandom = "0.4"
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "signal", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "signal", "macros", "time", "process"] }
 
 [dev-dependencies]
-descant-daemon = { path = ".", features = ["crash-points"] }
+descant-daemon = { path = ".", features = ["test-hooks"] }
 rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 

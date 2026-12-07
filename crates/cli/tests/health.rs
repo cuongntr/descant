@@ -45,7 +45,42 @@ fn a_running_daemon_with_sound_teams_passes() {
         ", protocol 1, ok",
         "team lead-peer: score lead-peer, ok",
         "team mine: score advisor, ok",
-        "agents: none supported yet",
+        "claude-code: 2.1.337, tested, ok",
+    ] {
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+}
+
+/// AC-003, the part a test must force: a worker whose session lists a sub-agent tool is named in
+/// `health`, which fails with the fix. The real agent's tool list is checked in
+/// `crates/daemon/tests/real_claude_code.rs`.
+#[test]
+fn a_worker_that_lists_a_sub_agent_tool_fails_health_with_its_fix() {
+    let home = Home::new();
+    // Lists `Agent` as its session starts, with its first input, as Claude Code does.
+    home.claude(
+        "#!/bin/sh\n[ \"$1\" = --version ] && exec echo '2.1.337 (Claude Code)'\nread -r line\n\
+         echo '{\"type\":\"system\",\"subtype\":\"init\",\"claude_code_version\":\"2.1.337\",\
+         \"tools\":[\"Bash\",\"Agent\"]}'\nexec cat >/dev/null\n",
+    );
+    home.ok(&["team", "found", "lead-peer"]);
+    let id = home.ok(&["start", "peer"]);
+    let id = id.trim().strip_prefix("participant ").unwrap();
+    home.ok(&["send", "--to", "peer", "--client-id", "1", "hello"]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (shown, passed) = loop {
+        let (shown, passed) = health(&home);
+        if !passed || std::time::Instant::now() > deadline {
+            break (shown, passed);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(!passed, "{shown}");
+    for expected in [
+        "claude-code: 2.1.337, tested, broken: ",
+        &format!("worker {id} listed the sub-agent tool(s) `Agent`"),
+        "fix: the launch arguments no longer keep Claude Code's sub-agents out",
+        "1 problem found",
     ] {
         assert!(shown.contains(expected), "{expected}: {shown}");
     }

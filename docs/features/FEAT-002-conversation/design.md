@@ -298,6 +298,17 @@ while that sweep fails so, and at every daemon start.
 At daemon start every worker's credential is cleared before any call is served, so none of an
 earlier run is honoured, whatever point that run was killed at.
 
+**The agent's version and session.** Before each worker starts, the daemon asks the agent on its
+`PATH` for its version (`claude --version`, bounded to 10 seconds), so a version installed while
+the daemon runs counts. `agents` keeps each agent's tested versions and the versions known to
+break Descant, each with its reason (REQ-041). At a breaking version, or one that cannot be read,
+the worker does not start, and the reason is in the answer and the team's record; at a version
+that is not listed the worker starts, and the warning is in the answer and in the record of its
+start. When a worker's session starts it lists its tools: a worker that lists a sub-agent tool,
+which its launch arguments should have kept out, is stopped at once, its open turn ends
+unfinished, and `health` names it with the fix until a worker of that agent starts a session that
+lists none.
+
 Rejected: a shim process per worker that keeps its pipes open across daemon restarts. It would
 let workers survive a daemon crash but doubles the process tree to supervise. Revisit if the
 exit suite shows restart cost matters.
@@ -432,9 +443,14 @@ findings or a name malformed or taken is answered with JSON-RPC's invalid-params
 of the call rather than a refusal. Until workers start (FEAT-002/WP-019), a start the score
 allows is answered as a method not served yet.
 
+`start` answers with the worker's id and, when there is one, a warning, such as an agent version
+that is not among its tested ones.
+
 `health` answers the daemon's process, version and protocol, each team with what is wrong with
 it and the fix (in Phase 1: a kept score that no longer checks), and each agent with its
-version and standing (tested, untested, breaking). `descant health` adds what only the client
+version and standing (tested, untested, breaking). An agent that is not installed is no problem;
+one at a breaking version, whose version cannot be read, or whose last session listed a sub-agent
+tool is. `descant health` adds what only the client
 can see: a daemon that is down, speaks another protocol or sits in a state directory open to
 others. It exits non-zero when anything is wrong.
 
@@ -506,7 +522,11 @@ over copying the file to check it.
   change in one, nor use a proof twice.
 - Crash tests: the daemon killed with SIGKILL after each step of send, offer and acknowledge.
 - Agent tests run against the real agents behind a flag, since they call model providers; unit
-  tests run on recorded transcripts.
+  tests run on recorded transcripts. Claude Code's run when `DESCANT_REAL_CLAUDE_TOKEN_FILE`
+  names a file holding a token from `claude setup-token`, given to the agent as
+  `CLAUDE_CODE_OAUTH_TOKEN` with the user configuration in a temporary `CLAUDE_CONFIG_DIR`: a
+  subscription login works, no API key is needed, and the Human's own configuration is neither
+  read nor written.
 - The network-denied run uses an unprivileged user and network namespace (`unshare -rn`) on
   Linux; where those are disabled the run is skipped and the skip is recorded, never passed.
 - The exit suite measures send latency and the status and waiting-view latency at 100,000 mails.

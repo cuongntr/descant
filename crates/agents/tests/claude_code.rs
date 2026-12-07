@@ -6,7 +6,7 @@
 //! replaced, so that nothing of the recording machine is kept.
 
 use descant_agents::claude_code::{self, Event};
-use descant_agents::{Delivery, batch_text};
+use descant_agents::{Delivery, Standing, batch_text};
 use descant_domain::ids::{MailId, ParticipantId, TurnId};
 use descant_domain::mail::Body;
 use descant_domain::score::{Permissions, RoleName};
@@ -279,11 +279,65 @@ fn the_session_start_lists_the_version_tools_and_no_sub_agent_tool() {
     };
     assert_eq!(started.version.as_deref(), Some("2.1.337"));
     assert!(started.tools.iter().any(|t| t == "Bash"), "{started:?}");
-    assert!(
-        !started.tools.iter().any(|t| t == "Agent" || t == "Task"),
-        "{started:?}"
-    );
+    assert_eq!(claude_code::sub_agent_tools(&started), Vec::<&str>::new());
     assert_eq!(started.mcp_servers, Vec::<String>::new());
+
+    // Forced: a session that lists them is caught, each by its name.
+    let mut forced = started.clone();
+    forced
+        .tools
+        .extend(["Task".to_owned(), "TaskOutput".to_owned()]);
+    assert_eq!(claude_code::sub_agent_tools(&forced), ["Task"]);
+}
+
+#[test]
+fn the_version_is_read_from_what_claude_prints() {
+    assert_eq!(
+        claude_code::read_version("2.1.337 (Claude Code)\n").as_deref(),
+        Some("2.1.337")
+    );
+    assert_eq!(
+        claude_code::read_version("2.2.0-beta.1").as_deref(),
+        Some("2.2.0-beta.1")
+    );
+    for printed in [
+        "",
+        "\n",
+        "cat (GNU coreutils) 9.7",
+        "v2.1.337",
+        "2",
+        "2.1;rm",
+    ] {
+        assert_eq!(claude_code::read_version(printed), None, "{printed:?}");
+    }
+}
+
+#[test]
+fn a_version_is_tested_untested_or_breaking_by_its_lists() {
+    // What the transcripts were recorded from is tested.
+    let recorded = claude_code::read_line(transcript("completed").lines().next().unwrap());
+    let Event::Started(started) = recorded else {
+        panic!("the stream starts with its init");
+    };
+    let version = started.version.unwrap();
+    assert!(claude_code::TESTED.contains(&version.as_str()));
+    assert_eq!(claude_code::standing(&version, &[]), Standing::Tested);
+
+    assert_eq!(claude_code::standing("9.0.0", &[]), Standing::Untested);
+    let breaking = [("9.0.0", "its stream lost result_index")];
+    assert_eq!(
+        claude_code::standing("9.0.0", &breaking),
+        Standing::Breaking("its stream lost result_index")
+    );
+    // Listed as breaking wins over tested.
+    assert_eq!(
+        claude_code::standing(&version, &[(version.as_str(), "found later")]),
+        Standing::Breaking("found later")
+    );
+    // The shipped lists do not contradict each other.
+    for (listed, _) in claude_code::BREAKING {
+        assert!(!claude_code::TESTED.contains(listed), "{listed}");
+    }
 }
 
 #[test]

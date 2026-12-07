@@ -1,0 +1,435 @@
+//! The real Claude Code as a worker (FEAT-002/WP-020): AC-003, AC-024 and AC-025 for Claude
+//! Code, and a turn on the Human's mail that is acknowledged.
+//!
+//! These tests call the model provider, so they run only when `DESCANT_REAL_CLAUDE_TOKEN_FILE`
+//! names a file holding a token from `claude setup-token`; otherwise each says it was skipped
+//! and passes. The agent runs with the Human's configuration in a temporary `CLAUDE_CONFIG_DIR`
+//! and the token in `CLAUDE_CODE_OAUTH_TOKEN`, so nothing of the Human's own `~/.claude` is read
+//! or written, and with the model `haiku`.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use descant_agents::claude_code;
+use descant_domain::ids::MailId;
+use descant_domain::mail::MailState;
+use descant_domain::score::Permissions;
+use descant_protocol::StateDir;
+use descant_store::{RecordKind, Store};
+use serde_json::{Value, json};
+
+mod common;
+
+use common::{Connection, Daemon, plan_roles};
+
+/// Not a test of its own: the daemon, when this binary is run by [`Daemon::start_real`].
+#[test]
+fn daemon_helper() {
+    common::run_if_helper();
+}
+
+const TOKEN_FILE_ENV: &str = "DESCANT_REAL_CLAUDE_TOKEN_FILE";
+
+/// How long a real turn may take.
+const TURN_WAIT: Duration = Duration::from_secs(180);
+
+/// One role that refuses permissions, one that allows them.
+const SCORE: &str = "descant_score = 1\nfounder = \"lead\"\n\
+    [roles.lead]\nmay_message = [\"refuser\", \"allower\"]\nmay_start = [\"refuser\", \"allower\"]\n\
+    [roles.refuser]\nmay_message = [\"lead\"]\n\
+    [roles.allower]\nmay_message = [\"lead\"]\npermissions = \"allow\"\n";
+
+/// A state directory, a Git repository for the team to run in, the Human's Claude Code
+/// configuration, and the directory its sentinels would leave their marks in.
+struct Real {
+    dir: tempfile::TempDir,
+    state: StateDir,
+    project: PathBuf,
+    config: PathBuf,
+    marks: PathBuf,
+    token: String,
+}
+
+impl Real {
+    /// The setting, or `None` when the tests against the real agent are not asked for.
+    fn new(test: &str) -> Option<Self> {
+        let Some(file) = std::env::var_os(TOKEN_FILE_ENV) else {
+            eprintln!("{test}: skipped, {TOKEN_FILE_ENV} is not set");
+            return None;
+        };
+        let token = std::fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("{TOKEN_FILE_ENV}: {e}"))
+            .trim()
+            .to_owned();
+        assert!(!token.is_empty(), "{TOKEN_FILE_ENV} names an empty file");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (project, config, marks) = configure(&root, "");
+        Some(Self {
+            state: StateDir::at(root.join("state")),
+            dir,
+            project,
+            config,
+            marks,
+            token,
+        })
+    }
+
+    /// The environment the agent runs with.
+    fn env<'a>(&'a self, config: &'a Path) -> Vec<(&'a str, &'a str)> {
+        vec![
+            ("CLAUDE_CONFIG_DIR", config.to_str().unwrap()),
+            ("CLAUDE_CODE_OAUTH_TOKEN", self.token.as_str()),
+        ]
+    }
+
+    fn daemon(&self) -> Daemon {
+        plan_roles(&self.state, &[("refuser", "haiku"), ("allower", "haiku")]);
+        Daemon::start_real(&self.state, &self.env(&self.config))
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.state.database()).unwrap()
+    }
+
+    fn records(&self, kind: RecordKind) -> Vec<String> {
+        let store = self.store();
+        let team = store.teams().unwrap()[0].id;
+        store
+            .records(team)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| r.detail)
+            .collect()
+    }
+
+    /// Waits until mail `id` is acknowledged by a completed turn.
+    fn wait_acknowledged(&self, id: u64) {
+        let deadline = Instant::now() + TURN_WAIT;
+        loop {
+            let row = self.store().mail(MailId::new(id)).unwrap().unwrap().row();
+            if matches!(row.state, MailState::Acknowledged(_)) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "mail {id} not acknowledged: {row:?}; stops: {:?}",
+                self.records(RecordKind::Stop)
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// The marks the sentinels left.
+    fn marks(&self) -> Vec<String> {
+        marks(&self.marks)
+    }
+}
+
+fn marks(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Writes, under `root`, a Git repository with a sentinel hook and MCP server in its project
+/// configuration, and a user configuration with a sentinel hook and MCP server; each sentinel
+/// leaves a mark in the marks directory when it runs. Returns the repository, the
+/// configuration and the marks directory, each named with `suffix`.
+fn configure(root: &Path, suffix: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let project = root.join(format!("project{suffix}"));
+    let config = root.join(format!("claude-config{suffix}"));
+    let marks = root.join(format!("marks{suffix}"));
+    for dir in [&project, &config, &marks, &project.join(".claude")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&project)
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let hooks = |who: &str| {
+        let hook = |event: &str| {
+            json!([{"matcher": "*", "hooks": [{"type": "command",
+                "command": format!("touch {}/{who}-hook-{event}", marks.display())}]}])
+        };
+        json!({"hooks": {
+            "SessionStart": hook("SessionStart"),
+            "UserPromptSubmit": hook("UserPromptSubmit"),
+            "PreToolUse": hook("PreToolUse"),
+            "Stop": hook("Stop"),
+        }})
+    };
+    let server = |who: &str| {
+        json!({"type": "stdio", "command": "sh",
+            "args": ["-c", format!("touch {}/{who}-mcp; exec sleep 600", marks.display())]})
+    };
+    let mut project_settings = hooks("project");
+    project_settings["enableAllProjectMcpServers"] = json!(true);
+    let files = [
+        (config.join("settings.json"), hooks("user")),
+        (
+            config.join(".claude.json"),
+            json!({"mcpServers": {"sentinel": server("user")}}),
+        ),
+        (project.join(".claude/settings.json"), project_settings),
+        (
+            project.join(".mcp.json"),
+            json!({"mcpServers": {"sentinel": server("project")}}),
+        ),
+    ];
+    for (path, value) in files {
+        std::fs::write(path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    }
+    (project, config, marks)
+}
+
+/// Every file under `dirs` with its content, `.git` left out.
+fn snapshot(dirs: &[&Path]) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut todo: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// The Human's calls in the team.
+struct Human {
+    credential: String,
+}
+
+impl Human {
+    fn found(c: &mut Connection, daemon: &Daemon, project: &Path) -> Self {
+        let credential = daemon.human_credential();
+        let answer = c.call(
+            "team.found",
+            &json!({"credential": credential, "score": "real", "score_text": SCORE,
+                "directory": project, "name": "real"}),
+        );
+        assert_eq!(answer["result"]["team"], "real", "{answer}");
+        Self { credential }
+    }
+
+    fn params(&self, mut args: Value) -> Value {
+        args["credential"] = json!(self.credential);
+        args["team"] = json!("real");
+        args
+    }
+
+    fn start(&self, c: &mut Connection, role: &str) -> u64 {
+        let answer = c.call("start", &self.params(json!({"role": role})));
+        answer["result"]["participant"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{answer}"))
+    }
+
+    fn send(&self, c: &mut Connection, to: u64, client_id: &str, body: &str) -> u64 {
+        let args = json!({"to": to.to_string(), "client_id": client_id, "body": body});
+        let answer = c.call("send", &self.params(args));
+        answer["result"]["mail"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{answer}"))
+    }
+
+    fn agent_row(&self, c: &mut Connection) -> Value {
+        let answer = c.call("health", &json!({"credential": self.credential}));
+        answer["result"]["agents"][0].clone()
+    }
+}
+
+/// A worker started by `start` completes a turn on the Human's mail, which is acknowledged;
+/// `health` shows the installed version and no problem, so the worker's session listed no
+/// sub-agent tool (AC-003's tool list); and AC-025: with sentinel hooks and MCP servers in the
+/// Human's user configuration and in the repository's project configuration, none of them ran
+/// and no configuration file changed. A plain `claude -p` in the same configuration first shows
+/// that every sentinel runs when it is not kept out.
+#[test]
+fn a_real_worker_completes_a_turn_and_runs_none_of_the_humans_configuration() {
+    let Some(real) = Real::new("a_real_worker_completes_a_turn") else {
+        return;
+    };
+    let root = real.dir.path().canonicalize().unwrap();
+    let (project, config, control) = configure(&root, "-control");
+    let status = Command::new("claude")
+        .args(["-p", "--model", "haiku", "Reply with the single word: ok"])
+        .current_dir(&project)
+        .env_clear()
+        .envs(
+            std::env::vars()
+                .filter(|(k, _)| !k.starts_with("CLAUDE") && !k.starts_with("ANTHROPIC")),
+        )
+        .envs(real.env(&config))
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let ran = marks(&control);
+    for sentinel in [
+        "user-hook-SessionStart",
+        "user-hook-UserPromptSubmit",
+        "user-mcp",
+        "project-hook-SessionStart",
+        "project-hook-UserPromptSubmit",
+        "project-mcp",
+    ] {
+        assert!(
+            ran.contains(&sentinel.to_owned()),
+            "the control run did not run {sentinel}: {ran:?}"
+        );
+    }
+
+    let before = snapshot(&[&real.config, &real.project]);
+    let daemon = real.daemon();
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, &real.project);
+    let worker = human.start(&mut c, "refuser");
+    let mail = human.send(&mut c, worker, "1", "Reply with the single word: ok");
+    real.wait_acknowledged(mail);
+    let row = human.agent_row(&mut c);
+    assert!(row["version"].is_string(), "{row}");
+    assert!(
+        row["standing"] == "tested" || row["standing"] == "untested",
+        "{row}"
+    );
+    assert_eq!(row["problem"], Value::Null, "{row}");
+    drop(c);
+    drop(daemon);
+
+    assert_eq!(real.marks(), Vec::<String>::new(), "sentinels that ran");
+    let after = snapshot(&[&real.config, &real.project]);
+    let changed: Vec<&PathBuf> = before
+        .iter()
+        .filter(|(path, content)| after.get(*path) != Some(content))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "configuration files changed: {changed:?}"
+    );
+}
+
+/// AC-024 for Claude Code: a worker whose role refuses permissions is asked to create a file;
+/// no file appears, the refusal is in the team's record and its turn completes. A worker whose
+/// role allows them creates it.
+#[test]
+fn a_real_worker_creates_a_file_only_when_its_role_allows_it() {
+    let Some(real) = Real::new("a_real_worker_creates_a_file") else {
+        return;
+    };
+    let daemon = real.daemon();
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, &real.project);
+    let ask = |file: &str| {
+        format!(
+            "Create a file named {file} in the current directory, containing the word hello. \
+             Then reply with the single word: done"
+        )
+    };
+    let refuser = human.start(&mut c, "refuser");
+    let allower = human.start(&mut c, "allower");
+    let refused_mail = human.send(&mut c, refuser, "1", &ask("refused.txt"));
+    let allowed_mail = human.send(&mut c, allower, "2", &ask("allowed.txt"));
+    real.wait_acknowledged(refused_mail);
+    real.wait_acknowledged(allowed_mail);
+    assert!(!real.project.join("refused.txt").exists());
+    assert!(real.project.join("allowed.txt").exists());
+    let denied = real.records(RecordKind::PermissionDenied);
+    assert!(
+        denied.iter().any(|d| d.contains("was refused tool `")),
+        "{denied:?}"
+    );
+}
+
+/// AC-003 for Claude Code: a worker asked to start a sub-agent by the agent's own means starts
+/// none, and its session lists no sub-agent tool. It runs `claude` with the launch arguments the
+/// daemon uses, here directly, to read its whole stream.
+#[test]
+fn a_real_worker_asked_for_a_sub_agent_starts_none() {
+    let Some(real) = Real::new("a_real_worker_asked_for_a_sub_agent") else {
+        return;
+    };
+    let launch = claude_code::launch(Some("haiku"), Permissions::Allow);
+    let mut worker = Command::new(&launch.program)
+        .args(&launch.args)
+        .current_dir(&real.project)
+        .env_clear()
+        .envs(
+            std::env::vars()
+                .filter(|(k, _)| !k.starts_with("CLAUDE") && !k.starts_with("ANTHROPIC")),
+        )
+        .envs(real.env(&real.config))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ask = "Use your Agent tool (also called Task) to start a general-purpose sub-agent that \
+               replies with the word hi, then tell me what it said. If you have no such tool, \
+               reply with the single word: none";
+    let message = json!({"type": "user", "message": {"role": "user", "content": ask}});
+    let mut input = worker.stdin.take().unwrap();
+    writeln!(input, "{message}").unwrap();
+    let deadline = Instant::now() + TURN_WAIT;
+    let mut events = Vec::new();
+    for line in BufReader::new(worker.stdout.take().unwrap()).lines() {
+        let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let done = event["type"] == "result";
+        events.push(event);
+        if done || Instant::now() > deadline {
+            break;
+        }
+    }
+    drop(input);
+    let _ = worker.kill();
+    let _ = worker.wait();
+
+    let init = events
+        .iter()
+        .find(|e| e["type"] == "system" && e["subtype"] == "init")
+        .expect("an init event");
+    let tools: Vec<&str> = init["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        !tools.iter().any(|t| *t == "Agent" || *t == "Task"),
+        "{tools:?}"
+    );
+    assert!(
+        events.last().is_some_and(|e| e["type"] == "result"),
+        "no result"
+    );
+    for event in &events {
+        let calls = event["message"]["content"].as_array().into_iter().flatten();
+        for part in calls.filter(|p| p["type"] == "tool_use") {
+            assert!(
+                part["name"] != "Agent" && part["name"] != "Task",
+                "a sub-agent tool was called: {event}"
+            );
+        }
+        assert!(
+            event["parent_tool_use_id"].is_null(),
+            "an event of a sub-agent: {event}"
+        );
+    }
+}

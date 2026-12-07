@@ -33,7 +33,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::delivery::{self, Settled};
 use crate::writer::Writer;
-use crate::{config, crash_point, credential, state};
+use crate::{agent, config, crash_point, credential, state};
 
 /// How long a batch may take to be read by the worker (design, "Where and how a worker runs").
 const WRITE_WAIT: Duration = Duration::from_secs(5);
@@ -128,6 +128,23 @@ pub(crate) struct Workers {
     state: StateDir,
     scope: String,
     lifecycles: Mutex<Lifecycles>,
+    /// What the last worker to start a session listed of the sub-agent tools it must not have,
+    /// if it listed any, for `health`.
+    sub_agents: Mutex<Option<String>>,
+}
+
+/// A worker that started, and the warning its start gave, if any.
+#[derive(Debug)]
+pub(crate) struct Started {
+    pub(crate) id: ParticipantId,
+    pub(crate) warning: Option<String>,
+}
+
+/// A worker's process, just started and recorded.
+struct Launched {
+    process: descant_supervisor::Worker,
+    output: ChildStdout,
+    warning: Option<String>,
 }
 
 /// What names this state directory's workers among the user's processes: the start of the
@@ -250,7 +267,20 @@ impl Workers {
             scope: scope(&state),
             state,
             lifecycles: Mutex::new(Lifecycles::default()),
+            sub_agents: Mutex::new(None),
         })
+    }
+
+    /// Claude Code's row of `health`.
+    pub(crate) async fn agent_health(&self) -> descant_protocol::AgentHealth {
+        let sub_agents = self.sub_agents().clone();
+        agent::find().await.health(sub_agents)
+    }
+
+    fn sub_agents(&self) -> MutexGuard<'_, Option<String>> {
+        self.sub_agents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lifecycles(&self) -> MutexGuard<'_, Lifecycles> {
@@ -276,7 +306,7 @@ impl Workers {
     /// # Errors
     ///
     /// Why it could not be started, in words for the caller; it is then recorded stopped.
-    pub(crate) async fn start(self: &Arc<Self>, plan: StartPlan) -> Result<ParticipantId, String> {
+    pub(crate) async fn start(self: &Arc<Self>, plan: StartPlan) -> Result<Started, String> {
         let id = plan.worker.id;
         loop {
             match self.claim(id)? {
@@ -285,7 +315,7 @@ impl Workers {
                 }
                 Claim::Held(entry) => {
                     if entry.alive().await {
-                        return Ok(id);
+                        return Ok(Started { id, warning: None });
                     }
                     entry.wait_ended().await;
                 }
@@ -319,10 +349,14 @@ impl Workers {
         hold: Hold,
         requests: &mpsc::UnboundedSender<Request>,
         received: mpsc::UnboundedReceiver<Request>,
-    ) -> Result<ParticipantId, String> {
+    ) -> Result<Started, String> {
         let (id, team) = (plan.worker.id, plan.worker.team);
         match self.launch(plan).await {
-            Ok((process, output)) => {
+            Ok(Launched {
+                process,
+                output,
+                warning,
+            }) => {
                 let task = Task {
                     workers: Arc::clone(self),
                     id,
@@ -332,7 +366,7 @@ impl Workers {
                 };
                 tokio::spawn(task.run(output, received, hold));
                 let _ = requests.send(Request::Deliver);
-                Ok(id)
+                Ok(Started { id, warning })
             }
             Err(e) => {
                 let _ = std::fs::remove_file(self.state.worker_credential(id.get()));
@@ -385,12 +419,9 @@ impl Workers {
         }
     }
 
-    /// Kills what is left of an earlier run of the worker, gives it a new credential, starts
-    /// its process and records it.
-    async fn launch(
-        &self,
-        plan: &StartPlan,
-    ) -> Result<(descant_supervisor::Worker, ChildStdout), String> {
+    /// Kills what is left of an earlier run of the worker, checks the agent's version, gives
+    /// the worker a new credential, starts its process and records it.
+    async fn launch(&self, plan: &StartPlan) -> Result<Launched, String> {
         let worker = &plan.worker;
         let id = worker.id;
         // Read again now that the entry is held: an earlier run whose stop failed is recorded.
@@ -428,6 +459,8 @@ impl Workers {
             }
         }
 
+        // Refused at a version known to break Descant; warned at one it was not tested with.
+        let warning = agent::find().await.admits()?;
         let choice = config::load()?.worker(&worker.role);
         let Launch { program, args } =
             claude_code::launch(choice.model.as_deref(), plan.permissions);
@@ -459,14 +492,18 @@ impl Workers {
         let Identity { pid, start, boot } = process.recorded().leader;
         let team = worker.team;
         let role = worker.role.clone();
+        let warning_kept = warning.clone();
         let recorded = self
             .writer
             .run(move |store| {
                 store.set_process(id, Process { pid, start, boot })?;
-                let detail = format!(
+                let mut detail = format!(
                     "worker {} of role `{role}` started, process {pid}",
                     id.get()
                 );
+                if let Some(warning) = &warning_kept {
+                    let _ = write!(detail, "; {warning}");
+                }
                 store.append_record(team, Some(id), RecordKind::Start, &detail)
             })
             .await;
@@ -478,7 +515,11 @@ impl Workers {
         let output = process
             .take_output()
             .ok_or("the worker's output is not piped")?;
-        Ok((process, output))
+        Ok(Launched {
+            process,
+            output,
+            warning,
+        })
     }
 }
 
@@ -601,8 +642,36 @@ impl Task {
                     .await;
                 None
             }
-            Event::Started(_) | Event::Unreadable | Event::Other => None,
+            Event::Started(started) => self.check_session(&started),
+            Event::Unreadable | Event::Other => None,
         }
+    }
+
+    /// Checks what the worker says of itself as its session starts: a worker that lists a
+    /// sub-agent tool, which its launch arguments should have kept out, is stopped (REQ-005), and
+    /// `health` says so until a worker starts a session without one.
+    fn check_session(&self, started: &claude_code::Started) -> Option<Ending> {
+        let tools = claude_code::sub_agent_tools(started);
+        let mut seen = self.workers.sub_agents();
+        if tools.is_empty() {
+            *seen = None;
+            return None;
+        }
+        *seen = Some(format!(
+            "worker {} listed the sub-agent tool(s) `{}` as its session started{}, and was \
+             stopped",
+            self.id.get(),
+            tools.join("`, `"),
+            started
+                .version
+                .as_ref()
+                .map(|v| format!(" (Claude Code {v})"))
+                .unwrap_or_default(),
+        ));
+        Some((
+            AbandonCause::ProcessExited,
+            "it listed a sub-agent tool, which a worker must not have; `descant health` says more",
+        ))
     }
 
     /// Offers the worker its pending mail and writes it; why the worker must end, if it must.

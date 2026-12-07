@@ -151,6 +151,9 @@ fn run(command: Command) -> Result<(), String> {
             };
             let started = client.start(&credential, args).map_err(|e| e.to_string())?;
             println!("participant {}", started.participant);
+            if let Some(warning) = started.warning {
+                eprintln!("warning: {warning}");
+            }
             Ok(())
         }
         Command::Stop { team, participant } => {

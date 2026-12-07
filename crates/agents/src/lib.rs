@@ -46,6 +46,17 @@ impl fmt::Display for Agent {
     }
 }
 
+/// How an agent's version stands with this Descant (REQ-041).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Among the versions this Descant was tested with.
+    Tested,
+    /// Not among them, and not known to break: a worker starts, with a warning.
+    Untested,
+    /// Known to break Descant, for the reason given: no worker starts.
+    Breaking(&'static str),
+}
+
 /// How to start a worker's process. The caller sets its working directory, its environment and
 /// where its error output goes.
 #[derive(Debug, Clone, PartialEq, Eq)]

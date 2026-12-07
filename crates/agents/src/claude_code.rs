@@ -14,13 +14,61 @@ use descant_domain::score::Permissions;
 use descant_domain::turn::{Outcome, ReportedEnd};
 use serde_json::{Value, json};
 
-use crate::{Delivery, Launch, batch_text};
+use crate::{Delivery, Launch, Standing, batch_text};
 
 /// The program, found on the daemon's `PATH`.
 pub const PROGRAM: &str = "claude";
 
 /// The tools a worker never gets: Claude Code's own sub-agents (REQ-005).
-const SUB_AGENT_TOOLS: &str = "Agent Task";
+const SUB_AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+
+/// The versions this Descant was tested with: its transcripts were recorded from them, and the
+/// tests against the real agent passed on them (RISK-002).
+pub const TESTED: &[&str] = &["2.1.337"];
+
+/// The versions known to break Descant, each with the reason.
+pub const BREAKING: &[(&str, &str)] = &[];
+
+/// The argument that makes `claude` print its version and end.
+pub const VERSION_ARG: &str = "--version";
+
+/// The version in what `claude --version` printed, such as `2.1.337 (Claude Code)`: its first
+/// word, when that is a version number.
+#[must_use]
+pub fn read_version(printed: &str) -> Option<String> {
+    let first = printed.split_whitespace().next()?;
+    let number = first.starts_with(|c: char| c.is_ascii_digit())
+        && first.contains('.')
+        && first
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '+');
+    number.then(|| first.to_owned())
+}
+
+/// How `version` stands: breaking when `breaking` lists it, tested when [`TESTED`] does, and
+/// untested otherwise.
+#[must_use]
+pub fn standing(version: &str, breaking: &[(&str, &'static str)]) -> Standing {
+    if let Some((_, reason)) = breaking.iter().find(|(listed, _)| *listed == version) {
+        Standing::Breaking(reason)
+    } else if TESTED.contains(&version) {
+        Standing::Tested
+    } else {
+        Standing::Untested
+    }
+}
+
+/// The sub-agent tools a worker listed when its session started; none, when the launch
+/// arguments kept them out as they should.
+#[must_use]
+pub fn sub_agent_tools(started: &Started) -> Vec<&str> {
+    started
+        .tools
+        .iter()
+        .map(String::as_str)
+        .filter(|tool| SUB_AGENT_TOOLS.contains(tool))
+        .collect()
+}
 
 /// The command that starts a Claude Code worker: stream-json both ways, no session kept on disk,
 /// none of the Human's settings, hooks or MCP servers, no sub-agents, and the permission
@@ -43,11 +91,10 @@ pub fn launch(model: Option<&str>, permissions: Permissions) -> Launch {
         r#"{"disableAllHooks": true}"#,
         // Only the MCP servers Descant names (WP-011 names its own).
         "--strict-mcp-config",
-        "--disallowedTools",
-        SUB_AGENT_TOOLS,
     ]
     .map(str::to_owned)
     .to_vec();
+    args.extend(["--disallowedTools".to_owned(), SUB_AGENT_TOOLS.join(" ")]);
     match permissions {
         // What would prompt is denied at once, and the turn goes on.
         Permissions::Refuse => args.extend(["--permission-prompts".into(), "none".into()]),

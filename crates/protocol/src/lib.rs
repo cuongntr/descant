@@ -244,10 +244,14 @@ pub struct FoundResult {
 }
 
 /// The result of `start`: the worker's process has started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StartResult {
     /// The worker's participant id: new, or the one started again.
     pub participant: u64,
+    /// What the Human should know of this start, such as an agent's version this Descant was
+    /// not tested with (REQ-041); absent when there is nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// The result of `hello`.
@@ -293,8 +297,7 @@ pub struct Health {
     pub protocol: u32,
     /// Every team the store holds.
     pub teams: Vec<TeamHealth>,
-    /// Every coding agent Descant can run as a worker. Empty until the first one is supported
-    /// (FEAT-002/WP-019).
+    /// Every coding agent Descant can run as a worker.
     pub agents: Vec<AgentHealth>,
 }
 
@@ -314,9 +317,10 @@ pub struct TeamHealth {
 pub struct AgentHealth {
     /// The agent's name, such as `claude-code`.
     pub agent: String,
-    /// The version installed; absent when the agent is not installed.
+    /// The version installed; absent when the agent is not installed or its version could
+    /// not be read.
     pub version: Option<String>,
-    /// How that version stands; absent when the agent is not installed.
+    /// How that version stands; absent when there is no version.
     pub standing: Option<AgentStanding>,
     /// What is wrong with it; absent when nothing is.
     pub problem: Option<Problem>,

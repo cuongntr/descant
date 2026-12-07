@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 pub struct Home {
     _dir: tempfile::TempDir,
     pub state: PathBuf,
-    /// Found first on the daemon's `PATH`: a stand-in `claude` that reads its input and says
-    /// nothing, so no test runs the real agent.
+    /// Found first on the daemon's `PATH`: a stand-in `claude` that gives a version when asked
+    /// and otherwise reads its input and says nothing, so no test runs the real agent.
     bin: PathBuf,
 }
 
@@ -26,7 +26,7 @@ impl Home {
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let claude = bin.join("claude");
-        std::fs::write(&claude, "#!/bin/sh\nexec cat >/dev/null\n").unwrap();
+        std::fs::write(&claude, "#!/bin/sh\n[ \"$1\" = --version ] && exec echo '2.1.337 (Claude Code)'\nexec cat >/dev/null\n").unwrap();
         chmod(&claude, 0o755);
         Self {
             _dir: dir,
@@ -84,6 +84,13 @@ impl Home {
         let out = self.descant(args);
         assert!(!out.status.success(), "{args:?} succeeded");
         stderr(&out)
+    }
+
+    /// Puts `script` in place of the stand-in `claude`.
+    pub fn claude(&self, script: &str) {
+        let claude = self.bin.join("claude");
+        std::fs::write(&claude, script).unwrap();
+        chmod(&claude, 0o755);
     }
 
     pub fn credential(&self) -> String {

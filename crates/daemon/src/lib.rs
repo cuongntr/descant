@@ -4,6 +4,7 @@
 //! user with a lock, opens the store, makes sure the Human has a credential, and serves the
 //! control channel on the socket until `daemon.stop` or a signal.
 
+mod agent;
 mod calls;
 mod config;
 mod credential;
@@ -82,15 +83,24 @@ impl From<StoreError> for DaemonError {
 }
 
 /// Ends the daemon at once, as a kill would, right after `step` of delivery when a test asks
-/// for it with `DESCANT_CRASH_AFTER=<step>`; only in a build with the `crash-points` feature.
+/// for it with `DESCANT_CRASH_AFTER=<step>`; only in a build with the `test-hooks` feature.
 pub(crate) fn crash_point(step: &str) {
-    #[cfg(feature = "crash-points")]
+    #[cfg(feature = "test-hooks")]
     if std::env::var("DESCANT_CRASH_AFTER").is_ok_and(|at| at == step) {
         eprintln!("descant daemon: crashing after {step}, as the test asked");
         std::process::abort();
     }
-    #[cfg(not(feature = "crash-points"))]
+    #[cfg(not(feature = "test-hooks"))]
     let _ = step;
+}
+
+/// A version of Claude Code a test lists as breaking with `DESCANT_TEST_BREAKING=<version>`,
+/// since the shipped list may hold none; only in a build with the `test-hooks` feature.
+pub(crate) fn test_breaking() -> Option<String> {
+    #[cfg(feature = "test-hooks")]
+    return std::env::var("DESCANT_TEST_BREAKING").ok();
+    #[cfg(not(feature = "test-hooks"))]
+    None
 }
 
 /// Runs the daemon in the calling thread until it is stopped.

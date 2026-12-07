@@ -28,6 +28,9 @@ pub fn hash(credential: &str) -> [u8; 32] {
 
 const HELPER_ENV: &str = "DESCANT_TEST_DAEMON_STATE";
 
+/// The version a stand-in `claude` gives, when a test sets it in the daemon's environment.
+pub const VERSION_ENV: &str = "DESCANT_TEST_CLAUDE_VERSION";
+
 /// Set, to the stand-in's arguments, when this binary runs as a stand-in `claude`.
 const STAND_IN_ENV: &str = "DESCANT_TEST_STAND_IN";
 
@@ -108,28 +111,48 @@ impl Daemon {
 
     /// [`Daemon::start`] with more environment, such as `DESCANT_CRASH_AFTER`.
     pub fn start_with(state: &StateDir, env: &[(&str, &str)]) -> Self {
+        Self::launch(state, env, false)
+    }
+
+    /// A daemon that runs the real `claude` on the test's `PATH` as its workers, with `env` and
+    /// none of the test's own `CLAUDE*` or `ANTHROPIC*` variables, such as those of a Claude Code
+    /// session the tests are run from.
+    pub fn start_real(state: &StateDir, env: &[(&str, &str)]) -> Self {
+        Self::launch(state, env, true)
+    }
+
+    fn launch(state: &StateDir, env: &[(&str, &str)], real: bool) -> Self {
         let test = beside(state);
         std::fs::create_dir_all(test.join("given")).unwrap();
         let claude = test.join("claude");
+        // Its version is the one Descant was tested with, or `DESCANT_TEST_CLAUDE_VERSION`.
         let script = format!(
-            "#!/bin/sh\nexec env -u {HELPER_ENV} {STAND_IN_ENV}=\"$*\" '{}' daemon_helper --exact \
+            "#!/bin/sh\n[ \"$1\" = --version ] && exec echo \"${{{VERSION_ENV}:-{}}} (Claude Code)\"\n\
+             exec env -u {HELPER_ENV} {STAND_IN_ENV}=\"$*\" '{}' daemon_helper --exact \
              --test-threads=1 --nocapture --quiet\n",
+            descant_agents::claude_code::TESTED[0],
             std::env::current_exe().unwrap().display()
         );
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!(
-            "{}:{}",
-            test.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
+        let mut path = std::env::var("PATH").unwrap_or_default();
+        if !real {
+            path = format!("{}:{path}", test.display());
+        }
         // What the daemon and its workers report, for a test that fails.
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(test.join("daemon.log"))
             .unwrap();
-        let child = Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        if real {
+            command.env_clear().envs(
+                std::env::vars()
+                    .filter(|(k, _)| !k.starts_with("CLAUDE") && !k.starts_with("ANTHROPIC")),
+            );
+        }
+        let child = command
             .args(["daemon_helper", "--exact", "--test-threads=1"])
             .env(HELPER_ENV, state.root())
             .env("PATH", path)
@@ -224,7 +247,8 @@ pub fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 /// (the last again for any later one), each `result_index` set to that batch's index as
 /// Claude Code counts them. `process-ended` ends the process after its lines. A fixture name may
 /// carry a change to its `result` line: `+failed` reports the turn failed (`is_error`, an error
-/// subtype), `+stale` names a turn that is not the open one (its index plus 1000); `~held` waits,
+/// subtype), `+stale` names a turn that is not the open one (its index plus 1000), and
+/// `+sub-agents` adds Claude Code's sub-agent tool `Agent` to the session's tools; `~held` waits,
 /// before the `result` line, for the test to [`release`] it; `late-` before the name first
 /// repeats the previous batch's completed `result`, as a duplicate that arrives once the next
 /// turn is open. More steps are no recording: `interrupted-during-output` is assembled from
@@ -343,6 +367,9 @@ pub mod stand_in {
             }
             for event in &lines {
                 let mut event: serde_json::Value = serde_json::from_str(event).unwrap();
+                if event["subtype"] == "init" && change == "sub-agents" {
+                    event["tools"].as_array_mut().unwrap().push("Agent".into());
+                }
                 if event.get("result_index").is_some() {
                     if held {
                         out.flush().unwrap();

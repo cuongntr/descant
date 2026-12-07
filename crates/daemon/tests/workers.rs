@@ -942,3 +942,141 @@ fn a_process_the_sweep_cannot_check_is_reported_and_blocks_nothing() {
         let _ = process.wait();
     }
 }
+
+/// Claude Code's row of `health`.
+fn agent_row(c: &mut Connection, human: &Human) -> Value {
+    let answer = c.call("health", &json!({"credential": human.credential}));
+    let agents = answer["result"]["agents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert_eq!(agents.len(), 1, "{answer}");
+    assert_eq!(agents[0]["agent"], "claude-code");
+    agents[0].clone()
+}
+
+/// The stand-ins that have started so far.
+fn starts(world: &World) -> usize {
+    std::fs::read_dir(common::beside(&world.state).join("given"))
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".start")
+        })
+        .count()
+}
+
+/// AC-019 for Claude Code, with the version a stand-in gives: at a tested version a worker
+/// starts as it is; at an untested one it starts, and the warning is in the answer and the
+/// team's record; at one listed as breaking it does not start, new or again, and the reason is
+/// in the answer and the team's record. `health` shows each (AC-004's agent row).
+#[test]
+fn a_worker_starts_with_a_warning_at_an_untested_version_and_not_at_a_breaking_one() {
+    let world = World::new();
+    let tested = descant_agents::claude_code::TESTED[0];
+
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let answer = c.call("start", &human.params(json!({"role": "peer"})));
+    assert!(answer["result"].get("warning").is_none(), "{answer}");
+    let first = participant(&answer);
+    let row = agent_row(&mut c, &human);
+    assert_eq!(
+        (&row["version"], &row["standing"], &row["problem"]),
+        (&json!(tested), &json!("tested"), &Value::Null),
+        "{row}"
+    );
+    drop(c);
+    drop(daemon);
+
+    let daemon = Daemon::start_with(&world.state, &[(common::VERSION_ENV, "9.9.9")]);
+    let mut c = daemon.connect();
+    let answer = c.call("start", &human.params(json!({"role": "peer"})));
+    let warning = answer["result"]["warning"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(
+        warning.contains(&format!(
+            "Claude Code 9.9.9 is untested with this Descant, which was tested with {tested}"
+        )),
+        "{warning}"
+    );
+    let untested = participant(&answer);
+    wait_started(&world.state, untested);
+    let record = world.records("crew", RecordKind::Start);
+    assert!(record.last().unwrap().contains(warning), "{record:?}");
+    let row = agent_row(&mut c, &human);
+    assert_eq!(
+        (&row["version"], &row["standing"], &row["problem"]),
+        (&json!("9.9.9"), &json!("untested"), &Value::Null),
+        "{row}"
+    );
+    drop(c);
+    drop(daemon);
+
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_BREAKING", tested)]);
+    let mut c = daemon.connect();
+    let before = starts(&world);
+    let reason =
+        format!("Claude Code {tested} is known to break Descant: a test lists it as breaking");
+    for args in [json!({"role": "peer"}), json!({"participant": first})] {
+        let answer = c.call("start", &human.params(args));
+        let said = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(said.contains(&reason), "{answer}");
+        let stops = world.records("crew", RecordKind::Stop);
+        let last = stops.last().unwrap();
+        assert!(
+            last.contains("did not start") && last.contains(&reason),
+            "{stops:?}"
+        );
+    }
+    assert!(!world.running(first));
+    assert_eq!(starts(&world), before, "no process started");
+    let row = agent_row(&mut c, &human);
+    assert_eq!(row["standing"], "breaking", "{row}");
+    assert!(
+        row["problem"]["what"]
+            .as_str()
+            .is_some_and(|what| what.contains("is known to break Descant"))
+            && row["problem"]["fix"]
+                .as_str()
+                .is_some_and(|fix| fix.contains(tested)),
+        "{row}"
+    );
+}
+
+/// AC-003 for Claude Code, forced: a worker whose session lists a sub-agent tool is stopped
+/// before its turn ends, its batch is given again, and `health` names it with the fix until a
+/// worker starts a session that lists none. That the real agent lists none is in
+/// `real_claude_code.rs`.
+#[test]
+fn a_worker_that_lists_a_sub_agent_tool_is_stopped_and_named_by_health() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed+sub-agents")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "1", "hello");
+    eventually("the worker to be stopped", || !world.running(peer));
+    assert!(pending_again(&world.mail(mail)), "{:?}", world.mail(mail));
+    let stops = world.records("crew", RecordKind::Stop);
+    assert!(
+        stops.last().unwrap().contains("it listed a sub-agent tool"),
+        "{stops:?}"
+    );
+    let row = agent_row(&mut c, &human);
+    let what = row["problem"]["what"].as_str().unwrap_or_default();
+    assert!(
+        what.contains(&format!(
+            "worker {peer} listed the sub-agent tool(s) `Agent`"
+        )),
+        "{row}"
+    );
+
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let other = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, other, "2", "hello");
+    world.wait_mail(mail, "acknowledged", acknowledged);
+    assert_eq!(agent_row(&mut c, &human)["problem"], Value::Null);
+}

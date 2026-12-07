@@ -118,11 +118,12 @@ fn render(found: &Found) -> String {
         line(&mut out, &name, &state, team.problem.as_ref());
     }
     if health.agents.is_empty() {
-        out.push_str("agents: none supported yet\n");
+        out.push_str("agents: none\n");
     }
     for agent in &health.agents {
-        let state = match (&agent.version, agent.standing) {
-            (Some(version), Some(standing)) => format!("{version}, {}", word(standing)),
+        let state = match (&agent.version, agent.standing, &agent.problem) {
+            (Some(version), Some(standing), _) => format!("{version}, {}", word(standing)),
+            (None, _, Some(_)) => "version unknown".to_owned(),
             _ => "not installed".to_owned(),
         };
         line(&mut out, &agent.agent, &state, agent.problem.as_ref());
@@ -189,7 +190,7 @@ mod tests {
              team lead-peer: score lead-peer, ok\n\
              team old: score mine, broken: its score no longer checks\n  \
              fix: found a new team\n\
-             agents: none supported yet\n"
+             agents: none\n"
         );
         assert_eq!(problems(&found), 1);
     }

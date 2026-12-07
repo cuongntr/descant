@@ -33,6 +33,8 @@ pub(crate) enum Served {
     Start { id: u64, plan: StartPlan },
     /// Stop this worker, then answer.
     Stop { id: u64, worker: ParticipantId },
+    /// `health` of the daemon and its teams: answer it once the agents are added.
+    Health(u64, Health),
 }
 
 /// What a call after `hello` decided.
@@ -55,6 +57,9 @@ fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<S
         ))),
         Action::Daemon(action) => match authorize::authorize_daemon(&principal, action) {
             Err(refusal) => Ok(Served::Answer(refused(id, &refusal))),
+            Ok(()) if matches!(call, Call::Health(_)) => {
+                health(store).map(|health| Served::Health(id, health))
+            }
             Ok(()) => daemon_call(store, id, call).map(Served::Answer),
         },
         Action::Team { team, action } => {
@@ -110,7 +115,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
             ))
         }
         Call::DaemonStop(_) => Ok(Response::result(id, &Stopping {})),
-        Call::Health(_) => health(store).map(|health| Response::result(id, &health)),
+        Call::Health(_) => unreachable!("`health` is served by `decide`, which adds the agents"),
         Call::TeamFound(found) => found_team(store, id, &found.args),
         Call::Hello(_) | Call::Send(_) | Call::Start(_) | Call::Stop(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
@@ -120,7 +125,8 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
 
 /// `health`: the daemon itself, and each team whose score no longer checks. A team is decided
 /// by the score text it keeps, so a newer Descant that reads that text differently leaves the
-/// team unable to decide anything. No agent is supported yet (FEAT-002/WP-020).
+/// team unable to decide anything. The agents are added after, off the writer's thread, since
+/// finding their versions runs them.
 fn health(store: &Store) -> Result<Health, StoreError> {
     let mut teams = Vec::new();
     for team in store.teams()? {
