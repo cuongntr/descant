@@ -476,3 +476,13 @@ ACCEPTANCE: AC-015 and AC-014 for the view: view method (latest 50 mails per ope
 PLANTED: 6 bugs, all caught
 CHECK: not run (risk none)
 ```
+
+```text
+ITEM: FEAT-002/WP-015
+COMMIT: 7f045c2..e22bec5
+TREE: 3f863803b0b88201cc4460e2f38d3790fe3f2d38
+RAN: cargo xtask verify (now ending with cargo xtask offline) - pass; offline: only lo, a connection to 1.1.1.1:443 unreachable, 10 test targets passed (AC-001, AC-006, AC-007, AC-008, AC-009, AC-016, AC-018 in crates store crash/send, daemon restart/workers/enforcement, cli teams/mcp/score/daemon, score findings); skip path run by hand (no unshare on PATH): SKIPPED (not passed), exit 0
+ACCEPTANCE: AC-013
+DESIGN: Verification now says unshare -rnm with a root of the namespace's own and a nested user namespace, since a user namespace shows / owned by an unmapped user, which the state-directory check refuses
+CHECK: not run (risk none)
+```
