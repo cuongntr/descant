@@ -423,7 +423,13 @@ Human's configuration file, `config.toml` in the configuration directory, not th
 Its layout, accepted by the owner on 2026-12-07: a `[workers]` table sets the `agent` and
 `model` of every role, and a `[workers.roles.<role>]` table sets either for one role name, in
 any team. With no file, or a key left out, a worker runs Claude Code (`claude-code`) with the
-agent's own default model. Unknown keys and agents are findings, reported as a score's are.
+agent's own default model. The Human may instead name a new worker's agent and model when
+starting it, `descant start <role> --agent <agent> --model <model>` (FEAT-002/WP-026; owner,
+2026-12-08), so one role can have workers on several agents, as AC-022's `council` does; a model
+named alone is for the agent the file sets, and an agent named alone runs its own default
+model. The worker keeps what was named for each start again, while a worker with nothing named
+reads the file again at each of its starts. A worker's start runs what the file sets: the agents
+run on the Human's accounts. Unknown keys and agents are findings, reported as a score's are.
 `score check` reports every finding at once with its line and the valid names; unknown keys,
 including Phase 2's work rules, are findings.
 
@@ -465,7 +471,10 @@ of the call rather than a refusal. Until workers start (FEAT-002/WP-019), a star
 allows is answered as a method not served yet.
 
 `start` answers with the worker's id and, when there is one, a warning, such as an agent version
-that is not among its tested ones.
+that is not among its tested ones. Its optional `agent` and `model` (WP-026) name a new worker's
+agent and model; naming either is a fault of the call (invalid params) from a worker, in a start
+again, or with an agent Descant does not know, whose message lists the known ones. These faults
+are decided after the score allows the start, and start nothing.
 
 `team.describe` answers the caller's team, participant id and role, the participants it may
 message (every member of a role its role may message, itself excepted), and the roles it may
@@ -561,7 +570,10 @@ client identifier, which a send looks up.
 The first migration creates version 1. The second (WP-014; owner, 2026-12-08: a new migration
 rather than an edit of the first, which release v0.0.0 holds) adds `team.closed_at`, the time
 the team was closed, `participant.stopped_why`, why a worker last stopped, and a partial index
-of each team's refusals, so `status` reads the latest without scanning the record. Every later binary embeds all migrations; on start it
+of each team's refusals, so `status` reads the latest without scanning the record. The third
+(WP-026) adds `participant.chosen_agent` and `chosen_model`, the agent and model the Human named
+at a worker's start, both NULL for a worker that follows `config.toml`, and a model only with an
+agent. Every later binary embeds all migrations; on start it
 refuses a newer database, otherwise backs up the file, shows the downgrade notice and migrates
 in one transaction. The newer-database check reads the version on a read-only connection
 before the file is opened for writing, so the database and its WAL are left exactly as they

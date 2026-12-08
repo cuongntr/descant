@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use descant_agents::claude_code::{self, Event};
 use descant_agents::codex::{self, Session};
+use descant_agents::config::WorkerChoice;
 use descant_agents::pi;
 use descant_agents::{Agent, Delivery, DescantTools};
 use descant_domain::ids::{AgentTurnId, ParticipantId, TeamId, TurnId};
@@ -660,7 +661,16 @@ impl Workers {
         let id = worker.id;
         self.end_earlier_run(worker).await?;
 
-        let choice = config::load()?.worker(&worker.role);
+        let choice = match &worker.chosen {
+            // What the Human named at its first start.
+            Some(chosen) => WorkerChoice {
+                agent: Agent::from_name(&chosen.agent).ok_or_else(|| {
+                    format!("the state database names no agent `{}`", chosen.agent)
+                })?,
+                model: chosen.model.clone(),
+            },
+            None => config::load()?.worker(&worker.role),
+        };
         // Refused at a version known to break Descant; warned at one it was not tested with.
         let (program, warning) = agent::find(choice.agent).await.admits(choice.agent)?;
         let path = self.state.worker_credential(id.get());

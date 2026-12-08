@@ -229,7 +229,7 @@ in the mail package; check 3 in the release package; check 4 in the pi package.
 ### WP-026 — The Human names a new worker's agent
 
 - outcome: `descant start <role> --agent <agent> [--model <model>]` starts the worker on that agent and model instead of what `config.toml` sets for the role, and a start again of that worker keeps them; so one role can have workers on several agents, as AC-022's `council` needs (owner, 2026-12-08)
-- acceptance: a start naming each agent launches that agent with that model, recorded on the participant and shown by `status`; a start again keeps the choice while `config.toml` says otherwise; a worker without a choice still follows `config.toml` at each start; an unknown agent is a fault of the call naming the valid ones; a worker's start naming an agent, and a start again naming one, are refused as faults of the call; a database of the previous version upgrades
+- acceptance: a start naming each agent launches that agent with that model, kept on the participant, with the agent shown by `status`; a start again keeps the choice while `config.toml` says otherwise; a worker without a choice still follows `config.toml` at each start; an unknown agent is a fault of the call naming the valid ones; a worker's start naming an agent, and a start again naming one, are refused as faults of the call; a database of the previous version upgrades
 - reads: design.md#scores, design.md#control-methods, design.md#data-model-and-migration
 - depends: WP-014
 - risk: data

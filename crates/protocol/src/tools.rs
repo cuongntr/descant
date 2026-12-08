@@ -180,6 +180,9 @@ impl Tool {
                         team: None,
                         role: Some(params.role),
                         participant: None,
+                        // A worker's start runs what the Human's configuration sets.
+                        agent: None,
+                        model: None,
                     },
                 })
             }

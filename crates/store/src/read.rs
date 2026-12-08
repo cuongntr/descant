@@ -113,6 +113,17 @@ pub struct Worker {
     pub process: Option<Process>,
     /// Its team's directory, where it runs.
     pub directory: String,
+    /// The agent and model the Human named at its start; `None` when `config.toml` decides.
+    pub chosen: Option<Chosen>,
+}
+
+/// The agent and model the Human named for a worker when starting it (FEAT-002/WP-026).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chosen {
+    /// The agent's name, as `config.toml` would give it.
+    pub agent: String,
+    /// The model; `None` for the agent's own default.
+    pub model: Option<String>,
 }
 
 /// A mail offered in a turn, with what the worker is given of it.
@@ -155,7 +166,7 @@ pub struct Delivery {
 
 /// The columns [`worker_row`] reads, for the workers of kind `?1`.
 const WORKER: &str = "SELECT p.id, p.team, p.role, p.agent, p.started_by, p.pid, p.pid_start,
-                             p.pid_boot, t.directory
+                             p.pid_boot, t.directory, p.chosen_agent, p.chosen_model
                       FROM participant p JOIN team t ON t.id = p.team WHERE p.kind = ?1";
 
 fn worker_row(row: &Row<'_>) -> Result<Worker, StoreError> {
@@ -179,6 +190,13 @@ fn worker_row(row: &Row<'_>) -> Result<Worker, StoreError> {
         started_by: participant_id(row.get(4)?)?,
         process,
         directory: row.get(8)?,
+        chosen: match row.get::<_, Option<String>>(9)? {
+            Some(agent) => Some(Chosen {
+                agent,
+                model: row.get(10)?,
+            }),
+            None => None,
+        },
     })
 }
 

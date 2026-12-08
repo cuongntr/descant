@@ -53,6 +53,14 @@ enum Command {
         /// A stopped worker's participant id, to start it again with its pending mail.
         #[arg(long)]
         again: Option<u64>,
+        /// The agent the new worker runs (claude-code, codex or pi), instead of what
+        /// `config.toml` sets for its role; kept for each start again.
+        #[arg(long, conflicts_with = "again")]
+        agent: Option<String>,
+        /// The model the new worker runs, instead of what `config.toml` sets for its role; kept
+        /// for each start again.
+        #[arg(long, conflicts_with = "again")]
+        model: Option<String>,
     },
     /// Stop a worker, as the Human.
     Stop {
@@ -140,6 +148,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// `descant start`, as the Human: the worker's id and isolation level, what level `none` does
+/// not prevent (AC-014), and any warning.
+fn start(state: &StateDir, args: StartArgs) -> Result<(), String> {
+    let (mut client, credential) = daemon::as_human(state)?;
+    let started = client.start(&credential, args).map_err(|e| e.to_string())?;
+    println!(
+        "participant {}, isolation {}",
+        started.participant, started.isolation
+    );
+    if started.isolation == "none" {
+        println!("{}.", status::NONE_PREVENTS_NOTHING);
+    }
+    if let Some(warning) = started.warning {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
 fn run(command: Command) -> Result<(), String> {
     if let Command::Score {
         action: ScoreAction::Check { files },
@@ -184,26 +210,22 @@ fn run(command: Command) -> Result<(), String> {
             action: TeamAction::Close { team },
         } => team::close(&state, &team),
         Command::Status => status::status(&state),
-        Command::Start { team, role, again } => {
-            let (mut client, credential) = daemon::as_human(&state)?;
-            let args = StartArgs {
+        Command::Start {
+            team,
+            role,
+            again,
+            agent,
+            model,
+        } => start(
+            &state,
+            StartArgs {
                 team,
                 role,
                 participant: again,
-            };
-            let started = client.start(&credential, args).map_err(|e| e.to_string())?;
-            println!(
-                "participant {}, isolation {}",
-                started.participant, started.isolation
-            );
-            if started.isolation == "none" {
-                println!("{}.", status::NONE_PREVENTS_NOTHING);
-            }
-            if let Some(warning) = started.warning {
-                eprintln!("warning: {warning}");
-            }
-            Ok(())
-        }
+                agent,
+                model,
+            },
+        ),
         Command::Stop { team, participant } => {
             let (mut client, credential) = daemon::as_human(&state)?;
             client

@@ -4,6 +4,7 @@
 //! has the refusal appended to the team's record before the reply is sent, so the reply never
 //! tells of a refusal the record does not hold.
 
+use descant_agents::Agent;
 use descant_domain::authorize::{
     self, Action, Allowed, Membership, Principal, Refusal, TeamAction,
 };
@@ -13,10 +14,10 @@ use descant_domain::score::{Isolation, Permissions, Score};
 use descant_domain::team;
 use descant_protocol::{
     Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail,
-    PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, Stopping,
+    PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, StartArgs, Stopping,
     TeamDescription, TeamHealth, TeamSummary, rpc_error,
 };
-use descant_store::{NewMail, RecordKind, Sent, Store, StoreError, TeamView};
+use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
 use crate::credential;
 use crate::workers::StartPlan;
@@ -84,6 +85,7 @@ fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<S
             Ok(()) => daemon_call(store, id, call).map(Served::Answer),
         },
         Action::Team { team, action } => {
+            let by_human = matches!(principal, Principal::Human);
             let mine = match principal {
                 Principal::Human => store.human_memberships()?,
                 Principal::Worker(membership) => vec![membership],
@@ -92,7 +94,7 @@ fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<S
                 Ok(membership) => membership,
                 Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
             };
-            team_call(store, id, membership, action, call)
+            team_call(store, id, membership, by_human, action, call)
         }
     }
 }
@@ -276,11 +278,12 @@ fn team_rules(
     })
 }
 
-/// A call within `membership`'s team.
+/// A call within `membership`'s team; `by_human` when the Human made it.
 fn team_call(
     store: &mut Store,
     id: u64,
     membership: &Membership,
+    by_human: bool,
     action: TeamAction<'_>,
     call: &Call,
 ) -> Result<Served, StoreError> {
@@ -318,10 +321,20 @@ fn team_call(
             let response = send_mail(store, id, membership, recipient, call, &send.args)?;
             Ok(Served::Deliver(response, recipient))
         }
-        (Ok(Allowed::Start(role)), Call::Start(_)) => {
+        (Ok(Allowed::Start(role)), Call::Start(start)) => {
             let choice = match config::load() {
                 Ok(config) => config.worker(&role),
                 Err(e) => return answer(internal(id, &e)),
+            };
+            let chosen = match named_agent(&start.args, by_human, choice.agent) {
+                Ok(chosen) => chosen,
+                Err(message) => {
+                    return answer(Response::fault(
+                        Some(id),
+                        rpc_error::INVALID_PARAMS,
+                        message,
+                    ));
+                }
             };
             let isolation = rules
                 .role(&role)
@@ -330,10 +343,21 @@ fn team_call(
                 membership.team,
                 role.as_str(),
                 choice.agent.name(),
+                chosen.as_ref(),
                 membership.participant,
                 isolation.name(),
             )?;
             start_plan(store, id, &rules, worker)
+        }
+        (Ok(Allowed::StartAgain(_)), Call::Start(start))
+            if start.args.agent.is_some() || start.args.model.is_some() =>
+        {
+            answer(Response::fault(
+                Some(id),
+                rpc_error::INVALID_PARAMS,
+                "a worker started again runs the agent and model of its first start; to run \
+                 another, start a new worker of the role",
+            ))
         }
         // A worker that runs already is left running: `workers` decides, since only it knows.
         (Ok(Allowed::StartAgain(worker)), Call::Start(_)) => start_plan(store, id, &rules, worker),
@@ -360,6 +384,42 @@ fn team_call(
             unreachable!("`authorize` answers each action with its own allowance")
         }
     }
+}
+
+/// The agent and model the Human named for a new worker in `args`, if any; a model alone is for
+/// the agent `config.toml` sets for the role, `configured`. Kept with the worker, so a start
+/// again runs the same ones whatever `config.toml` says by then (FEAT-002/WP-026).
+///
+/// # Errors
+///
+/// What is wrong with the call, in words for the caller: a worker naming an agent or a model,
+/// which run on the Human's account, or an agent Descant does not know.
+fn named_agent(
+    args: &StartArgs,
+    by_human: bool,
+    configured: Agent,
+) -> Result<Option<Chosen>, String> {
+    if args.agent.is_none() && args.model.is_none() {
+        return Ok(None);
+    }
+    if !by_human {
+        return Err(
+            "only the Human names the agent or model a worker runs; a worker's start \
+                    runs what the Human's `config.toml` sets for the role"
+                .to_owned(),
+        );
+    }
+    let agent = match args.agent.as_deref() {
+        None => configured,
+        Some(name) => Agent::from_name(name).ok_or_else(|| {
+            let known: Vec<&str> = Agent::ALL.iter().map(|agent| agent.name()).collect();
+            format!("no agent `{name}`; the agents are {}", known.join(", "))
+        })?,
+    };
+    Ok(Some(Chosen {
+        agent: agent.name().to_owned(),
+        model: args.model.clone(),
+    }))
 }
 
 /// What starting `worker` needs: its row and the permission behaviour its role chose.

@@ -411,6 +411,7 @@ fn mail_to_the_human_waits_on_the_human() {
             team,
             "peer",
             "claude-code",
+            None,
             ParticipantId::new(HUMAN),
             "none",
         )

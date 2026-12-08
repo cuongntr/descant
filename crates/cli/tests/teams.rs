@@ -273,3 +273,33 @@ fn status_shows_a_team_and_a_closed_team_takes_no_call() {
     // `health` leaves the closed team out, and passes.
     assert!(!home.ok(&["health"]).contains("lead-peer"));
 }
+
+/// `descant start <role> --agent <agent> --model <model>` (FEAT-002/WP-026): the Human names a
+/// new worker's agent and model; an unknown agent is refused with the known ones, and a start
+/// again takes neither.
+#[test]
+fn the_human_names_a_new_workers_agent_and_model() {
+    let home = Home::new();
+    home.ok(&["team", "found", "lead-peer"]);
+    let peer = home.start(&["peer", "--agent", "claude-code", "--model", "haiku"]);
+    let status = home.ok(&["status"]);
+    assert!(
+        status.contains(&format!("    {peer} peer: claude-code, running")),
+        "{status}"
+    );
+
+    let out = home.descant(&["start", "peer", "--agent", "gemini"]);
+    assert!(!out.status.success());
+    let said = common::stderr(&out);
+    assert!(
+        said.contains("no agent `gemini`; the agents are claude-code, codex, pi"),
+        "{said}"
+    );
+    let out = home.descant(&["start", "--again", &peer.to_string(), "--agent", "pi"]);
+    assert!(!out.status.success());
+    assert!(
+        common::stderr(&out).contains("cannot be used with"),
+        "{}",
+        common::stderr(&out)
+    );
+}

@@ -8,7 +8,7 @@ use descant_domain::mail::{Body, Mail, MailState};
 use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
 use descant_store::{
-    HumanMail, NewMail, OfferedMail, OpenMail, OpenState, Process, RecordKind, Sent, Store,
+    Chosen, HumanMail, NewMail, OfferedMail, OpenMail, OpenState, Process, RecordKind, Sent, Store,
     StoreError, Worker,
 };
 
@@ -104,7 +104,7 @@ fn a_worker_runs_in_its_teams_directory_and_its_process_comes_and_goes() {
         .found_team("pair", "lead-peer", "", "lead", "/work/repo")
         .unwrap();
     let peer = store
-        .add_worker(team, "peer", "claude-code", human, "none")
+        .add_worker(team, "peer", "claude-code", None, human, "none")
         .unwrap();
     let stopped = Worker {
         id: peer,
@@ -114,6 +114,7 @@ fn a_worker_runs_in_its_teams_directory_and_its_process_comes_and_goes() {
         started_by: Some(human),
         process: None,
         directory: "/work/repo".into(),
+        chosen: None,
     };
     assert_eq!(store.worker(peer).unwrap(), Some(stopped.clone()));
     assert_eq!(store.worker(human).unwrap(), None);
@@ -143,6 +144,61 @@ fn a_worker_runs_in_its_teams_directory_and_its_process_comes_and_goes() {
     assert!(store.set_stopped(human, "it was stopped").is_err());
 }
 
+/// The agent and model the Human named at a worker's start are kept with it (WP-026), and stand
+/// for the agent the participant runs; a model needs an agent.
+#[test]
+fn a_worker_keeps_the_agent_and_model_it_was_started_with() {
+    let (dir, mut store) = store();
+    let (team, human) = store
+        .found_team("pair", "lead-peer", "", "lead", "/work/repo")
+        .unwrap();
+    let both = Chosen {
+        agent: "pi".into(),
+        model: Some("openai/gpt-6-luna:low".into()),
+    };
+    let agent_only = Chosen {
+        agent: "codex".into(),
+        model: None,
+    };
+    let one = store
+        .add_worker(team, "peer", "claude-code", Some(&both), human, "none")
+        .unwrap();
+    let two = store
+        .add_worker(
+            team,
+            "peer",
+            "claude-code",
+            Some(&agent_only),
+            human,
+            "none",
+        )
+        .unwrap();
+    let three = store
+        .add_worker(team, "peer", "claude-code", None, human, "none")
+        .unwrap();
+    let worker = |id| store.worker(id).unwrap().unwrap();
+    assert_eq!(
+        (worker(one).agent, worker(one).chosen),
+        ("pi".into(), Some(both))
+    );
+    assert_eq!(
+        (worker(two).agent, worker(two).chosen),
+        ("codex".into(), Some(agent_only))
+    );
+    assert_eq!(
+        (worker(three).agent, worker(three).chosen),
+        ("claude-code".into(), None)
+    );
+
+    // Not through the store, which never writes it: the file itself refuses a model alone.
+    let conn = rusqlite::Connection::open(dir.path().join("descant.db")).unwrap();
+    let model_alone = conn.execute(
+        "UPDATE participant SET chosen_agent = NULL WHERE id = ?1",
+        [i64::try_from(one.get()).unwrap()],
+    );
+    assert!(model_alone.is_err(), "a model is kept only with its agent");
+}
+
 #[test]
 fn the_mails_offered_in_a_turn_come_with_their_senders_and_text() {
     let (_dir, mut store) = store();
@@ -150,7 +206,7 @@ fn the_mails_offered_in_a_turn_come_with_their_senders_and_text() {
         .found_team("pair", "lead-peer", "", "lead", "/")
         .unwrap();
     let peer = store
-        .add_worker(team, "peer", "claude-code", human, "none")
+        .add_worker(team, "peer", "claude-code", None, human, "none")
         .unwrap();
     let Sent::Recorded(mail) = store
         .send(&NewMail {
@@ -189,10 +245,10 @@ fn the_humans_mail_is_listed_across_teams_and_stays_pending() {
         .found_team("two", "lead-peer", "s", "lead", "/")
         .unwrap();
     let peer_one = store
-        .add_worker(one, "peer", "claude-code", human_one, "none")
+        .add_worker(one, "peer", "claude-code", None, human_one, "none")
         .unwrap();
     let peer_two = store
-        .add_worker(two, "peer", "claude-code", human_two, "none")
+        .add_worker(two, "peer", "claude-code", None, human_two, "none")
         .unwrap();
     let mut send = |team, sender, recipient, client_id: &str, body: &str| {
         let mail = NewMail {
@@ -247,10 +303,10 @@ fn a_teams_view_holds_its_open_mail_turns_and_latest_refusals() {
         .found_team("pair", "lead-peer", "", "lead", "/")
         .unwrap();
     let peer = store
-        .add_worker(team, "peer", "claude-code", human, "none")
+        .add_worker(team, "peer", "claude-code", None, human, "none")
         .unwrap();
     let other = store
-        .add_worker(team, "peer", "codex", human, "none")
+        .add_worker(team, "peer", "codex", None, human, "none")
         .unwrap();
     store.set_stopped(other, "its process ended").unwrap();
     let send = |store: &mut Store, to: ParticipantId, client: &str| {
@@ -339,7 +395,7 @@ fn a_closed_team_takes_no_process_and_keeps_its_mail() {
         .found_team("open", "lead-peer", "", "lead", "/")
         .unwrap();
     let peer = store
-        .add_worker(team, "peer", "claude-code", human, "none")
+        .add_worker(team, "peer", "claude-code", None, human, "none")
         .unwrap();
     let mail = NewMail {
         team,
@@ -395,7 +451,7 @@ fn a_teams_view_gives_the_humans_latest_unread_mail_only() {
         .found_team("pair", "lead-peer", "", "lead", "/")
         .unwrap();
     let peer = store
-        .add_worker(team, "peer", "claude-code", human, "none")
+        .add_worker(team, "peer", "claude-code", None, human, "none")
         .unwrap();
     let send = |store: &mut Store, from: ParticipantId, to: ParticipantId, client: String| {
         let mail = NewMail {

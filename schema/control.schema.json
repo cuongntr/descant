@@ -188,6 +188,13 @@
     "Authenticated_StartArgs": {
       "description": "Params that carry the caller's credential, besides the method's own.",
       "properties": {
+        "agent": {
+          "description": "The agent a new worker runs (`claude-code`, `codex` or `pi`), instead of what the Human's\n`config.toml` sets for its role; only the Human names one, and the worker keeps it for\neach start again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "credential": {
           "anyOf": [
             {
@@ -198,6 +205,13 @@
             }
           ],
           "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+        },
+        "model": {
+          "description": "The model a new worker runs, instead of what `config.toml` sets for its role; only the\nHuman names one, and the worker keeps it for each start again.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "participant": {
           "description": "The stopped worker to start again, with its id, role and pending mail.",

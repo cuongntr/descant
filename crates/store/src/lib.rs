@@ -26,7 +26,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
 pub use read::{
-    Delivery, DeliveryOutcome, HumanMail, LATEST_HUMAN_MAIL, LATEST_REFUSALS, OfferedMail,
+    Chosen, Delivery, DeliveryOutcome, HumanMail, LATEST_HUMAN_MAIL, LATEST_REFUSALS, OfferedMail,
     OpenMail, OpenState, Participant, RecordEntry, Team, TeamView, Worker,
 };
 pub use schema::{Schema, Upgrade, VERSION};
@@ -232,7 +232,7 @@ impl Store {
     }
 
     /// Adds a stopped worker for `role`, running `agent` at `isolation`, started by
-    /// `started_by`.
+    /// `started_by`; or running what the Human `chosen` for it, kept for each of its starts.
     ///
     /// # Errors
     ///
@@ -242,12 +242,15 @@ impl Store {
         team: TeamId,
         role: &str,
         agent: &str,
+        chosen: Option<&Chosen>,
         started_by: ParticipantId,
         isolation: &str,
     ) -> Result<ParticipantId, StoreError> {
+        let agent = chosen.map_or(agent, |chosen| chosen.agent.as_str());
         self.conn.execute(
-            "INSERT INTO participant (team, role, kind, agent, started_by, isolation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO participant
+                 (team, role, kind, agent, started_by, isolation, chosen_agent, chosen_model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             (
                 codec::sql(team.get())?,
                 role,
@@ -255,6 +258,8 @@ impl Store {
                 agent,
                 codec::sql(started_by.get())?,
                 isolation,
+                chosen.map(|chosen| chosen.agent.as_str()),
+                chosen.and_then(|chosen| chosen.model.as_deref()),
             ),
         )?;
         Ok(ParticipantId::new(codec::id(

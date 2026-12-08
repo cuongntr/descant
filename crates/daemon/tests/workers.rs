@@ -308,6 +308,139 @@ fn mail_to_a_stopped_worker_is_delivered_when_it_is_started_again() {
     );
 }
 
+/// The agent a stand-in's arguments show it is.
+fn agent_of(args: &str) -> &'static str {
+    if args.starts_with("app-server") {
+        "codex"
+    } else if args.contains("--mode rpc") {
+        "pi"
+    } else {
+        assert!(args.contains("--input-format stream-json"), "{args}");
+        "claude-code"
+    }
+}
+
+/// The Human names a new worker's agent and model (WP-026): it runs them whatever `config.toml`
+/// sets for its role, and again when started again after `config.toml` changed; a worker with
+/// none named follows `config.toml` at each start. Each stand-in plays the model as its plan.
+#[test]
+fn a_worker_runs_the_agent_and_model_the_human_named_at_its_start() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "silent")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let start =
+        |c: &mut Connection, args: Value| participant(&c.call("start", &human.params(args)));
+    let codex = start(
+        &mut c,
+        json!({"role": "peer", "agent": "codex", "model": "completed"}),
+    );
+    let pi = start(
+        &mut c,
+        json!({"role": "peer", "agent": "pi", "model": "completed"}),
+    );
+    // A model alone is for the agent `config.toml` sets: Claude Code here.
+    let claude = start(&mut c, json!({"role": "peer", "model": "completed"}));
+    let configured = human.start(&mut c, "peer");
+    let expected = [
+        (codex, "codex"),
+        (pi, "pi"),
+        (claude, "claude-code"),
+        (configured, "claude-code"),
+    ];
+    let check = |expected: &[(u64, &str)]| {
+        for &(worker, agent) in expected {
+            let (_, _, args) = wait_started(&world.state, worker);
+            assert_eq!(agent_of(&args), agent, "worker {worker}: {args}");
+        }
+    };
+    check(&expected);
+    let (_, _, args) = wait_started(&world.state, pi);
+    assert!(args.contains("--model completed"), "{args}");
+    // Each named model is played: the mail is acknowledged; the configured worker stays silent.
+    for (n, worker) in [codex, pi, claude].into_iter().enumerate() {
+        let mail = human.send(&mut c, worker, &n.to_string(), "hello");
+        world.wait_mail(mail, "acknowledged", acknowledged);
+    }
+    let status = c.call("status", &json!({"credential": human.credential}));
+    let agents: Vec<&str> = status["result"]["teams"][0]["participants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{status}"))
+        .iter()
+        .skip(1)
+        .map(|p| p["agent"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        agents,
+        ["codex", "pi", "claude-code", "claude-code"],
+        "{status}"
+    );
+
+    // `config.toml` now says Codex: only the worker with nothing named follows it.
+    plan_roles(&world.state, &[("peer", "codex:completed")]);
+    for (worker, _) in expected {
+        let (pid, _, _) = wait_started(&world.state, worker);
+        human.stop(&mut c, worker);
+        assert_eq!(human.start_again(&mut c, worker), worker);
+        eventually("a new process", || {
+            started(&world.state, worker).is_some_and(|(again, _, _)| again != pid)
+        });
+    }
+    check(&[
+        (codex, "codex"),
+        (pi, "pi"),
+        (claude, "claude-code"),
+        (configured, "codex"),
+    ]);
+}
+
+/// Only the Human names an agent or a model, only for a new worker, and only one Descant knows;
+/// each other case is a fault of the call, which starts nothing.
+#[test]
+fn a_named_agent_is_refused_from_a_worker_for_a_start_again_or_when_unknown() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "silent")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    wait_started(&world.state, peer);
+    let credential = std::fs::read_to_string(world.credential_file(peer))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let members = || {
+        world
+            .store()
+            .members(world.store().teams().unwrap()[0].id)
+            .unwrap()
+            .len()
+    };
+    let before = members();
+    let fault = |answer: &Value, words: &str| {
+        assert_eq!(answer["error"]["code"], -32602, "{answer}");
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.contains(words), "{answer}");
+    };
+
+    let answer = c.call(
+        "start",
+        &human.params(json!({"role": "peer", "agent": "gemini"})),
+    );
+    fault(&answer, "the agents are claude-code, codex, pi");
+    for named in [json!({"agent": "codex"}), json!({"model": "completed"})] {
+        let mut args = named.clone();
+        args["role"] = json!("peer");
+        args["credential"] = json!(credential);
+        fault(&c.call("start", &args), "only the Human names");
+        let mut args = named;
+        args["participant"] = json!(peer);
+        fault(&c.call("start", &human.params(args)), "first start");
+    }
+    assert_eq!(members(), before, "nothing was added");
+}
+
 #[test]
 fn a_worker_is_stopped_and_started_again_by_the_human_or_by_the_worker_that_started_it() {
     let world = World::new();

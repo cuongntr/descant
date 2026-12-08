@@ -136,8 +136,9 @@ fn a_file_at_version_1_is_backed_up_then_brought_past_the_shipped_version() {
     ));
 }
 
-/// The shipped migration 2 (WP-014) keeps every row of version 1, and leaves every team open and
-/// no worker with a reason to have stopped.
+/// The shipped migrations 2 (WP-014) and 3 (WP-026) keep every row of version 1, and leave every
+/// team open, no worker with a reason to have stopped, and every worker following
+/// `config.toml`.
 #[test]
 fn a_file_at_version_1_is_brought_to_the_shipped_version_with_its_teams_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -157,6 +158,13 @@ fn a_file_at_version_1_is_brought_to_the_shipped_version_with_its_teams_open() {
     assert_eq!(store.human_mail().unwrap().len(), 1);
     let view = store.team_view(teams[0].id).unwrap();
     assert!(view.participants.iter().all(|p| p.stopped_why.is_none()));
+    let workers: Vec<_> = view
+        .participants
+        .iter()
+        .filter_map(|p| store.worker(p.id).unwrap())
+        .collect();
+    assert!(!workers.is_empty(), "the fixture holds workers");
+    assert!(workers.iter().all(|w| w.chosen.is_none()), "{workers:?}");
     drop(store);
     let mut after = rows(&path);
     after.get_mut("meta").unwrap()[0][1] = Value::Integer(1);

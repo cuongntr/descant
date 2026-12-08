@@ -384,6 +384,15 @@ pub struct StartArgs {
     /// The stopped worker to start again, with its id, role and pending mail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participant: Option<u64>,
+    /// The agent a new worker runs (`claude-code`, `codex` or `pi`), instead of what the Human's
+    /// `config.toml` sets for its role; only the Human names one, and the worker keeps it for
+    /// each start again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The model a new worker runs, instead of what `config.toml` sets for its role; only the
+    /// Human names one, and the worker keeps it for each start again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// The params of `stop`.
