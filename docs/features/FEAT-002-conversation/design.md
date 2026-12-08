@@ -661,6 +661,11 @@ with the `test-hooks` feature, a test-only migration, read from the file
   their own, as their MCP server. pi's run when `DESCANT_REAL_PI_AGENT_DIR` names a pi agent
   directory holding only a login; each test makes an agent directory of its own whose
   `auth.json` links to that login, so the Human's `~/.pi/agent` is neither read nor written.
+- The exit suite, `cargo xtask exit` (WP-016), runs `verify` without the real agents' settings,
+  then each package's tests with them, so every test against a real agent runs once, and
+  writes `docs/research/exit-suite-feat-002-<date>.md`: the tree, the agents' versions, each
+  criterion with the test targets that prove it, and each target's counts. AC-020 is the
+  release workflow's install check on a tag, recorded in the same file.
 - The network-denied run uses an unprivileged user and network namespace (`unshare -rn`) on
   Linux; where those are disabled the run is skipped and the skip is recorded, never passed.
   `cargo xtask offline` builds the test targets that prove AC-013's criteria (listed in

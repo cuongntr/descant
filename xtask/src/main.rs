@@ -6,8 +6,11 @@
 //! - `offline`: the brief's offline scenarios with no network (`offline.rs`), skipped where the
 //!   system forbids an unprivileged network namespace. `offline-inside` is its second half, which
 //!   it runs inside the namespace.
+//! - `exit`: FEAT-002's exit suite with the real agents (`exit.rs`), recorded under
+//!   `docs/research/`.
 
 mod deps;
+mod exit;
 mod offline;
 
 use std::path::{Path, PathBuf};
@@ -19,9 +22,10 @@ fn main() -> ExitCode {
         Some("verify") => verify(),
         Some("check-deps") => check_deps(manifest_arg(&args[1..])),
         Some("offline") => offline::offline(&target_dir()),
+        Some("exit") => exit::exit(&root()),
         Some("offline-inside") if args.len() == 2 => offline::inside(Path::new(&args[1])),
         _ => Err(
-            "usage: cargo xtask <verify | check-deps [--manifest-path <Cargo.toml>] | offline>"
+            "usage: cargo xtask <verify | check-deps [--manifest-path <Cargo.toml>] | offline | exit>"
                 .into(),
         ),
     };

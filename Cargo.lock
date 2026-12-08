@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "descant-agents"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "descant-domain",
  "serde_json",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "descant-cli"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "clap",
  "descant-client",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "descant-client"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "descant-protocol",
  "serde",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "descant-daemon"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "descant-agents",
  "descant-daemon",
@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "descant-domain"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "proptest",
  "trybuild",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "descant-mcp"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "descant-client",
  "descant-protocol",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "descant-protocol"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "descant-domain",
  "rustix",
@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "descant-score"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "descant-domain",
  "toml_edit",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "descant-store"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "descant-domain",
  "proptest",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "descant-supervisor"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "libc",
  "rustix",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "descant-tui"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "descant-client",
  "descant-protocol",
@@ -2501,7 +2501,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xtask"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "serde_json",
 ]
