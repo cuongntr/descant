@@ -340,3 +340,31 @@ DECISIONS: dist 0.34.0 with allow-dirty ci; the generated workflow edited by han
 NOT DONE: none
 RISK ACCEPTED: the host job failed once on a stale artifact listing in dist's generated workflow (artifacts-dist-manifest overwritten then listed); a rerun of that job passed
 ```
+
+```text
+ITEM: FEAT-002/WP-023
+RESULT: ready for acceptance
+COMMIT: bb1f1a7
+TREE: 489a2f8e8db6
+VERIFIED: full — cargo xtask verify — pass, 314 passed 0 failed; real agent: DESCANT_REAL_CODEX_HOME=<test home> DESCANT_REAL_CLAUDE_TOKEN_FILE=… cargo test -p descant-daemon --test real_codex -- --test-threads=1 — pass, 5 tests, Codex 0.163.0 (gpt-6-luna, effort low) and Claude Code; the file test then 3 more times alone, pass
+ACCEPTANCE:
+  turn, D-001 early check 1 — pass — a_real_codex_worker_completes_a_turn_and_runs_none_of_the_humans_configuration: a worker started by `start` completes a turn on the Human's mail, acknowledged by that turn; health's codex row shows the version, no problem
+           seen failing: n/a, observed against the real agent
+  AC-025 — pass — same test: sentinel hooks (hooks.json) and MCP servers in the home and in the repository's .codex/, all eight marks left by a control `codex exec --dangerously-bypass-hook-trust`, none by the worker; every key of the home's config.toml kept, none added (the team's directory trusted beforehand, as the owner's decision allows); hook files and project config.toml byte-identical
+           seen failing: the control's mark list before hooks were added (a hook sentinel without the bypass flag never runs, observed)
+  AC-024 — pass — a_real_codex_worker_creates_a_file_only_when_its_role_allows_it: refuse creates no file and records the refused approval, allow creates it, every turn completes; the refuse ask is repeated up to 3 times because the model sometimes declines by itself in the read-only sandbox and asks nothing (traced: no requestApproval in that turn)
+           seen failing: n/a, observed against the real agent
+  AC-003 — pass — a_real_codex_worker_asked_for_a_sub_agent_starts_none, after a control `codex exec --json -c agents.enabled=true -c features.multi_agent_v2=true` that shows a collab_tool_call; forced: a_codex_worker_with_a_sub_agent_is_named_by_health_until_one_starts_without, the_sub_agent_settings_not_off_are_named
+           seen failing: with the problem set on the claude-code row (at start, and on use), with the clearing rule inverted, and with sub_agents_open ignoring the value
+  AC-019 — pass — a_codex_worker_does_not_start_at_a_breaking_version; health row per agent (crates/daemon/tests/health.rs)
+           seen failing: with the codex row missing (row_of asserts both rows)
+  AC-005, AC-006 (Codex part) — pass — a_real_codex_worker_is_given_descants_tools_and_refused_with_the_clis_codes: tools/list equals the protocol's definitions; each call's arguments within the schema; send and start outside the routes answered isError with route_not_allowed and start_not_allowed, both in the record; the Human gets the same codes
+           seen failing: the recording wrapper overwrote its copy when Codex started `descant mcp` twice (now appends)
+  mail exchanged both ways — pass — a_real_codex_and_claude_code_worker_exchange_mail: each mail acknowledged by its recipient's worker
+           seen failing: n/a, observed against the real agents
+  no copy of the login; ~/.codex untouched — pass — the tests refuse a home equal to ~/.codex; ~/.codex/config.toml SHA-256 0772345e… before and after every run
+OUTSIDE THE PACKAGE: none
+DECISIONS: real-Codex tests use a Codex home of their own logged in with --device-auth (owner, 2026-12-07); a sub-agent check per agent in health
+NOT DONE: no sentinel extension: Codex has no extension in the pi sense (same as WP-010)
+RISK ACCEPTED: the worker's hooks are kept out by --disable hooks and unreviewed trust together; the test cannot show the first alone, since trusting a hook by hash needs the TUI
+```

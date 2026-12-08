@@ -26,7 +26,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-011 | done | done — 6530056 — full verification pass at tree 7f3de28e — check: PASS by Codex (read-only) after SEND BACK x2 (code-error); real agent tests 6/6 on Claude Code 2.1.337 |
 | WP-012 | done | done — 30fcfcb — verify pass 297/0 at tree 09da40eb — 26 planted bugs caught — check: PASS by Codex in round 3 after SEND BACK x2 (code-error); allow-mode trust write to ~/.codex/config.toml raised to the owner for WP-023 |
 | WP-022 | done | done — d1daedb — verify pass 305/0 at tree b1bdb7ee — 9 planted bugs caught — check: PASS by Codex in round 2 after SEND BACK x1 (code-error) |
-| WP-023 | todo |  |
+| WP-023 | done | bb1f1a7, tree 489a2f8e8db6: cargo xtask verify pass 314/0; real_codex 5 tests pass vs Codex 0.163.0 and Claude Code; ~/.codex/config.toml SHA unchanged; risk integration, no independent check (optional, Codex quota) |
 | WP-013 | todo |  |
 | WP-014 | todo |  |
 | WP-018 | todo |  |
