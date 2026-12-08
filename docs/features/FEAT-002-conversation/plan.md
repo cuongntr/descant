@@ -2,7 +2,7 @@
 type: plan
 status: active
 owner: Repository owner
-summary: Phase 1 core in twenty-five work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
+summary: Phase 1 core in twenty-six work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
 feature: FEAT-002
 review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
@@ -183,7 +183,7 @@ in the mail package; check 3 in the release package; check 4 in the pi package.
 - outcome: the brief's journeys that Phase 1 reaches run end to end with real pi, Claude Code and Codex workers, each followed with `status`
 - acceptance: AC-002 with all three agents in one team; AC-022; AC-023
 - reads: brief.md#acceptance, design.md#shipped-scores, design.md#scores
-- depends: WP-014
+- depends: WP-014, WP-026
 - risk: none
 
 ### WP-018 — Terminal view
@@ -225,6 +225,14 @@ in the mail package; check 3 in the release package; check 4 in the pi package.
 - reads: design.md#workers
 - depends: WP-020
 - risk: none
+
+### WP-026 — The Human names a new worker's agent
+
+- outcome: `descant start <role> --agent <agent> [--model <model>]` starts the worker on that agent and model instead of what `config.toml` sets for the role, and a start again of that worker keeps them; so one role can have workers on several agents, as AC-022's `council` needs (owner, 2026-12-08)
+- acceptance: a start naming each agent launches that agent with that model, recorded on the participant and shown by `status`; a start again keeps the choice while `config.toml` says otherwise; a worker without a choice still follows `config.toml` at each start; an unknown agent is a fault of the call naming the valid ones; a worker's start naming an agent, and a start again naming one, are refused as faults of the call; a database of the previous version upgrades
+- reads: design.md#scores, design.md#control-methods, design.md#data-model-and-migration
+- depends: WP-014
+- risk: data
 
 ## Risks
 
