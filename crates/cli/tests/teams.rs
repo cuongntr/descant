@@ -47,22 +47,14 @@ fn a_score_that_ships_in_no_release_founds_a_team_whose_routes_hold() {
         &["send", "--to", "builder", "--client-id", "3", "hello"],
         "unknown_recipient",
     );
-    let started = home.ok(&["start", "builder"]);
-    let id = started
-        .trim()
-        .strip_prefix("participant ")
-        .unwrap()
-        .to_owned();
+    let id = home.start(&["builder"]).to_string();
     home.ok(&["send", "--to", "builder", "--client-id", "3", "hello"]);
     // Stopped, then started again as the same participant.
     assert_eq!(
         home.ok(&["stop", &id]).trim(),
         format!("participant {id} stopped")
     );
-    assert_eq!(
-        home.ok(&["start", "--again", &id]).trim(),
-        format!("participant {id}")
-    );
+    assert_eq!(home.start(&["--again", &id]).to_string(), id);
     let said = home.refused(&["start", "builder", "--again", &id]);
     assert!(said.contains("cannot be used with"), "{said}");
 }
@@ -226,4 +218,58 @@ fn each_shipped_score_founds_a_team_whose_founder_row_holds() {
             }
         }
     }
+}
+
+/// `descant status` and `descant team close` as the Human meets them (FEAT-002/WP-014): the
+/// team with its participants, each worker's isolation level and what it does not prevent
+/// (AC-014), the mail not yet acknowledged and what waits on whom; once closed, the team is a
+/// line of its own and takes no call.
+#[test]
+fn status_shows_a_team_and_a_closed_team_takes_no_call() {
+    let home = Home::new();
+    home.ok(&["team", "found", "lead-peer"]);
+    let peer = home.start(&["peer"]);
+    // The stand-in reads and never ends its turn: the mail stays offered.
+    home.ok(&["send", "--to", "peer", "--client-id", "1", "hello"]);
+    let status = home.ok(&["status"]);
+    for expected in [
+        "team lead-peer (score lead-peer)".to_owned(),
+        "    1 lead: the Human".to_owned(),
+        format!("    {peer} peer: claude-code, running, isolation none, started by 1 (the Human)"),
+        format!("1 (the Human) -> {peer} (peer)"),
+        "  waiting:".to_owned(),
+        "isolation `none` prevents nothing".to_owned(),
+    ] {
+        assert!(status.contains(&expected), "{expected:?} not in\n{status}");
+    }
+
+    let closed = home.ok(&["team", "close", "lead-peer"]);
+    assert_eq!(
+        closed.trim(),
+        "team lead-peer closed; 1 worker(s) stopped, 1 mail(s) left unacknowledged"
+    );
+    assert_eq!(
+        home.ok(&["status"]).trim(),
+        "team lead-peer (score lead-peer): closed"
+    );
+    let said = home.refused(&[
+        "send",
+        "--team",
+        "lead-peer",
+        "--to",
+        "peer",
+        "--client-id",
+        "2",
+        "x",
+    ]);
+    assert!(
+        said.contains("not_a_member") && said.contains("closed"),
+        "{said}"
+    );
+    let said = home.refused(&["send", "--to", "peer", "--client-id", "2", "x"]);
+    assert!(said.contains("not_a_member"), "{said}");
+    let said = home.refused(&["team", "close", "lead-peer"]);
+    assert!(said.contains("closed"), "{said}");
+    // `health` leaves the closed team out, and passes.
+    assert!(!home.ok(&["health"]).contains("lead-peer"));
 }

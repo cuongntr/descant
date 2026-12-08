@@ -1,4 +1,5 @@
 //! `descant team found`: the Human founds a team from a score and takes its founder's role.
+//! `descant team close`: the Human closes a team, whose workers stop.
 
 use std::path::Path;
 
@@ -37,6 +38,17 @@ pub(crate) fn found(state: &StateDir, score: &str, name: Option<String>) -> Resu
         here.display(),
         founded.participant,
         founded.role
+    );
+    Ok(())
+}
+
+/// Closes `team`: its workers stop, and it takes no call from then on.
+pub(crate) fn close(state: &StateDir, team: &str) -> Result<(), String> {
+    let (mut client, credential) = daemon::as_human(state)?;
+    let closed = client.close(&credential, team).map_err(|e| e.to_string())?;
+    println!(
+        "team {team} closed; {} worker(s) stopped, {} mail(s) left unacknowledged",
+        closed.workers, closed.unacknowledged
     );
     Ok(())
 }

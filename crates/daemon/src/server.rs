@@ -10,8 +10,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use descant_protocol::{
-    Call, HelloResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, StartResult,
-    StateDir, StopResult, rpc_error,
+    Call, CloseResult, HelloResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response,
+    StartResult, StateDir, StopResult, rpc_error,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -23,7 +23,7 @@ use crate::calls::Served;
 use crate::state::Prepared;
 use crate::workers::Workers;
 use crate::writer::Writer;
-use crate::{DaemonError, calls};
+use crate::{DaemonError, calls, status};
 
 /// The longest request line the daemon reads; a longer one closes the connection.
 const MAX_LINE: u64 = 1024 * 1024;
@@ -265,16 +265,41 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
             shared.workers.deliver(worker);
             response
         }
-        Served::Start { id, plan } => match shared.workers.start(plan).await {
-            Ok(started) => Response::result(
+        Served::Status(id, teams) => {
+            let heard = shared.workers.heard();
+            Response::result(id, &status::status(teams, &heard))
+        }
+        Served::Close {
+            id,
+            workers,
+            unacknowledged,
+        } => {
+            let count = workers.len();
+            for worker in workers {
+                shared.workers.stop(worker).await;
+            }
+            Response::result(
                 id,
-                &StartResult {
-                    participant: started.id.get(),
-                    warning: started.warning,
+                &CloseResult {
+                    workers: u64::try_from(count).unwrap_or(u64::MAX),
+                    unacknowledged,
                 },
-            ),
-            Err(e) => calls::internal(id, &format!("the worker did not start: {e}")),
-        },
+            )
+        }
+        Served::Start { id, plan } => {
+            let isolation = plan.isolation.name().to_owned();
+            match shared.workers.start(plan).await {
+                Ok(started) => Response::result(
+                    id,
+                    &StartResult {
+                        participant: started.id.get(),
+                        isolation,
+                        warning: started.warning,
+                    },
+                ),
+                Err(e) => calls::internal(id, &format!("the worker did not start: {e}")),
+            }
+        }
         Served::Stop { id, worker } => {
             shared.workers.stop(worker).await;
             Response::result(id, &StopResult {})

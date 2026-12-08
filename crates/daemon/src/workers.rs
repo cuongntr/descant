@@ -18,14 +18,14 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
 use std::process::{ChildStdout, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use descant_agents::claude_code::{self, Event};
 use descant_agents::codex::{self, Session};
 use descant_agents::pi;
 use descant_agents::{Agent, Delivery, DescantTools};
 use descant_domain::ids::{AgentTurnId, ParticipantId, TeamId, TurnId};
-use descant_domain::score::Permissions;
+use descant_domain::score::{Isolation, Permissions};
 use descant_domain::turn::AbandonCause;
 use descant_protocol::StateDir;
 use descant_store::{Process, RecordKind, Store, StoreError, Worker};
@@ -56,6 +56,7 @@ const OUTPUT_QUEUE: usize = 64;
 pub(crate) struct StartPlan {
     pub(crate) worker: Worker,
     pub(crate) permissions: Permissions,
+    pub(crate) isolation: Isolation,
 }
 
 /// What a worker's task is asked to do.
@@ -76,11 +77,35 @@ enum Output {
     Closed,
 }
 
-/// One worker's lifecycle while it is held: how to ask its task, and how to wait for its end.
+/// One worker's lifecycle while it is held: how to ask its task, how to wait for its end, and
+/// when it was last heard from.
 #[derive(Debug, Clone)]
 struct Entry {
     requests: mpsc::UnboundedSender<Request>,
     ended: watch::Receiver<bool>,
+    heard: Heard,
+}
+
+/// When a worker was last heard from: a line of its output, or a write to it. The waiting view
+/// shows an open turn long unheard as silent.
+#[derive(Debug, Clone)]
+struct Heard(Arc<Mutex<Instant>>);
+
+impl Heard {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    fn now(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    fn since(&self) -> Duration {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed()
+    }
 }
 
 impl Entry {
@@ -102,6 +127,7 @@ impl Entry {
 struct Hold {
     id: ParticipantId,
     ended: watch::Sender<bool>,
+    heard: Heard,
 }
 
 /// What a start finds of a worker's entry.
@@ -333,28 +359,29 @@ impl Left {
         }
     }
 
-    /// Writes the worker's stop, and `why`, as what was left says.
+    /// Writes the worker's stop, and why (`cause`), as what was left says.
     fn record(
         &self,
         store: &mut Store,
         team: TeamId,
         worker: ParticipantId,
-        why: &str,
+        cause: &str,
     ) -> Result<(), StoreError> {
         match self {
-            Self::Nothing => record_stopped(store, team, worker, why),
+            Self::Nothing => record_stopped(store, team, worker, cause),
             Self::Unchecked(e) => {
-                let why = format!(
-                    "{why}; processes the sweep could not check, which may be anyone's: {e}"
+                let cause = format!(
+                    "{cause}; processes the sweep could not check, which may be anyone's: {e}"
                 );
-                record_stopped(store, team, worker, &why)
+                record_stopped(store, team, worker, &cause)
             }
             Self::Maybe(e) => {
-                store.clear_credential(worker)?;
-                let why = format!(
-                    "{why}; some of its processes may still run ({e}); they are looked for again \
-                     when it or the daemon starts"
+                let cause = format!(
+                    "{cause}; some of its processes may still run ({e}); they are looked for \
+                     again when it or the daemon starts"
                 );
+                store.clear_credential(worker, &cause)?;
+                let why = format!("worker {} stopped: {cause}", worker.get());
                 store.append_record(team, Some(worker), RecordKind::Stop, &why)
             }
         }
@@ -418,6 +445,20 @@ impl Workers {
         self.lifecycles().held.get(&worker).cloned()
     }
 
+    /// The workers whose task runs, each with how long since it was last heard from, in the
+    /// waiting view's seconds ([`crate::quiet_second`]).
+    pub(crate) fn heard(&self) -> HashMap<ParticipantId, u64> {
+        let second = crate::quiet_second().as_millis().max(1);
+        self.lifecycles()
+            .held
+            .iter()
+            .map(|(id, entry)| {
+                let quiet = entry.heard.since().as_millis() / second;
+                (*id, u64::try_from(quiet).unwrap_or(u64::MAX))
+            })
+            .collect()
+    }
+
     /// Asks `worker`'s task, if it runs, to offer its pending mail.
     pub(crate) fn deliver(&self, worker: ParticipantId) {
         if let Some(entry) = self.entry(worker) {
@@ -459,12 +500,19 @@ impl Workers {
         }
         let (requests, received) = mpsc::unbounded_channel();
         let (ended, ended_seen) = watch::channel(false);
+        let heard = Heard::new();
         let entry = Entry {
             requests: requests.clone(),
             ended: ended_seen,
+            heard: heard.clone(),
         };
         lifecycles.held.insert(worker, entry);
-        Ok(Claim::Taken(Hold { id: worker, ended }, requests, received))
+        let hold = Hold {
+            id: worker,
+            ended,
+            heard,
+        };
+        Ok(Claim::Taken(hold, requests, received))
     }
 
     /// Starts the worker whose entry `hold` holds; requests sent meanwhile wait in `received`.
@@ -490,6 +538,7 @@ impl Workers {
                     team,
                     process: Some(process),
                     driver,
+                    heard: hold.heard.clone(),
                 };
                 tokio::spawn(task.run(output, first, received, hold));
                 let _ = requests.send(Request::Deliver);
@@ -497,11 +546,12 @@ impl Workers {
             }
             Err(e) => {
                 let _ = std::fs::remove_file(self.state.worker_credential(id.get()));
+                let cause = format!("it did not start: {e}");
                 let why = format!("worker {} did not start: {e}", id.get());
                 let _ = self
                     .writer
                     .run(move |store| {
-                        store.clear_credential(id)?;
+                        store.clear_credential(id, &cause)?;
                         store.append_record(team, Some(id), RecordKind::Stop, &why)
                     })
                     .await;
@@ -514,7 +564,7 @@ impl Workers {
 
     /// Lets go of a worker's entry once its end is written, and wakes whoever waits for it.
     fn let_go(&self, hold: Hold) {
-        let Hold { id, ended } = hold;
+        let Hold { id, ended, .. } = hold;
         let mut lifecycles = self.lifecycles();
         lifecycles.held.remove(&id);
         // Under the lock: whoever wakes finds the entry gone.
@@ -593,10 +643,10 @@ impl Workers {
                 return Err(refusal);
             }
             if matches!(left, Left::Unchecked(_)) {
-                let why = format!("worker {}: its earlier run was looked for", id.get());
+                let cause = "its earlier run was looked for";
                 let _ = self
                     .writer
-                    .run(move |store| left.record(store, team, id, &why))
+                    .run(move |store| left.record(store, team, id, cause))
                     .await;
             }
         }
@@ -793,6 +843,7 @@ struct Task {
     /// `None` only while a write holds it on a blocking thread.
     process: Option<descant_supervisor::Worker>,
     driver: Driver,
+    heard: Heard,
 }
 
 impl Task {
@@ -821,6 +872,7 @@ impl Task {
                 tokio::select! {
                     line = read.recv() => match line {
                         Some(Output::Line(line)) => {
+                            self.heard.now();
                             if let Some(ending) = self.handle(&line).await {
                                 break ending;
                             }
@@ -1203,6 +1255,8 @@ impl Task {
     /// Writes `line` to the worker's input within [`WRITE_WAIT`]; why the worker must end, if
     /// it did not read it.
     async fn write(&mut self, line: String) -> Result<(), Ending> {
+        // A batch written opens the time the worker has before its turn shows as silent.
+        self.heard.now();
         let id = self.id;
         let Some(mut process) = self.process.take() else {
             return Err((AbandonCause::WriteFailed, "writing to it failed"));
@@ -1219,7 +1273,7 @@ impl Task {
         self.process = Some(process);
         if let Err(e) = written {
             eprintln!("descant daemon: writing to worker {}: {e}", id.get());
-            return Err((AbandonCause::WriteFailed, "it did not read its input"));
+            return Err((AbandonCause::WriteFailed, "it is not reading its input"));
         }
         Ok(())
     }
@@ -1265,13 +1319,12 @@ impl Task {
                 eprintln!("descant daemon: stopping worker {}: {left:?}", id.get());
             }
         }
-        let why = format!("worker {} stopped: {why}", id.get());
         let written = self
             .workers
             .writer
             .run(move |store| {
                 delivery::abandon(store, team, id, cause)?;
-                left.record(store, team, id, &why)
+                left.record(store, team, id, why)
             })
             .await;
         if let Some(Err(e)) = written {
@@ -1284,15 +1337,17 @@ impl Task {
 /// The ending of a worker whose daemon stopped under it.
 const DAEMON_STOPPED: Ending = (AbandonCause::ProcessExited, "the daemon stopped");
 
-/// Records a worker stopped: no process, no credential, and why in the team's record.
+/// Records a worker stopped: no process, no credential, and why (`cause`) on the worker, for
+/// the waiting view, and in the team's record.
 fn record_stopped(
     store: &mut Store,
     team: TeamId,
     worker: ParticipantId,
-    why: &str,
+    cause: &str,
 ) -> Result<(), StoreError> {
-    store.set_stopped(worker)?;
-    store.append_record(team, Some(worker), RecordKind::Stop, why)
+    store.set_stopped(worker, cause)?;
+    let why = format!("worker {} stopped: {cause}", worker.get());
+    store.append_record(team, Some(worker), RecordKind::Stop, &why)
 }
 
 /// Sends each line the worker writes, then [`Output::Closed`] when its output ends.
@@ -1334,11 +1389,8 @@ pub(crate) fn reconcile(store: &mut Store, state: &StateDir) -> Result<(), Store
     }
     for (worker, record) in running.iter().filter(|w| w.process.is_some()).zip(&records) {
         let left = Left::after_sweep(swept.as_ref().map(|_| ()), record.leader);
-        let why = format!(
-            "worker {} stopped: the daemon started again after it was killed",
-            worker.id.get()
-        );
-        left.record(store, worker.team, worker.id, &why)?;
+        let cause = "the daemon started again after it was killed";
+        left.record(store, worker.team, worker.id, cause)?;
     }
     for turn in store.open_turns()? {
         let worker = turn.participant();

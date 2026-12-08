@@ -3,6 +3,7 @@
 
 mod daemon;
 mod health;
+mod status;
 mod team;
 
 use std::process::ExitCode;
@@ -61,8 +62,11 @@ enum Command {
         /// The worker's participant id.
         participant: u64,
     },
-    /// Show the mail sent to you in every team; reading it changes nothing.
+    /// Show the mail sent to you in every open team; reading it changes nothing.
     Inbox,
+    /// Show each open team: participants, mail not yet acknowledged, what waits on whom, and
+    /// the latest refusals.
+    Status,
     /// Serve Descant's tools to a coding agent over stdio, as the participant whose credential
     /// is in the file. The daemon names this command in each worker's configuration.
     Mcp {
@@ -95,6 +99,11 @@ enum TeamAction {
         /// The team's name; the score's name when left out.
         #[arg(long)]
         name: Option<String>,
+    },
+    /// Close a team: its workers stop, and it takes no call. Its record and mail are kept.
+    Close {
+        /// The team's name.
+        team: String,
     },
 }
 
@@ -171,6 +180,10 @@ fn run(command: Command) -> Result<(), String> {
         Command::Team {
             action: TeamAction::Found { score, name },
         } => team::found(&state, &score, name),
+        Command::Team {
+            action: TeamAction::Close { team },
+        } => team::close(&state, &team),
+        Command::Status => status::status(&state),
         Command::Start { team, role, again } => {
             let (mut client, credential) = daemon::as_human(&state)?;
             let args = StartArgs {
@@ -179,7 +192,13 @@ fn run(command: Command) -> Result<(), String> {
                 participant: again,
             };
             let started = client.start(&credential, args).map_err(|e| e.to_string())?;
-            println!("participant {}", started.participant);
+            println!(
+                "participant {}, isolation {}",
+                started.participant, started.isolation
+            );
+            if started.isolation == "none" {
+                println!("{}.", status::NONE_PREVENTS_NOTHING);
+            }
             if let Some(warning) = started.warning {
                 eprintln!("warning: {warning}");
             }

@@ -1,8 +1,9 @@
 //! AC-017 as the Human sees it (FEAT-002/WP-003): `descant daemon start` shows the downgrade
-//! notice while the database is still exactly as version 1 left it, and only then does the
-//! daemon migrate; a database newer than the binary is refused. The upgrade is to a test-only
-//! version 2 (`DESCANT_TEST_MIGRATION`), and the daemon is held before it migrates
-//! (`DESCANT_TEST_HOLD_MIGRATION`) so that the test can look at the database meanwhile.
+//! notice while the database is still exactly as this binary's version left it, and only then
+//! does the daemon migrate; a database newer than the binary is refused. The upgrade is to a
+//! test-only version one past the shipped ones (`DESCANT_TEST_MIGRATION`), and the daemon is
+//! held before it migrates (`DESCANT_TEST_HOLD_MIGRATION`) so that the test can look at the
+//! database meanwhile.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -78,7 +79,8 @@ fn the_notice_is_shown_before_the_database_changes() {
         first.starts_with("notice: upgrading the state database"),
         "{first}"
     );
-    assert!(first.contains("from version 1 to 2"), "{first}");
+    let (from, to) = versions(&first);
+    assert_eq!(to, from + 1, "{first}");
     assert!(first.contains("cannot be downgraded"), "{first}");
 
     // The daemon has made its copy and holds before migrating: the notice is out, and the
@@ -94,7 +96,7 @@ fn the_notice_is_shown_before_the_database_changes() {
     let copy = backups(&home.state).remove(0);
     assert!(
         rest.contains(&format!(
-            "notice: the copy at version 1 is {}",
+            "notice: the copy at version {from} is {}",
             copy.display()
         )),
         "{rest}"
@@ -175,7 +177,21 @@ fn a_failed_migration_reports_the_copy_without_repeating_the_notice() {
         1,
         "{said}"
     );
-    assert!(said.contains("the copy at version 1 is"), "{said}");
+    let (from, _) = versions(&said);
+    assert!(
+        said.contains(&format!("the copy at version {from} is")),
+        "{said}"
+    );
     assert!(said.contains("no_such_table"), "{said}");
     assert_eq!(database_files(&home.state), version_1);
+}
+
+/// The versions a downgrade notice in `said` upgrades from and to.
+fn versions(said: &str) -> (u32, u32) {
+    let (_, rest) = said.split_once("from version ").expect(said);
+    let mut words = rest.split_whitespace();
+    let from = words.next().unwrap().parse().unwrap();
+    assert_eq!(words.next(), Some("to"), "{said}");
+    let to = words.next().unwrap().trim_end_matches('.').parse().unwrap();
+    (from, to)
 }

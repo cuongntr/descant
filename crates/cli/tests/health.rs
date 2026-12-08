@@ -64,8 +64,7 @@ fn a_worker_that_lists_a_sub_agent_tool_fails_health_with_its_fix() {
          \"tools\":[\"Bash\",\"Agent\"]}'\nexec cat >/dev/null\n",
     );
     home.ok(&["team", "found", "lead-peer"]);
-    let id = home.ok(&["start", "peer"]);
-    let id = id.trim().strip_prefix("participant ").unwrap();
+    let id = home.start(&["peer"]);
     home.ok(&["send", "--to", "peer", "--client-id", "1", "hello"]);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let (shown, passed) = loop {

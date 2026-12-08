@@ -10,8 +10,8 @@ use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    DaemonStatus, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION, Request, Response,
-    SendResult, StartResult, StopResult, Stopping, TeamDescription, tools,
+    CloseResult, DaemonStatus, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION, Request,
+    Response, SendResult, StartResult, Status, StopResult, Stopping, TeamDescription, tools,
 };
 
 /// The schema document.
@@ -40,6 +40,14 @@ pub fn document() -> Value {
         (
             "team.found".to_owned(),
             generator.subschema_for::<FoundResult>().to_value(),
+        ),
+        (
+            "team.close".to_owned(),
+            generator.subschema_for::<CloseResult>().to_value(),
+        ),
+        (
+            "status".to_owned(),
+            generator.subschema_for::<Status>().to_value(),
         ),
         (
             "send".to_owned(),

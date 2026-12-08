@@ -474,7 +474,27 @@ pending for the Human in every team, oldest first, each with its team, sender an
 through the index of pending mail; reading it changes nothing. A worker's credential is
 `not_registered` for it, as for the Human's other methods.
 
-`health` answers the daemon's process, version and protocol, each team with what is wrong with
+`team.close` (FEAT-002/WP-014; owner, 2026-12-08) takes a team's name, always named. One
+transaction on the writer's thread marks the team closed and writes it to the team's record;
+then each of its workers is stopped, and the answer gives how many were and how many mails
+stay unacknowledged. From the mark on, the team is in no principal's list of teams: a call
+naming it, `team.close` again included, is `not_a_member` with a message saying it is closed;
+a call naming no team chooses among open teams only; its workers' credentials go with their
+stops, so their calls are `not_registered`. No new refusal code is added. A start already past
+its decision when the mark is written cannot leave a worker running: recording a worker's
+process is refused for a closed team, and the start stops the process. The team's record, mail
+and participants are kept; its name stays taken. `inbox`, `status` and `health` leave closed
+teams out, apart from one line each in `status`.
+
+`status` (WP-014) answers, for each open team, its participants with role, kind, agent,
+isolation level, state (running, stopped, or *unconfirmed*: a stop that failed with something
+of the worker maybe still running) and starter; each mail not yet acknowledged with sender,
+recipient, state and redelivered mark, without its text; the latest 20 refusals with their
+code; and the [waiting view](#waiting-view). `start` answers with the worker's isolation
+level, and `descant start` states that level `none` prevents no write anywhere the Human can
+write (AC-014).
+
+`health` answers the daemon's process, version and protocol, each open team with what is wrong with
 it and the fix (in Phase 1: a kept score that no longer checks), and each agent with its
 version and standing (tested, untested, breaking). An agent that is not installed is no problem;
 one at a breaking version, whose version cannot be read, or whose last session listed a sub-agent
@@ -488,6 +508,27 @@ others. It exits non-zero when anything is wrong.
 to a reason and the party who must act, by exhaustive match (proposed invariant 7). A turn with
 no event for 45 seconds is shown as *silent*, not as failed: time never acknowledges or
 redelivers anything. `status` and `view` both render this list.
+
+The facts are a team's open mail and its workers, read from the store, and, from the daemon's
+memory, which workers' tasks run and how long each has gone without an event; the item names a
+mail or a worker, and the party is a participant of the team or Descant itself:
+
+| State | Reason | Acting party |
+|---|---|---|
+| mail recorded for the Human | unread: `descant inbox` shows it | the Human |
+| mail recorded for a running worker with no open turn | to be offered | Descant |
+| mail recorded for a running worker with an open turn | queued behind that turn | the worker |
+| mail recorded for a stopped or unconfirmed worker | its recipient is stopped | the worker's starter, or the Human, who may start it again |
+| mail offered in an open turn | in that turn | the worker |
+| worker running with an open turn, an event within 45 s | working | the worker |
+| worker running with an open turn, no event for 45 s | *silent* | its starter, or the Human, who may stop it |
+| worker stopped with mail pending | stopped, and why (the process exited, *not reading input*, the daemon stopped, stopped by a participant, did not start) | its starter, or the Human, who may start it again |
+| worker unconfirmed | its stop may have left processes | its starter, or the Human: a start again sweeps them first |
+
+A running worker without an open turn, and a stopped one with no mail pending, wait on no one.
+Fault 6 of the matrix does not arise in Phase 1: every prompt is refused at once, the refusal is
+in the team's record and in `status`, and the turn goes on (owner, 2026-12-08). Why a worker
+stopped is kept on its participant row from migration 2, so the view reads no history.
 
 ## Contracts
 
@@ -512,7 +553,10 @@ are stored, never logged. The indexes the waiting view and status read cover ope
 so they do not grow with history (REQ-036); the one index over all mail is the unique sender and
 client identifier, which a send looks up.
 
-The first migration creates version 1. Every later binary embeds all migrations; on start it
+The first migration creates version 1. The second (WP-014; owner, 2026-12-08: a new migration
+rather than an edit of the first, which release v0.0.0 holds) adds `team.closed_at`, the time
+the team was closed, `participant.stopped_why`, why a worker last stopped, and a partial index
+of each team's refusals, so `status` reads the latest without scanning the record. Every later binary embeds all migrations; on start it
 refuses a newer database, otherwise backs up the file, shows the downgrade notice and migrates
 in one transaction. The newer-database check reads the version on a read-only connection
 before the file is opened for writing, so the database and its WAL are left exactly as they

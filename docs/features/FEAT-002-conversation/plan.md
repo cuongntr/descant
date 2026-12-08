@@ -2,7 +2,7 @@
 type: plan
 status: active
 owner: Repository owner
-summary: Phase 1 core in twenty-three work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
+summary: Phase 1 core in twenty-four work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
 feature: FEAT-002
 review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
@@ -173,10 +173,18 @@ in the mail package; check 3 in the release package; check 4 in the pi package.
 ### WP-014 — Status, the waiting view and closing a team
 
 - outcome: `descant status` lists teams, participants with their isolation level, open mail with its state and redelivered mark, refusals, and every waiting item with its reason and acting party; `descant team close` (`team.close`, the Human only) stops a team's workers, after which the team takes no call, and `status` and `health` no longer report it as open, so a team whose kept score no longer checks can be put away
-- acceptance: AC-002 with all three agents in one team; AC-022; AC-023; AC-012; AC-014 for `start` and `status`; AC-021; a closed team refuses every call within it and leaves `health` passing, its record and mail kept; a worker calling `team.close` is refused with `not_registered`
+- acceptance: AC-012, with stand-in agents; AC-014 for `start` and `status`; AC-021; a closed team refuses every call within it (its workers' credentials `not_registered`, the Human's calls naming it `not_a_member`) and leaves `health` passing, its record and mail kept; a worker calling `team.close` is refused with `not_registered`; a database of version 1 migrates to the version that records a team's closing
 - reads: design.md#waiting-view, design.md#one-binary-several-roles, design.md#control-methods, design.md#data-model-and-migration
 - depends: WP-023, WP-013
 - risk: data
+
+### WP-024 — The journeys with all three agents
+
+- outcome: the brief's journeys that Phase 1 reaches run end to end with real pi, Claude Code and Codex workers, each followed with `status`
+- acceptance: AC-002 with all three agents in one team; AC-022; AC-023
+- reads: brief.md#acceptance, design.md#shipped-scores, design.md#scores
+- depends: WP-014
+- risk: none
 
 ### WP-018 — Terminal view
 
@@ -199,7 +207,7 @@ in the mail package; check 3 in the release package; check 4 in the pi package.
 - outcome: one command runs every acceptance criterion of the brief that a script can drive, against the real agents, and records its output under `docs/research/`
 - acceptance: AC-001 to AC-019 and AC-021 to AC-025 pass together in one recorded run, as integration evidence for criteria their packages already met; AC-020 is run again with the final release artifacts, the pi extension embedded, on each of the three platforms
 - reads: brief.md#acceptance, ../../product/prd.md#fault-matrix, design.md#verification
-- depends: WP-003, WP-015, WP-018
+- depends: WP-003, WP-015, WP-018, WP-024
 - risk: none
 
 ### WP-021 — A process being reaped reads as gone

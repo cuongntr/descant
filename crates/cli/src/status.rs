@@ -1,0 +1,220 @@
+//! `descant status`: each open team's participants, mail not yet acknowledged, waiting view and
+//! latest refusals, as the daemon answers them; a closed team by its name alone.
+
+use std::fmt::Write as _;
+
+use descant_protocol::{MailState, ParticipantState, StateDir, Status, TeamStatus};
+
+use crate::daemon;
+
+/// What isolation level `none` does not prevent, in the words `start` and `status` use
+/// (REQ-028, AC-014).
+pub(crate) const NONE_PREVENTS_NOTHING: &str = "isolation `none` prevents nothing: the worker \
+    can read and write anywhere you can, as you";
+
+pub(crate) fn status(state: &StateDir) -> Result<(), String> {
+    let (mut client, credential) = daemon::as_human(state)?;
+    let status = client.status(&credential).map_err(|e| e.to_string())?;
+    print!("{}", render(&status, now()));
+    Ok(())
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The status as text; `now` in seconds since the Unix epoch, for the refusals' age.
+pub(crate) fn render(status: &Status, now: i64) -> String {
+    let mut out = String::new();
+    if status.teams.is_empty() {
+        out.push_str("no teams; found one with `descant team found <score>`\n");
+    }
+    let mut isolation_none = false;
+    for team in &status.teams {
+        if team.closed {
+            let _ = writeln!(out, "team {} (score {}): closed", team.name, team.score);
+            continue;
+        }
+        isolation_none |= team
+            .participants
+            .iter()
+            .any(|p| p.isolation.as_deref() == Some("none"));
+        render_team(&mut out, team, now);
+    }
+    if isolation_none {
+        let _ = writeln!(out, "\n{NONE_PREVENTS_NOTHING}.");
+    }
+    out
+}
+
+fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
+    let _ = writeln!(out, "team {} (score {})", team.name, team.score);
+    let who = |id: u64| -> String {
+        match team.participants.iter().find(|p| p.participant == id) {
+            Some(p) if p.state == ParticipantState::Human => format!("{id} (the Human)"),
+            Some(p) => format!("{id} ({})", p.role),
+            None => id.to_string(),
+        }
+    };
+
+    out.push_str("  participants:\n");
+    for p in &team.participants {
+        let _ = write!(out, "    {} {}", p.participant, p.role);
+        let state = match p.state {
+            ParticipantState::Human => {
+                out.push_str(": the Human\n");
+                continue;
+            }
+            ParticipantState::Running => "running",
+            ParticipantState::Stopped => "stopped",
+            ParticipantState::Unconfirmed => "stop unconfirmed",
+        };
+        let _ = write!(
+            out,
+            ": {}, {state}, isolation {}",
+            p.agent.as_deref().unwrap_or("unknown agent"),
+            p.isolation.as_deref().unwrap_or("unknown"),
+        );
+        if let Some(starter) = p.started_by {
+            let _ = write!(out, ", started by {}", who(starter));
+        }
+        out.push('\n');
+    }
+
+    if team.mail.is_empty() {
+        out.push_str("  mail: all acknowledged\n");
+    } else {
+        out.push_str("  mail not acknowledged:\n");
+        for m in &team.mail {
+            let state = match m.state {
+                MailState::Recorded => "recorded",
+                MailState::Offered => "offered",
+            };
+            let _ = write!(
+                out,
+                "    mail {}: {} -> {}, {state}",
+                m.mail,
+                who(m.from),
+                who(m.to)
+            );
+            if m.redelivered {
+                out.push_str(", redelivered");
+            }
+            out.push('\n');
+        }
+    }
+
+    if team.waiting.is_empty() {
+        out.push_str("  waiting: nothing\n");
+    } else {
+        out.push_str("  waiting:\n");
+        for item in &team.waiting {
+            let what = match (item.mail, item.worker) {
+                (Some(mail), _) => format!("mail {mail}"),
+                (None, Some(worker)) => format!("worker {}", who(worker)),
+                (None, None) => "?".to_owned(),
+            };
+            let party = match item.party {
+                Some(p) => who(p),
+                None => "Descant".to_owned(),
+            };
+            let _ = writeln!(out, "    {what}: {}; acting: {party}", item.detail);
+        }
+    }
+
+    if !team.refusals.is_empty() {
+        out.push_str("  latest refusals, newest first:\n");
+        for r in &team.refusals {
+            let by = r
+                .participant
+                .map_or_else(String::new, |p| format!(" {}", who(p)));
+            let _ = writeln!(out, "    {}s ago{by}: {}", (now - r.at).max(0), r.detail);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use descant_protocol::{MailStatus, ParticipantStatus, RefusalEntry, WaitingEntry};
+
+    use super::*;
+
+    #[test]
+    fn a_team_shows_each_participant_mail_waiting_item_and_refusal() {
+        let team = TeamStatus {
+            name: "council".into(),
+            score: "council".into(),
+            closed: false,
+            participants: vec![
+                ParticipantStatus {
+                    participant: 1,
+                    role: "chair".into(),
+                    state: ParticipantState::Human,
+                    agent: None,
+                    isolation: None,
+                    started_by: None,
+                },
+                ParticipantStatus {
+                    participant: 2,
+                    role: "member".into(),
+                    state: ParticipantState::Stopped,
+                    agent: Some("pi".into()),
+                    isolation: Some("none".into()),
+                    started_by: Some(1),
+                },
+            ],
+            mail: vec![MailStatus {
+                mail: 7,
+                from: 1,
+                to: 2,
+                state: MailState::Recorded,
+                redelivered: true,
+            }],
+            refusals: vec![RefusalEntry {
+                participant: Some(2),
+                detail: "route_not_allowed: send: the score does not let role `member` message \
+                         role `x`"
+                    .into(),
+                at: 90,
+            }],
+            waiting: vec![WaitingEntry {
+                mail: Some(7),
+                worker: None,
+                reason: "recipient_stopped".into(),
+                detail: "its recipient is stopped".into(),
+                party: Some(1),
+            }],
+        };
+        let closed = TeamStatus {
+            name: "old".into(),
+            score: "slp".into(),
+            closed: true,
+            participants: Vec::new(),
+            mail: Vec::new(),
+            refusals: Vec::new(),
+            waiting: Vec::new(),
+        };
+        let text = render(
+            &Status {
+                teams: vec![team, closed],
+            },
+            100,
+        );
+        for expected in [
+            "team council (score council)",
+            "    1 chair: the Human",
+            "    2 member: pi, stopped, isolation none, started by 1 (the Human)",
+            "    mail 7: 1 (the Human) -> 2 (member), recorded, redelivered",
+            "    mail 7: its recipient is stopped; acting: 1 (the Human)",
+            "    10s ago 2 (member): route_not_allowed: send:",
+            "team old (score slp): closed",
+            NONE_PREVENTS_NOTHING,
+        ] {
+            assert!(text.contains(expected), "{expected:?} not in\n{text}");
+        }
+    }
+}

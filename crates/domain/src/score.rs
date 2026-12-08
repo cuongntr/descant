@@ -54,6 +54,16 @@ pub enum Isolation {
     None,
 }
 
+impl Isolation {
+    /// The level's name, as a score writes it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+        }
+    }
+}
+
 /// A role as a score declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Role {

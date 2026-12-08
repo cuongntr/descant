@@ -12,3 +12,4 @@ pub mod mail;
 pub mod score;
 pub mod team;
 pub mod turn;
+pub mod waiting;

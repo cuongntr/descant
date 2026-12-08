@@ -11,6 +11,7 @@ mod credential;
 mod delivery;
 mod server;
 mod state;
+mod status;
 mod workers;
 mod writer;
 
@@ -104,6 +105,20 @@ pub(crate) fn test_version_wait() -> Option<std::time::Duration> {
         .map(std::time::Duration::from_millis);
     #[cfg(not(feature = "test-hooks"))]
     None
+}
+
+/// How long counts as one second when the waiting view measures a worker's silence: shorter in
+/// a test that sets `DESCANT_TEST_SECOND_MS`, only in a build with the `test-hooks` feature, so
+/// a silent turn shows without waiting 45 seconds.
+pub(crate) fn quiet_second() -> std::time::Duration {
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) = std::env::var("DESCANT_TEST_SECOND_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return std::time::Duration::from_millis(ms);
+    }
+    std::time::Duration::from_secs(1)
 }
 
 /// A version of Claude Code a test lists as breaking with `DESCANT_TEST_BREAKING=<version>`,

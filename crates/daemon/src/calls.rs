@@ -9,14 +9,14 @@ use descant_domain::authorize::{
 };
 use descant_domain::ids::{ClientId, ParticipantId, TeamId};
 use descant_domain::mail::Body;
-use descant_domain::score::{Permissions, Score};
+use descant_domain::score::{Isolation, Permissions, Score};
 use descant_domain::team;
 use descant_protocol::{
     Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail,
     PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, Stopping,
     TeamDescription, TeamHealth, TeamSummary, rpc_error,
 };
-use descant_store::{NewMail, RecordKind, Sent, Store, StoreError};
+use descant_store::{NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
 use crate::credential;
 use crate::workers::StartPlan;
@@ -36,6 +36,22 @@ pub(crate) enum Served {
     Stop { id: u64, worker: ParticipantId },
     /// `health` of the daemon and its teams: answer it once the agents are added.
     Health(u64, Health),
+    /// `status` of the teams: answer it once the running workers are added.
+    Status(u64, Vec<TeamFacts>),
+    /// A team was closed: stop these workers, then answer.
+    Close {
+        id: u64,
+        workers: Vec<ParticipantId>,
+        unacknowledged: u64,
+    },
+}
+
+/// What the store holds of a team for `status`: its view when it is open.
+#[derive(Debug)]
+pub(crate) struct TeamFacts {
+    pub(crate) name: String,
+    pub(crate) score: String,
+    pub(crate) view: Option<TeamView>,
 }
 
 /// What a call after `hello` decided.
@@ -61,6 +77,10 @@ fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<S
             Ok(()) if matches!(call, Call::Health(_)) => {
                 health(store).map(|health| Served::Health(id, health))
             }
+            Ok(()) if matches!(call, Call::Status(_)) => {
+                status(store).map(|teams| Served::Status(id, teams))
+            }
+            Ok(()) if let Call::TeamClose(close) = call => close_team(store, id, &close.args.team),
             Ok(()) => daemon_call(store, id, call).map(Served::Answer),
         },
         Action::Team { team, action } => {
@@ -130,7 +150,9 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
                 .collect();
             Ok(Response::result(id, &Inbox { mails }))
         }
-        Call::Health(_) => unreachable!("`health` is served by `decide`, which adds the agents"),
+        Call::Health(_) | Call::Status(_) | Call::TeamClose(_) => {
+            unreachable!("served by `decide`, which hands the rest to `workers`")
+        }
         Call::TeamFound(found) => found_team(store, id, &found.args),
         Call::Hello(_) | Call::Send(_) | Call::Start(_) | Call::Stop(_) | Call::TeamDescribe(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
@@ -144,14 +166,16 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
 /// finding their versions runs them.
 fn health(store: &Store) -> Result<Health, StoreError> {
     let mut teams = Vec::new();
-    for team in store.teams()? {
+    for team in store.teams()?.into_iter().filter(|team| !team.closed) {
         let problem = match team_rules(store, team.id)? {
             Ok(_) => None,
             Err(TeamFault::ScoreMissing) => Some(Problem {
                 what: "its score is missing from the state database".to_owned(),
-                fix: "found a new team; this one cannot decide any call, and stays listed here \
-                      until teams can be closed"
-                    .to_owned(),
+                fix: format!(
+                    "found a new team; this one cannot decide any call: close it with `descant \
+                     team close {}`",
+                    team.name
+                ),
             }),
             Err(TeamFault::ScoreFails(findings)) => Some(Problem {
                 what: format!(
@@ -166,8 +190,8 @@ fn health(store: &Store) -> Result<Health, StoreError> {
                     "the findings above are of the score text the team keeps, by line and \
                      column; correct them in a copy of score `{}`, check it with `descant score \
                      check <file>`, and found a new team from it. Team `{}` cannot decide any \
-                     call, and stays listed here until teams can be closed",
-                    team.score, team.name
+                     call: close it with `descant team close {}`",
+                    team.score, team.name, team.name
                 ),
             }),
         };
@@ -184,6 +208,49 @@ fn health(store: &Store) -> Result<Health, StoreError> {
         teams,
         agents: Vec::new(),
     })
+}
+
+/// What `status` reads of each team, in the order they were founded.
+fn status(store: &Store) -> Result<Vec<TeamFacts>, StoreError> {
+    store
+        .teams()?
+        .into_iter()
+        .map(|team| {
+            let view = if team.closed {
+                None
+            } else {
+                Some(store.team_view(team.id)?)
+            };
+            Ok(TeamFacts {
+                name: team.name,
+                score: team.score,
+                view,
+            })
+        })
+        .collect()
+}
+
+/// `team.close`: marks the team closed, so it takes no call from now on, and hands its workers
+/// to `workers` to stop.
+fn close_team(store: &mut Store, id: u64, team: &str) -> Result<Served, StoreError> {
+    let mine = store.human_memberships()?;
+    let membership = match authorize::choose_team(Some(team), &mine) {
+        Ok(membership) => membership,
+        Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
+    };
+    match store.close_team(membership.team) {
+        Ok(closed) => Ok(Served::Close {
+            id,
+            workers: closed.workers,
+            unacknowledged: closed.unacknowledged,
+        }),
+        // Not reached: the membership read above is of an open team, on this thread.
+        Err(StoreError::TeamClosed) => Ok(Served::Answer(refused(
+            id,
+            &Refusal::TeamClosed(team.to_owned()),
+        ))),
+        Err(e) => Err(e),
+    }
 }
 
 /// This daemon's version, as `daemon.status` and `health` give it.
@@ -255,11 +322,15 @@ fn team_call(
                 Ok(config) => config.worker(&role),
                 Err(e) => return answer(internal(id, &e)),
             };
+            let isolation = rules
+                .role(&role)
+                .map_or(Isolation::None, |role| role.isolation);
             let worker = store.add_worker(
                 membership.team,
                 role.as_str(),
                 choice.agent.name(),
                 membership.participant,
+                isolation.name(),
             )?;
             start_plan(store, id, &rules, worker)
         }
@@ -303,14 +374,17 @@ fn start_plan(
             "the worker is gone from the state database",
         )));
     };
-    let permissions = rules
+    let (permissions, isolation) = rules
         .role(&worker.role)
-        .map_or(Permissions::Refuse, |role| role.permissions);
+        .map_or((Permissions::Refuse, Isolation::None), |role| {
+            (role.permissions, role.isolation)
+        });
     Ok(Served::Start {
         id,
         plan: StartPlan {
             worker,
             permissions,
+            isolation,
         },
     })
 }

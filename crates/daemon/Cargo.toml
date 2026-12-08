@@ -12,7 +12,8 @@ publish.workspace = true
 # version of Claude Code as breaking (`DESCANT_TEST_BREAKING`), or shorten the wait for its version
 # (`DESCANT_TEST_VERSION_WAIT_MS`), or name the `descant` its workers run as their tools
 # (`DESCANT_TEST_DESCANT`), or add a migration (`DESCANT_TEST_MIGRATION`) and hold the daemon
-# before it runs (`DESCANT_TEST_HOLD_MIGRATION`); never in a release build.
+# before it runs (`DESCANT_TEST_HOLD_MIGRATION`), or count a silent turn in shorter seconds
+# (`DESCANT_TEST_SECOND_MS`); never in a release build.
 test-hooks = []
 
 [dependencies]
@@ -30,6 +31,7 @@ tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "signal", "
 
 [dev-dependencies]
 descant-daemon = { path = ".", features = ["test-hooks"] }
+descant-store = { path = "../store", features = ["test-hooks"] }
 tempfile = "3"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 

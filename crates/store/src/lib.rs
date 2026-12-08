@@ -21,11 +21,14 @@ use std::path::Path;
 use descant_domain::batch::Batch;
 use descant_domain::ids::{ClientId, MailId, ParticipantId, ParticipantKind, TeamId};
 use descant_domain::mail::Body;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
-pub use read::{Delivery, DeliveryOutcome, HumanMail, OfferedMail, RecordEntry, Team, Worker};
+pub use read::{
+    Delivery, DeliveryOutcome, HumanMail, LATEST_REFUSALS, OfferedMail, OpenMail, OpenState,
+    Participant, RecordEntry, Team, TeamView, Worker,
+};
 pub use schema::{Schema, Upgrade, VERSION};
 
 /// The state database.
@@ -66,6 +69,16 @@ pub struct Process {
     pub boot: u128,
 }
 
+/// What closing a team left to do and to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closed {
+    /// Every worker of the team, for the caller to stop.
+    pub workers: Vec<ParticipantId>,
+    /// How many of the team's mails are not acknowledged; they are kept, and nothing will
+    /// acknowledge them.
+    pub unacknowledged: u64,
+}
+
 /// What kind of entry the team record holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordKind {
@@ -81,6 +94,8 @@ pub enum RecordKind {
     Abandoned,
     /// A worker's agent was refused a tool that would have prompted.
     PermissionDenied,
+    /// The Human closed the team.
+    Close,
 }
 
 impl Store {
@@ -216,7 +231,8 @@ impl Store {
         insert_participant(&self.conn, team, role, kind)
     }
 
-    /// Adds a stopped worker for `role`, running `agent`, started by `started_by`.
+    /// Adds a stopped worker for `role`, running `agent` at `isolation`, started by
+    /// `started_by`.
     ///
     /// # Errors
     ///
@@ -227,16 +243,18 @@ impl Store {
         role: &str,
         agent: &str,
         started_by: ParticipantId,
+        isolation: &str,
     ) -> Result<ParticipantId, StoreError> {
         self.conn.execute(
             "INSERT INTO participant (team, role, kind, agent, started_by, isolation)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'none')",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             (
                 codec::sql(team.get())?,
                 role,
                 codec::kind_to_sql(ParticipantKind::Worker),
                 agent,
                 codec::sql(started_by.get())?,
+                isolation,
             ),
         )?;
         Ok(ParticipantId::new(codec::id(
@@ -248,14 +266,19 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Corrupt`] when the participant is not a worker; [`StoreError::Database`].
+    /// [`StoreError::TeamClosed`] when the worker's team is closed; [`StoreError::Corrupt`]
+    /// when the participant is not a worker; [`StoreError::Database`].
     pub fn set_process(
         &mut self,
         worker: ParticipantId,
         process: Process,
     ) -> Result<(), StoreError> {
+        // A start decided before its team was closed must not leave a worker running in it.
+        if self.team_of_closed(worker)? {
+            return Err(StoreError::TeamClosed);
+        }
         let changed = self.conn.execute(
-            "UPDATE participant SET pid = ?2, pid_start = ?3, pid_boot = ?4
+            "UPDATE participant SET pid = ?2, pid_start = ?3, pid_boot = ?4, stopped_why = NULL
              WHERE id = ?1 AND kind = ?5",
             (
                 codec::sql(worker.get())?,
@@ -268,35 +291,40 @@ impl Store {
         one_worker(changed, worker)
     }
 
-    /// Records that a worker stopped: no process, and no credential, which dies with it.
+    /// Records that a worker stopped, and why: no process, and no credential, which dies with
+    /// it.
     ///
     /// # Errors
     ///
     /// [`StoreError::Corrupt`] when the participant is not a worker; [`StoreError::Database`].
-    pub fn set_stopped(&mut self, worker: ParticipantId) -> Result<(), StoreError> {
+    pub fn set_stopped(&mut self, worker: ParticipantId, why: &str) -> Result<(), StoreError> {
         let changed = self.conn.execute(
             "UPDATE participant SET pid = NULL, pid_start = NULL, pid_boot = NULL,
-             credential_hash = NULL WHERE id = ?1 AND kind = ?2",
+             credential_hash = NULL, stopped_why = ?3 WHERE id = ?1 AND kind = ?2",
             (
                 codec::sql(worker.get())?,
                 codec::kind_to_sql(ParticipantKind::Worker),
+                why,
             ),
         )?;
         one_worker(changed, worker)
     }
 
-    /// Takes a worker's credential away and keeps its process recorded: for a worker whose
-    /// processes may still run after a stop that failed, so a later sweep can find them.
+    /// Takes a worker's credential away and keeps its process recorded, with why: for a worker
+    /// whose processes may still run after a stop that failed, so a later sweep can find them,
+    /// or that did not start.
     ///
     /// # Errors
     ///
     /// [`StoreError::Corrupt`] when the participant is not a worker; [`StoreError::Database`].
-    pub fn clear_credential(&mut self, worker: ParticipantId) -> Result<(), StoreError> {
+    pub fn clear_credential(&mut self, worker: ParticipantId, why: &str) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE participant SET credential_hash = NULL WHERE id = ?1 AND kind = ?2",
+            "UPDATE participant SET credential_hash = NULL, stopped_why = ?3
+             WHERE id = ?1 AND kind = ?2",
             (
                 codec::sql(worker.get())?,
                 codec::kind_to_sql(ParticipantKind::Worker),
+                why,
             ),
         )?;
         one_worker(changed, worker)
@@ -314,6 +342,58 @@ impl Store {
             [codec::kind_to_sql(ParticipantKind::Worker)],
         )?;
         Ok(())
+    }
+
+    /// Closes an open team: from now on it is in no principal's list of teams. Its workers are
+    /// left for the caller to stop; their ids are returned, with how many of the team's mails
+    /// are not acknowledged. The closing is written to the team's record in the same
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::TeamClosed`] when the team is closed already; [`StoreError::Database`].
+    pub fn close_team(&mut self, team: TeamId) -> Result<Closed, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE team SET closed_at = unixepoch() WHERE id = ?1 AND closed_at IS NULL",
+            [codec::sql(team.get())?],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::TeamClosed);
+        }
+        let workers = read::workers_of(&tx, team)?;
+        let unacknowledged = read::unacknowledged_in(&tx, team)?;
+        tx.execute(
+            "INSERT INTO record (team, participant, kind, detail) VALUES (?1, NULL, ?2, ?3)",
+            (
+                codec::sql(team.get())?,
+                codec::record_kind_to_sql(RecordKind::Close),
+                format!(
+                    "the team was closed; {} workers, {unacknowledged} mails not acknowledged",
+                    workers.len()
+                ),
+            ),
+        )?;
+        tx.commit()?;
+        Ok(Closed {
+            workers,
+            unacknowledged,
+        })
+    }
+
+    /// Whether the team of `participant` is closed; false when there is no such participant.
+    fn team_of_closed(&self, participant: ParticipantId) -> Result<bool, StoreError> {
+        let closed: Option<bool> = self
+            .conn
+            .prepare_cached(
+                "SELECT t.closed_at IS NOT NULL FROM participant p JOIN team t ON t.id = p.team
+                 WHERE p.id = ?1",
+            )?
+            .query_row([codec::sql(participant.get())?], |row| row.get(0))
+            .optional()?;
+        Ok(closed.unwrap_or(false))
     }
 
     /// Records a mail, unless the sender sent it before with the same client identifier.
@@ -381,6 +461,59 @@ impl Store {
              ON CONFLICT (id) DO UPDATE SET credential_hash = excluded.credential_hash",
             [&hash[..]],
         )?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl Store {
+    /// Writes `count` mails from `sender` to `recipient`, each acknowledged by its own completed
+    /// turn of the recipient, in one transaction and outside the write rule: a long history for
+    /// tests of the operating envelope (REQ-036, AC-021). Only in a build with the `test-hooks`
+    /// feature.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn record_history(
+        &mut self,
+        team: TeamId,
+        sender: ParticipantId,
+        recipient: ParticipantId,
+        count: u32,
+    ) -> Result<(), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (team, sender, recipient) = (
+            codec::sql(team.get())?,
+            codec::sql(sender.get())?,
+            codec::sql(recipient.get())?,
+        );
+        for n in 0..count {
+            tx.execute(
+                "INSERT INTO turn (participant, state, agent_turn) VALUES (?1, 'completed', ?2)",
+                (recipient, n.to_string()),
+            )?;
+            let turn = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO mail (team, sender, recipient, client_id, body, state, turn,
+                                   redelivered)
+                 VALUES (?1, ?2, ?3, ?4, 'history', 'acknowledged', ?5, 0)",
+                (team, sender, recipient, format!("history-{n}"), turn),
+            )?;
+            let mail = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO delivery (mail, turn, outcome) VALUES (?1, ?2, 'acknowledged')",
+                (mail, turn),
+            )?;
+            tx.execute(
+                "INSERT INTO record (team, participant, kind, detail)
+                 VALUES (?1, ?2, 'refusal', 'route_not_allowed: send: history')",
+                (team, sender),
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }

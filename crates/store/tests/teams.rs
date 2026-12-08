@@ -7,7 +7,10 @@ use descant_domain::ids::{ParticipantId, ParticipantKind};
 use descant_domain::mail::{Body, Mail, MailState};
 use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
-use descant_store::{HumanMail, NewMail, OfferedMail, Process, Sent, Store, Worker};
+use descant_store::{
+    HumanMail, NewMail, OfferedMail, OpenMail, OpenState, Process, RecordKind, Sent, Store,
+    StoreError, Worker,
+};
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -40,6 +43,7 @@ fn founding_adds_the_human_in_the_founders_role_and_keeps_the_score() {
             team,
             name: "pair".into(),
             participant: human,
+            closed: false,
         }]
     );
 }
@@ -78,6 +82,7 @@ fn a_worker_is_found_by_its_credential_and_only_a_worker() {
             team,
             name: "pair".into(),
             participant: worker,
+            closed: false,
         })
     );
     assert_eq!(store.worker_by_credential(&[8; 32]).unwrap(), None);
@@ -99,7 +104,7 @@ fn a_worker_runs_in_its_teams_directory_and_its_process_comes_and_goes() {
         .found_team("pair", "lead-peer", "", "lead", "/work/repo")
         .unwrap();
     let peer = store
-        .add_worker(team, "peer", "claude-code", human)
+        .add_worker(team, "peer", "claude-code", human, "none")
         .unwrap();
     let stopped = Worker {
         id: peer,
@@ -131,11 +136,11 @@ fn a_worker_runs_in_its_teams_directory_and_its_process_comes_and_goes() {
     assert_eq!(members[1].started_by, Some(human));
 
     // Stopped: no process, and its credential no longer names it.
-    store.set_stopped(peer).unwrap();
+    store.set_stopped(peer, "it was stopped").unwrap();
     assert_eq!(store.worker(peer).unwrap(), Some(stopped));
     assert_eq!(store.worker_by_credential(&[7; 32]).unwrap(), None);
     assert!(store.set_process(human, process).is_err());
-    assert!(store.set_stopped(human).is_err());
+    assert!(store.set_stopped(human, "it was stopped").is_err());
 }
 
 #[test]
@@ -145,7 +150,7 @@ fn the_mails_offered_in_a_turn_come_with_their_senders_and_text() {
         .found_team("pair", "lead-peer", "", "lead", "/")
         .unwrap();
     let peer = store
-        .add_worker(team, "peer", "claude-code", human)
+        .add_worker(team, "peer", "claude-code", human, "none")
         .unwrap();
     let Sent::Recorded(mail) = store
         .send(&NewMail {
@@ -184,10 +189,10 @@ fn the_humans_mail_is_listed_across_teams_and_stays_pending() {
         .found_team("two", "lead-peer", "s", "lead", "/")
         .unwrap();
     let peer_one = store
-        .add_worker(one, "peer", "claude-code", human_one)
+        .add_worker(one, "peer", "claude-code", human_one, "none")
         .unwrap();
     let peer_two = store
-        .add_worker(two, "peer", "claude-code", human_two)
+        .add_worker(two, "peer", "claude-code", human_two, "none")
         .unwrap();
     let mut send = |team, sender, recipient, client_id: &str, body: &str| {
         let mail = NewMail {
@@ -231,4 +236,152 @@ fn the_humans_mail_is_listed_across_teams_and_stays_pending() {
         store.mail(first).unwrap().unwrap().row().state,
         MailState::Recorded
     );
+}
+
+/// What `status` reads of a team (FEAT-002/WP-014): its participants, its mail not yet
+/// acknowledged, pending and offered, its open turns, and its latest refusals, newest first.
+#[test]
+fn a_teams_view_holds_its_open_mail_turns_and_latest_refusals() {
+    let (_dir, mut store) = store();
+    let (team, human) = store
+        .found_team("pair", "lead-peer", "", "lead", "/")
+        .unwrap();
+    let peer = store
+        .add_worker(team, "peer", "claude-code", human, "none")
+        .unwrap();
+    let other = store
+        .add_worker(team, "peer", "codex", human, "none")
+        .unwrap();
+    store.set_stopped(other, "its process ended").unwrap();
+    let send = |store: &mut Store, to: ParticipantId, client: &str| {
+        let mail = NewMail {
+            team,
+            sender: human,
+            recipient: to,
+            client_id: ClientId::new(client),
+            body: Body::new("x"),
+        };
+        match store.send(&mail).unwrap() {
+            Sent::Recorded(id) | Sent::Repeated(id) => id,
+        }
+    };
+    let offered = send(&mut store, peer, "1");
+    let waiting = send(&mut store, other, "2");
+    let pending: Vec<Mail> = store.pending_for(peer).unwrap();
+    let (turn, batch) = OpenTurn::open(TurnId::new(1), peer, None, &pending).unwrap();
+    store.apply(&batch).unwrap();
+    let queued = send(&mut store, peer, "3");
+    for n in 0..25 {
+        let kind = if n % 2 == 0 {
+            RecordKind::Refusal
+        } else {
+            RecordKind::PermissionDenied
+        };
+        store
+            .append_record(team, Some(peer), kind, &format!("refusal {n}"))
+            .unwrap();
+    }
+    store
+        .append_record(team, Some(peer), RecordKind::Stop, "not a refusal")
+        .unwrap();
+
+    let view = store.team_view(team).unwrap();
+    let ids: Vec<ParticipantId> = view.participants.iter().map(|p| p.id).collect();
+    assert_eq!(ids, [human, peer, other]);
+    assert_eq!(view.participants[1].isolation.as_deref(), Some("none"));
+    assert_eq!(
+        view.participants[2].stopped_why.as_deref(),
+        Some("its process ended")
+    );
+    assert_eq!(view.open_turns, [(peer, turn.id())]);
+    assert_eq!(
+        view.mail,
+        [
+            OpenMail {
+                id: offered,
+                sender: human,
+                recipient: peer,
+                state: OpenState::Offered(turn.id()),
+                redelivered: false,
+            },
+            OpenMail {
+                id: waiting,
+                sender: human,
+                recipient: other,
+                state: OpenState::Recorded,
+                redelivered: false,
+            },
+            OpenMail {
+                id: queued,
+                sender: human,
+                recipient: peer,
+                state: OpenState::Recorded,
+                redelivered: false,
+            },
+        ]
+    );
+    let refusals: Vec<&str> = view.refusals.iter().map(|r| r.detail.as_str()).collect();
+    assert_eq!(refusals.len(), 20);
+    assert_eq!(refusals[0], "refusal 24");
+    assert_eq!(refusals[19], "refusal 5");
+}
+
+/// Closing a team (WP-014): it is marked closed in every membership, its workers are given back
+/// to be stopped, its mail and record kept; a closed team takes no process and cannot be
+/// closed again; the Human's mail in it leaves the inbox.
+#[test]
+fn a_closed_team_takes_no_process_and_keeps_its_mail() {
+    let (_dir, mut store) = store();
+    let (team, human) = store
+        .found_team("pair", "lead-peer", "", "lead", "/")
+        .unwrap();
+    let (open, _) = store
+        .found_team("open", "lead-peer", "", "lead", "/")
+        .unwrap();
+    let peer = store
+        .add_worker(team, "peer", "claude-code", human, "none")
+        .unwrap();
+    let mail = NewMail {
+        team,
+        sender: peer,
+        recipient: human,
+        client_id: ClientId::new("1"),
+        body: Body::new("for the Human"),
+    };
+    store.send(&mail).unwrap();
+    assert_eq!(store.human_mail().unwrap().len(), 1);
+
+    let closed = store.close_team(team).unwrap();
+    assert_eq!(closed.workers, [peer]);
+    assert_eq!(closed.unacknowledged, 1);
+    let memberships = store.human_memberships().unwrap();
+    assert_eq!(
+        memberships
+            .iter()
+            .map(|m| (m.team, m.closed))
+            .collect::<Vec<_>>(),
+        [(team, true), (open, false)]
+    );
+    assert!(store.teams().unwrap()[0].closed);
+    assert_eq!(store.human_mail().unwrap(), []);
+    assert_eq!(
+        store.team_view(team).unwrap().mail.len(),
+        1,
+        "its mail is kept"
+    );
+    let process = Process {
+        pid: 1,
+        start: 1,
+        boot: 1,
+    };
+    assert!(matches!(
+        store.set_process(peer, process),
+        Err(StoreError::TeamClosed)
+    ));
+    assert!(matches!(
+        store.close_team(team),
+        Err(StoreError::TeamClosed)
+    ));
+    let records = store.records(team).unwrap();
+    assert_eq!(records.last().unwrap().kind, RecordKind::Close);
 }

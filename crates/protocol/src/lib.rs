@@ -74,6 +74,14 @@ pub enum Call {
     /// Answered with [`FoundResult`].
     #[serde(rename = "team.found")]
     TeamFound(Authenticated<FoundArgs>),
+    /// Closes a team: stops its workers, after which it takes no call. The Human only.
+    /// Answered with [`CloseResult`].
+    #[serde(rename = "team.close")]
+    TeamClose(Authenticated<CloseArgs>),
+    /// Each open team's participants, mail not yet acknowledged, latest refusals and waiting
+    /// view. The Human only. Answered with [`Status`].
+    #[serde(rename = "status")]
+    Status(Authenticated<NoArgs>),
     /// Sends a mail, as the score allows. Answered with [`SendResult`].
     #[serde(rename = "send")]
     Send(Authenticated<SendArgs>),
@@ -105,6 +113,8 @@ impl Call {
             Self::DaemonStop(_) => "daemon.stop",
             Self::Health(_) => "health",
             Self::TeamFound(_) => "team.found",
+            Self::TeamClose(_) => "team.close",
+            Self::Status(_) => "status",
             Self::Send(_) => "send",
             Self::Start(_) => "start",
             Self::Stop(_) => "stop",
@@ -118,9 +128,10 @@ impl Call {
     pub fn action(&self) -> Action<'_> {
         match self {
             Self::Hello(_) => Action::Open,
-            Self::DaemonStatus(_) | Self::Health(_) | Self::Inbox(_) => {
+            Self::DaemonStatus(_) | Self::Health(_) | Self::Inbox(_) | Self::Status(_) => {
                 Action::Daemon(DaemonAction::Inspect)
             }
+            Self::TeamClose(_) => Action::Daemon(DaemonAction::CloseTeam),
             Self::DaemonStop(_) => Action::Daemon(DaemonAction::Stop),
             Self::TeamFound(_) => Action::Daemon(DaemonAction::FoundTeam),
             Self::Send(call) => Action::Team {
@@ -157,7 +168,9 @@ impl Call {
             Self::DaemonStatus(call)
             | Self::DaemonStop(call)
             | Self::Health(call)
-            | Self::Inbox(call) => call.credential.as_ref(),
+            | Self::Inbox(call)
+            | Self::Status(call) => call.credential.as_ref(),
+            Self::TeamClose(call) => call.credential.as_ref(),
             Self::TeamFound(call) => call.credential.as_ref(),
             Self::Send(call) => call.credential.as_ref(),
             Self::Start(call) => call.credential.as_ref(),
@@ -220,6 +233,138 @@ pub struct FoundArgs {
     /// The team's name; the score's name when left out, with `-2`, `-3`... if that is taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+/// The params of `team.close`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloseArgs {
+    /// The team, by name: always named.
+    pub team: String,
+}
+
+/// The result of `team.close`: the team takes no call, and its workers have stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloseResult {
+    /// How many workers the team had; each has stopped.
+    pub workers: u64,
+    /// How many of its mails are not acknowledged; they are kept, and nothing will acknowledge
+    /// them.
+    pub unacknowledged: u64,
+}
+
+/// The result of `status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Status {
+    /// Every team, in the order they were founded; a closed one with its name alone.
+    pub teams: Vec<TeamStatus>,
+}
+
+/// One team in [`Status`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamStatus {
+    /// The team's name.
+    pub name: String,
+    /// The score it was founded from.
+    pub score: String,
+    /// Whether it is closed; then every list below is empty.
+    pub closed: bool,
+    /// Its participants, in the order they joined.
+    pub participants: Vec<ParticipantStatus>,
+    /// Its mail not yet acknowledged, oldest first, without its text.
+    pub mail: Vec<MailStatus>,
+    /// Its latest refusals, newest first: calls refused, and tools an agent was refused.
+    pub refusals: Vec<RefusalEntry>,
+    /// What waits, why, and who must act.
+    pub waiting: Vec<WaitingEntry>,
+}
+
+/// One participant in [`TeamStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ParticipantStatus {
+    /// Its participant id.
+    pub participant: u64,
+    /// Its role.
+    pub role: String,
+    /// The Human, or a worker; for a worker, its agent and isolation level follow.
+    pub state: ParticipantState,
+    /// The agent a worker runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// A worker's isolation level; `none` prevents no write anywhere the Human can write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
+    /// The participant that started a worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<u64>,
+}
+
+/// What a participant is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticipantState {
+    /// The Human.
+    Human,
+    /// A worker whose process runs.
+    Running,
+    /// A worker with no process.
+    Stopped,
+    /// A worker whose stop failed: something of it may still run.
+    Unconfirmed,
+}
+
+/// One mail in [`TeamStatus`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MailStatus {
+    /// The mail's id.
+    pub mail: u64,
+    /// The sender's participant id.
+    pub from: u64,
+    /// The recipient's participant id.
+    pub to: u64,
+    /// `recorded` or `offered`.
+    pub state: MailState,
+    /// It was offered before in a turn that did not complete.
+    pub redelivered: bool,
+}
+
+/// Where a mail not yet acknowledged is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MailState {
+    /// Recorded, waiting to be offered.
+    Recorded,
+    /// Offered in the recipient's open turn.
+    Offered,
+}
+
+/// One refusal in [`TeamStatus`], as the team's record holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefusalEntry {
+    /// The participant refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant: Option<u64>,
+    /// A refused call starts with its refusal code; a tool an agent was refused says so.
+    pub detail: String,
+    /// When, in seconds since the Unix epoch.
+    pub at: i64,
+}
+
+/// One item of the waiting view in [`TeamStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingEntry {
+    /// The mail that waits, if a mail does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<u64>,
+    /// The worker that waits, if a worker does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<u64>,
+    /// The reason's stable name, such as `silent` or `recipient_stopped`.
+    pub reason: String,
+    /// The reason in words.
+    pub detail: String,
+    /// The participant who must act; absent when Descant itself will.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party: Option<u64>,
 }
 
 /// The params of `start`: a role to start a new worker for, or a stopped worker to start
@@ -325,6 +470,8 @@ pub struct FoundResult {
 pub struct StartResult {
     /// The worker's participant id: new, or the one started again.
     pub participant: u64,
+    /// The worker's isolation level; `none` prevents no write anywhere the Human can write.
+    pub isolation: String,
     /// What the Human should know of this start, such as an agent's version this Descant was
     /// not tested with (REQ-041); absent when there is nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -549,7 +696,9 @@ impl From<&authorize::Refusal> for Refusal {
         use authorize::Refusal as R;
         match refusal {
             R::NotRegistered | R::HumanOnly(_) => Self::NotRegistered,
-            R::NotAMember(_) | R::InNoTeam | R::TeamNeeded(_) => Self::NotAMember,
+            R::NotAMember(_) | R::TeamClosed(_) | R::InNoTeam | R::TeamNeeded(_) => {
+                Self::NotAMember
+            }
             R::UnknownRecipient(_) => Self::UnknownRecipient,
             R::AmbiguousRecipient { .. } => Self::AmbiguousRecipient,
             R::UnknownRole(_) => Self::UnknownRole,

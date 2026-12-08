@@ -45,6 +45,8 @@ pub enum DaemonAction {
     Stop,
     /// Found a team from a score.
     FoundTeam,
+    /// Close a team.
+    CloseTeam,
 }
 
 /// What a participant asks to do within its team.
@@ -96,6 +98,8 @@ pub struct Membership {
     pub name: String,
     /// The principal's participant in it.
     pub participant: ParticipantId,
+    /// Whether the team is closed: then it takes no call.
+    pub closed: bool,
 }
 
 /// What an allowed call may go on to do.
@@ -137,6 +141,8 @@ pub enum Refusal {
     HumanOnly(DaemonAction),
     /// The call names a team the caller is not in.
     NotAMember(String),
+    /// The call names a closed team.
+    TeamClosed(String),
     /// The call names no team and the caller is in none.
     InNoTeam,
     /// The call names no team and the caller is in several.
@@ -204,6 +210,7 @@ impl fmt::Display for Refusal {
                     DaemonAction::Inspect => "read the daemon's state",
                     DaemonAction::Stop => "stop the daemon",
                     DaemonAction::FoundTeam => "found a team",
+                    DaemonAction::CloseTeam => "close a team",
                 };
                 write!(
                     f,
@@ -211,6 +218,10 @@ impl fmt::Display for Refusal {
                 )
             }
             Self::NotAMember(team) => write!(f, "you are not in a team named `{team}`"),
+            Self::TeamClosed(team) => write!(
+                f,
+                "team `{team}` is closed and takes no call; `descant status` lists the open ones"
+            ),
             Self::InNoTeam => {
                 f.write_str("you are in no team; found one with `descant team found <score>`")
             }
@@ -286,6 +297,7 @@ impl Refusal {
             | Self::TeamFull { .. }
             | Self::InNoTeam => self.to_string(),
             Self::NotAMember(_) => "the call named a team the caller is not in".into(),
+            Self::TeamClosed(_) => "the call named a closed team".into(),
             Self::TeamNeeded(_) => "the call named no team, and the caller is in several".into(),
             Self::UnknownRecipient(_) => {
                 "no participant or role of the team matched the recipient".into()
@@ -311,25 +323,30 @@ pub fn authorize_daemon(principal: &Principal, action: DaemonAction) -> Result<(
     }
 }
 
-/// The team a call acts in, among the caller's: the one it names, or its only one. A worker has
-/// exactly one, so its calls need not name it.
+/// The team a call acts in, among the caller's open ones: the one it names, or its only one. A
+/// worker has exactly one, so its calls need not name it. A closed team takes no call.
 ///
 /// # Errors
 ///
-/// [`Refusal::NotAMember`] when the named team is not one of `mine`; [`Refusal::InNoTeam`] or
-/// [`Refusal::TeamNeeded`] when no team is named and the caller is in none or in several.
+/// [`Refusal::NotAMember`] when the named team is not one of `mine`, [`Refusal::TeamClosed`]
+/// when it is closed; [`Refusal::InNoTeam`] or [`Refusal::TeamNeeded`] when no team is named and
+/// the caller is in no open team or in several.
 pub fn choose_team<'m>(
     named: Option<&str>,
     mine: &'m [Membership],
 ) -> Result<&'m Membership, Refusal> {
-    match (named, mine) {
-        (Some(name), _) => mine
-            .iter()
-            .find(|m| m.name == name)
-            .ok_or_else(|| Refusal::NotAMember(name.to_owned())),
-        (None, []) => Err(Refusal::InNoTeam),
-        (None, [only]) => Ok(only),
-        (None, several) => Err(Refusal::TeamNeeded(
+    if let Some(name) = named {
+        return match mine.iter().find(|m| m.name == name) {
+            None => Err(Refusal::NotAMember(name.to_owned())),
+            Some(m) if m.closed => Err(Refusal::TeamClosed(name.to_owned())),
+            Some(m) => Ok(m),
+        };
+    }
+    let open: Vec<&Membership> = mine.iter().filter(|m| !m.closed).collect();
+    match open.as_slice() {
+        [] => Err(Refusal::InNoTeam),
+        [only] => Ok(only),
+        several => Err(Refusal::TeamNeeded(
             several.iter().map(|m| m.name.clone()).collect(),
         )),
     }
@@ -731,11 +748,13 @@ mod tests {
             DaemonAction::Inspect,
             DaemonAction::Stop,
             DaemonAction::FoundTeam,
+            DaemonAction::CloseTeam,
         ] {
             let worker = Principal::Worker(Membership {
                 team: TeamId::new(1),
                 name: "t".into(),
                 participant: ParticipantId::new(2),
+                closed: false,
             });
             assert_eq!(authorize_daemon(&Principal::Human, action), Ok(()));
             assert_eq!(
@@ -751,6 +770,7 @@ mod tests {
             team: TeamId::new(id),
             name: name.into(),
             participant: ParticipantId::new(id * 10),
+            closed: false,
         };
         let one = [team(1, "a")];
         let two = [team(1, "a"), team(2, "b")];
@@ -764,6 +784,28 @@ mod tests {
         assert_eq!(
             choose_team(Some("c"), &two),
             Err(Refusal::NotAMember("c".into()))
+        );
+    }
+
+    #[test]
+    fn a_closed_team_takes_no_call_and_is_not_chosen_for_one() {
+        let team = |id: u64, name: &str, closed: bool| Membership {
+            team: TeamId::new(id),
+            name: name.into(),
+            participant: ParticipantId::new(id * 10),
+            closed,
+        };
+        let mine = [team(1, "a", true), team(2, "b", false)];
+        assert_eq!(
+            choose_team(Some("a"), &mine),
+            Err(Refusal::TeamClosed("a".into()))
+        );
+        assert_eq!(choose_team(None, &mine), Ok(&mine[1]));
+        assert_eq!(choose_team(None, &mine[..1]), Err(Refusal::InNoTeam));
+        let three = [team(1, "a", true), team(2, "b", false), team(3, "c", false)];
+        assert_eq!(
+            choose_team(None, &three),
+            Err(Refusal::TeamNeeded(vec!["b".into(), "c".into()]))
         );
     }
 

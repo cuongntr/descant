@@ -12,7 +12,10 @@ use crate::StoreError;
 
 /// Every migration this binary ships, in order; migration `n` (from 1) brings the file to
 /// version `n`.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001.sql"),
+    include_str!("migrations/0002.sql"),
+];
 
 /// The schema version this binary writes.
 #[allow(clippy::cast_possible_wrap)] // a handful of migrations

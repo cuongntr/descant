@@ -62,6 +62,30 @@
         }
       ]
     },
+    "Authenticated_CloseArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+        },
+        "team": {
+          "description": "The team, by name: always named.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "team"
+      ],
+      "type": "object"
+    },
     "Authenticated_FoundArgs": {
       "description": "Params that carry the caller's credential, besides the method's own.",
       "properties": {
@@ -256,6 +280,28 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "CloseResult": {
+      "description": "The result of `team.close`: the team takes no call, and its workers have stopped.",
+      "properties": {
+        "unacknowledged": {
+          "description": "How many of its mails are not acknowledged; they are kept, and nothing will acknowledge\nthem.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workers": {
+          "description": "How many workers the team had; each has stopped.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workers",
+        "unacknowledged"
+      ],
       "type": "object"
     },
     "Credential": {
@@ -511,9 +557,136 @@
         }
       ]
     },
+    "MailState": {
+      "description": "Where a mail not yet acknowledged is.",
+      "oneOf": [
+        {
+          "const": "recorded",
+          "description": "Recorded, waiting to be offered.",
+          "type": "string"
+        },
+        {
+          "const": "offered",
+          "description": "Offered in the recipient's open turn.",
+          "type": "string"
+        }
+      ]
+    },
+    "MailStatus": {
+      "description": "One mail in [`TeamStatus`].",
+      "properties": {
+        "from": {
+          "description": "The sender's participant id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mail": {
+          "description": "The mail's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "redelivered": {
+          "description": "It was offered before in a turn that did not complete.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/MailState",
+          "description": "`recorded` or `offered`."
+        },
+        "to": {
+          "description": "The recipient's participant id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mail",
+        "from",
+        "to",
+        "state",
+        "redelivered"
+      ],
+      "type": "object"
+    },
     "MailText": {
       "description": "A mail's text on the wire.",
       "type": "string"
+    },
+    "ParticipantState": {
+      "description": "What a participant is doing.",
+      "oneOf": [
+        {
+          "const": "human",
+          "description": "The Human.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "A worker whose process runs.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "A worker with no process.",
+          "type": "string"
+        },
+        {
+          "const": "unconfirmed",
+          "description": "A worker whose stop failed: something of it may still run.",
+          "type": "string"
+        }
+      ]
+    },
+    "ParticipantStatus": {
+      "description": "One participant in [`TeamStatus`].",
+      "properties": {
+        "agent": {
+          "description": "The agent a worker runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isolation": {
+          "description": "A worker's isolation level; `none` prevents no write anywhere the Human can write.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "participant": {
+          "description": "Its participant id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "description": "Its role.",
+          "type": "string"
+        },
+        "started_by": {
+          "description": "The participant that started a worker.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ParticipantState",
+          "description": "The Human, or a worker; for a worker, its agent and isolation level follow."
+        }
+      },
+      "required": [
+        "participant",
+        "role",
+        "state"
+      ],
+      "type": "object"
     },
     "Problem": {
       "description": "Something `health` found wrong, and what to do about it.",
@@ -613,6 +786,34 @@
         }
       ]
     },
+    "RefusalEntry": {
+      "description": "One refusal in [`TeamStatus`], as the team's record holds it.",
+      "properties": {
+        "at": {
+          "description": "When, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "detail": {
+          "description": "A refused call starts with its refusal code; a tool an agent was refused says so.",
+          "type": "string"
+        },
+        "participant": {
+          "description": "The participant refused.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "detail",
+        "at"
+      ],
+      "type": "object"
+    },
     "Request": {
       "description": "One request line.",
       "oneOf": [
@@ -693,6 +894,40 @@
             },
             "params": {
               "$ref": "#/$defs/Authenticated_FoundArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Closes a team: stops its workers, after which it takes no call. The Human only.\nAnswered with [`CloseResult`].",
+          "properties": {
+            "method": {
+              "const": "team.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_CloseArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Each open team's participants, mail not yet acknowledged, latest refusals and waiting\nview. The Human only. Answered with [`Status`].",
+          "properties": {
+            "method": {
+              "const": "status",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_NoArgs"
             }
           },
           "required": [
@@ -912,6 +1147,10 @@
     "StartResult": {
       "description": "The result of `start`: the worker's process has started.",
       "properties": {
+        "isolation": {
+          "description": "The worker's isolation level; `none` prevents no write anywhere the Human can write.",
+          "type": "string"
+        },
         "participant": {
           "description": "The worker's participant id: new, or the one started again.",
           "format": "uint64",
@@ -927,7 +1166,24 @@
         }
       },
       "required": [
-        "participant"
+        "participant",
+        "isolation"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "The result of `status`.",
+      "properties": {
+        "teams": {
+          "description": "Every team, in the order they were founded; a closed one with its name alone.",
+          "items": {
+            "$ref": "#/$defs/TeamStatus"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "teams"
       ],
       "type": "object"
     },
@@ -1022,6 +1278,61 @@
       "description": "The params of the `team` tool: none.",
       "type": "object"
     },
+    "TeamStatus": {
+      "description": "One team in [`Status`].",
+      "properties": {
+        "closed": {
+          "description": "Whether it is closed; then every list below is empty.",
+          "type": "boolean"
+        },
+        "mail": {
+          "description": "Its mail not yet acknowledged, oldest first, without its text.",
+          "items": {
+            "$ref": "#/$defs/MailStatus"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The team's name.",
+          "type": "string"
+        },
+        "participants": {
+          "description": "Its participants, in the order they joined.",
+          "items": {
+            "$ref": "#/$defs/ParticipantStatus"
+          },
+          "type": "array"
+        },
+        "refusals": {
+          "description": "Its latest refusals, newest first: calls refused, and tools an agent was refused.",
+          "items": {
+            "$ref": "#/$defs/RefusalEntry"
+          },
+          "type": "array"
+        },
+        "score": {
+          "description": "The score it was founded from.",
+          "type": "string"
+        },
+        "waiting": {
+          "description": "What waits, why, and who must act.",
+          "items": {
+            "$ref": "#/$defs/WaitingEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "score",
+        "closed",
+        "participants",
+        "mail",
+        "refusals",
+        "waiting"
+      ],
+      "type": "object"
+    },
     "TeamSummary": {
       "description": "One team in [`DaemonStatus`].",
       "properties": {
@@ -1063,6 +1374,51 @@
         "message"
       ],
       "type": "object"
+    },
+    "WaitingEntry": {
+      "description": "One item of the waiting view in [`TeamStatus`].",
+      "properties": {
+        "detail": {
+          "description": "The reason in words.",
+          "type": "string"
+        },
+        "mail": {
+          "description": "The mail that waits, if a mail does.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "party": {
+          "description": "The participant who must act; absent when Descant itself will.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "The reason's stable name, such as `silent` or `recipient_stopped`.",
+          "type": "string"
+        },
+        "worker": {
+          "description": "The worker that waits, if a worker does.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "reason",
+        "detail"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://descant.invalid/schema/control.schema.json",
@@ -1100,8 +1456,14 @@
     "start": {
       "$ref": "#/$defs/StartResult"
     },
+    "status": {
+      "$ref": "#/$defs/Status"
+    },
     "stop": {
       "$ref": "#/$defs/StopResult"
+    },
+    "team.close": {
+      "$ref": "#/$defs/CloseResult"
     },
     "team.describe": {
       "$ref": "#/$defs/TeamDescription"

@@ -87,6 +87,26 @@ impl Home {
         String::from_utf8(out.stdout).unwrap()
     }
 
+    /// Runs `descant start` with `args` as the Human, and gives the started worker's id. The
+    /// start names the worker's isolation level and, for `none`, what it does not prevent
+    /// (AC-014).
+    pub fn start(&self, args: &[&str]) -> u64 {
+        let said = self.ok(&[&["start"], args].concat());
+        let (first, rest) = said.split_once('\n').unwrap_or((&said, ""));
+        let id = first
+            .strip_prefix("participant ")
+            .and_then(|rest| rest.strip_suffix(", isolation none"))
+            .unwrap_or_else(|| panic!("not a start: {said}"));
+        assert!(
+            rest.contains(
+                "isolation `none` prevents nothing: the worker can read and write \
+                           anywhere you can"
+            ),
+            "{said}"
+        );
+        id.parse().unwrap()
+    }
+
     pub fn refused(&self, args: &[&str]) -> String {
         let out = self.descant(args);
         assert!(!out.status.success(), "{args:?} succeeded");

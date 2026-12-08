@@ -1,4 +1,4 @@
-//! The file: version 1 on creation, constraints that hold even against direct SQL, and a newer
+//! The file: the shipped version on creation, constraints that hold even against direct SQL, and a newer
 //! file refused untouched.
 
 use descant_domain::ids::ParticipantKind;
@@ -13,9 +13,9 @@ fn fresh() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 #[test]
-fn a_new_file_is_at_version_1_in_wal_mode() {
+fn a_new_file_is_at_the_shipped_version_in_wal_mode() {
     let (_dir, path) = fresh();
-    assert_eq!(VERSION, 1);
+    assert_eq!(VERSION, 2);
     let conn = Connection::open(&path).unwrap();
     let version: i64 = conn
         .query_row(
@@ -24,7 +24,7 @@ fn a_new_file_is_at_version_1_in_wal_mode() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, VERSION);
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -52,8 +52,11 @@ fn a_newer_file_is_refused_and_left_as_it_was() {
     let (_dir, path) = fresh();
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute("UPDATE meta SET value = 2 WHERE key = 'schema_version'", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            [VERSION + 1],
+        )
+        .unwrap();
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             .unwrap();
     }
@@ -62,9 +65,9 @@ fn a_newer_file_is_refused_and_left_as_it_was() {
     assert!(matches!(
         refused,
         Err(StoreError::NewerDatabase {
-            found: 2,
-            supported: 1
-        })
+            found,
+            supported: VERSION
+        }) if found == VERSION + 1
     ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
@@ -82,7 +85,10 @@ fn a_newer_file_with_its_wal_is_refused_and_both_left_as_they_were() {
             .execute_batch("PRAGMA wal_autocheckpoint = 0")
             .unwrap();
         writer
-            .execute("UPDATE meta SET value = 2 WHERE key = 'schema_version'", [])
+            .execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+                [VERSION + 1],
+            )
             .unwrap();
         std::fs::copy(&path, &copied).unwrap();
         std::fs::copy(
@@ -105,9 +111,9 @@ fn a_newer_file_with_its_wal_is_refused_and_both_left_as_they_were() {
     assert!(matches!(
         refused,
         Err(StoreError::NewerDatabase {
-            found: 2,
-            supported: 1
-        })
+            found,
+            supported: VERSION
+        }) if found == VERSION + 1
     ));
     assert_eq!(
         std::fs::read(&copied).unwrap(),

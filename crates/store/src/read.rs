@@ -36,7 +36,62 @@ pub struct Team {
     pub name: String,
     /// The name of the score it was founded from.
     pub score: String,
+    /// Whether it was closed.
+    pub closed: bool,
 }
+
+/// A participant of a team, as `status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Participant {
+    pub id: ParticipantId,
+    pub role: RoleName,
+    pub kind: ParticipantKind,
+    /// The agent's name, for a worker.
+    pub agent: Option<String>,
+    /// Its isolation level, for a worker.
+    pub isolation: Option<String>,
+    /// The participant that started it; `None` for the Human.
+    pub started_by: Option<ParticipantId>,
+    /// Whether a process of it is recorded.
+    pub process: bool,
+    /// Why it last stopped, if it did.
+    pub stopped_why: Option<String>,
+}
+
+/// Where a mail not yet acknowledged is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenState {
+    /// Recorded, and not offered.
+    Recorded,
+    /// Offered in this open turn.
+    Offered(TurnId),
+}
+
+/// A mail not yet acknowledged, without its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenMail {
+    pub id: MailId,
+    pub sender: ParticipantId,
+    pub recipient: ParticipantId,
+    pub state: OpenState,
+    pub redelivered: bool,
+}
+
+/// What `status` shows of an open team, read through the indexes of open states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamView {
+    /// Every participant, in the order they joined.
+    pub participants: Vec<Participant>,
+    /// Every mail not yet acknowledged, oldest first.
+    pub mail: Vec<OpenMail>,
+    /// Each open turn, with its worker.
+    pub open_turns: Vec<(ParticipantId, TurnId)>,
+    /// The latest refusals, of calls and of agents' tools, newest first.
+    pub refusals: Vec<RecordEntry>,
+}
+
+/// How many refusals `status` shows for a team.
+pub const LATEST_REFUSALS: u32 = 20;
 
 /// A worker as the store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,11 +209,54 @@ fn first<T>(
         .transpose()
 }
 
+/// Reads `team id, team name, participant id, team closed`.
 fn membership(row: &Row<'_>) -> Result<Membership, StoreError> {
     Ok(Membership {
         team: TeamId::new(codec::id(row.get(0)?)?),
         name: row.get(1)?,
         participant: ParticipantId::new(codec::id(row.get(2)?)?),
+        closed: row.get(3)?,
+    })
+}
+
+pub(crate) fn workers_of(
+    conn: &Connection,
+    team: TeamId,
+) -> Result<Vec<ParticipantId>, StoreError> {
+    let query = "SELECT id FROM participant WHERE team = ?1 AND kind = ?2 ORDER BY id";
+    let worker = codec::kind_to_sql(ParticipantKind::Worker);
+    all(conn, query, (sql(team.get())?, worker), |row| {
+        Ok(ParticipantId::new(codec::id(row.get(0)?)?))
+    })
+}
+
+/// The mails of `team` not acknowledged, counted through the indexes of open states: pending
+/// for one of its participants, or offered in one of their open turns.
+pub(crate) fn unacknowledged_in(conn: &Connection, team: TeamId) -> Result<u64, StoreError> {
+    let query = "SELECT (SELECT count(*) FROM participant p
+                         JOIN mail m ON m.recipient = p.id AND m.state = 'recorded'
+                         WHERE p.team = ?1)
+                      + (SELECT count(*) FROM participant p
+                         JOIN turn t ON t.participant = p.id AND t.state = 'open'
+                         JOIN mail m ON m.turn = t.id AND m.state = 'offered'
+                         WHERE p.team = ?1)";
+    let count: i64 = conn
+        .prepare_cached(query)?
+        .query_row([sql(team.get())?], |row| row.get(0))?;
+    codec::id(count)
+}
+
+fn record_entry(row: &Row<'_>) -> Result<RecordEntry, StoreError> {
+    let participant: Option<i64> = row.get(0)?;
+    let kind: String = row.get(1)?;
+    Ok(RecordEntry {
+        participant: participant
+            .map(codec::id)
+            .transpose()?
+            .map(ParticipantId::new),
+        kind: codec::record_kind_from_sql(&kind)?,
+        detail: row.get(2)?,
+        at: row.get(3)?,
     })
 }
 
@@ -364,22 +462,92 @@ impl Store {
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn records(&self, team: TeamId) -> Result<Vec<RecordEntry>, StoreError> {
         let query = "SELECT participant, kind, detail, at FROM record WHERE team = ?1 ORDER BY id";
-        all(&self.conn, query, [sql(team.get())?], |row| {
-            let participant: Option<i64> = row.get(0)?;
-            let kind: String = row.get(1)?;
-            Ok(RecordEntry {
-                participant: participant
-                    .map(codec::id)
-                    .transpose()?
-                    .map(ParticipantId::new),
-                kind: codec::record_kind_from_sql(&kind)?,
-                detail: row.get(2)?,
-                at: row.get(3)?,
+        all(&self.conn, query, [sql(team.get())?], record_entry)
+    }
+
+    /// What `status` shows of a team: its participants, its mail not yet acknowledged, its open
+    /// turns and its latest refusals. Read through the indexes of open states and of refusals,
+    /// so the time it takes does not grow with the team's history (REQ-036).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn team_view(&self, team: TeamId) -> Result<TeamView, StoreError> {
+        let id = sql(team.get())?;
+        let participants = all(
+            &self.conn,
+            "SELECT id, role, kind, agent, isolation, started_by, pid IS NOT NULL, stopped_why
+             FROM participant WHERE team = ?1 ORDER BY id",
+            [id],
+            |row| {
+                let kind: String = row.get(2)?;
+                Ok(Participant {
+                    id: ParticipantId::new(codec::id(row.get(0)?)?),
+                    role: role_name(&row.get::<_, String>(1)?)?,
+                    kind: codec::kind_from_sql(&kind)?,
+                    agent: row.get(3)?,
+                    isolation: row.get(4)?,
+                    started_by: participant_id(row.get(5)?)?,
+                    process: row.get(6)?,
+                    stopped_why: row.get(7)?,
+                })
+            },
+        )?;
+        let open_mail = |row: &Row<'_>, state: OpenState| -> Result<OpenMail, StoreError> {
+            Ok(OpenMail {
+                id: MailId::new(codec::id(row.get(0)?)?),
+                sender: ParticipantId::new(codec::id(row.get(1)?)?),
+                recipient: ParticipantId::new(codec::id(row.get(2)?)?),
+                state,
+                redelivered: row.get(3)?,
             })
+        };
+        let mut mail = all(
+            &self.conn,
+            "SELECT m.id, m.sender, m.recipient, m.redelivered FROM participant p
+             JOIN mail m ON m.recipient = p.id AND m.state = 'recorded' WHERE p.team = ?1",
+            [id],
+            |row| open_mail(row, OpenState::Recorded),
+        )?;
+        let open_turns = all(
+            &self.conn,
+            "SELECT t.participant, t.id FROM participant p
+             JOIN turn t ON t.participant = p.id AND t.state = 'open' WHERE p.team = ?1",
+            [id],
+            |row| {
+                Ok((
+                    ParticipantId::new(codec::id(row.get(0)?)?),
+                    TurnId::new(codec::id(row.get(1)?)?),
+                ))
+            },
+        )?;
+        for &(_, turn) in &open_turns {
+            mail.extend(all(
+                &self.conn,
+                "SELECT id, sender, recipient, redelivered FROM mail
+                 WHERE turn = ?1 AND state = 'offered'",
+                [sql(turn.get())?],
+                |row| open_mail(row, OpenState::Offered(turn)),
+            )?);
+        }
+        mail.sort_by_key(|m| m.id);
+        let refusals = all(
+            &self.conn,
+            "SELECT participant, kind, detail, at FROM record
+             WHERE team = ?1 AND kind IN ('refusal', 'permission_denied')
+             ORDER BY id DESC LIMIT ?2",
+            (id, LATEST_REFUSALS),
+            record_entry,
+        )?;
+        Ok(TeamView {
+            participants,
+            mail,
+            open_turns,
+            refusals,
         })
     }
 
-    /// Every team, in the order they were founded.
+    /// Every team, closed ones included, in the order they were founded.
     ///
     /// # Errors
     ///
@@ -387,13 +555,14 @@ impl Store {
     pub fn teams(&self) -> Result<Vec<Team>, StoreError> {
         all(
             &self.conn,
-            "SELECT id, name, score FROM team ORDER BY id",
+            "SELECT id, name, score, closed_at IS NOT NULL FROM team ORDER BY id",
             [],
             |row| {
                 Ok(Team {
                     id: TeamId::new(codec::id(row.get(0)?)?),
                     name: row.get(1)?,
                     score: row.get(2)?,
+                    closed: row.get(3)?,
                 })
             },
         )
@@ -470,7 +639,7 @@ impl Store {
         })
     }
 
-    /// The mail pending for the Human in every team, oldest first. It is read through the
+    /// The mail pending for the Human in every open team, oldest first. It is read through the
     /// index of pending mail, and changes nothing.
     ///
     /// # Errors
@@ -481,7 +650,7 @@ impl Store {
                      FROM participant h
                      JOIN mail m ON m.recipient = h.id AND m.state = 'recorded'
                      JOIN participant s ON s.id = m.sender
-                     JOIN team t ON t.id = h.team
+                     JOIN team t ON t.id = h.team AND t.closed_at IS NULL
                      WHERE h.kind = ?1 ORDER BY m.id";
         let human = codec::kind_to_sql(ParticipantKind::Human);
         all(&self.conn, query, [human], |row| {
@@ -495,13 +664,15 @@ impl Store {
         })
     }
 
-    /// The Human's participant in each team, in the order the teams were founded.
+    /// The Human's participant in each team, closed ones included, in the order the teams were
+    /// founded.
     ///
     /// # Errors
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn human_memberships(&self) -> Result<Vec<Membership>, StoreError> {
-        let query = "SELECT t.id, t.name, p.id FROM team t JOIN participant p ON p.team = t.id
+        let query = "SELECT t.id, t.name, p.id, t.closed_at IS NOT NULL
+                     FROM team t JOIN participant p ON p.team = t.id
                      WHERE p.kind = ?1 ORDER BY t.id";
         let human = codec::kind_to_sql(ParticipantKind::Human);
         all(&self.conn, query, [human], membership)
@@ -513,7 +684,8 @@ impl Store {
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn worker_by_credential(&self, hash: &[u8; 32]) -> Result<Option<Membership>, StoreError> {
-        let query = "SELECT t.id, t.name, p.id FROM participant p JOIN team t ON p.team = t.id
+        let query = "SELECT t.id, t.name, p.id, t.closed_at IS NOT NULL
+                     FROM participant p JOIN team t ON p.team = t.id
                      WHERE p.credential_hash = ?1 AND p.kind = ?2";
         let worker = codec::kind_to_sql(ParticipantKind::Worker);
         first(&self.conn, query, (&hash[..], worker), membership)

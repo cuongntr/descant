@@ -11,10 +11,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use descant_protocol::{
-    Authenticated, Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Hello,
-    HelloResult, Inbox, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request,
-    Response, SendArgs, SendResult, StartArgs, StartResult, StateDir, StopArgs, StopResult,
-    Stopping, UnsafeState,
+    Authenticated, Call, CloseArgs, CloseResult, Credential, DaemonStatus, FoundArgs, FoundResult,
+    Health, Hello, HelloResult, Inbox, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION,
+    Refusal, Request, Response, SendArgs, SendResult, StartArgs, StartResult, StateDir, Status,
+    StopArgs, StopResult, Stopping, UnsafeState,
 };
 use serde::de::DeserializeOwned;
 
@@ -181,8 +181,33 @@ impl Client {
     /// # Errors
     ///
     /// [`ClientError`] as the daemon refuses or the connection fails.
-    pub fn status(&mut self, credential: &Credential) -> Result<DaemonStatus, ClientError> {
+    pub fn daemon_status(&mut self, credential: &Credential) -> Result<DaemonStatus, ClientError> {
         self.call(Call::DaemonStatus(authenticated(credential, NoArgs {})))
+    }
+
+    /// `status`: each team's participants, open mail, latest refusals and waiting view.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn status(&mut self, credential: &Credential) -> Result<Status, ClientError> {
+        self.call(Call::Status(authenticated(credential, NoArgs {})))
+    }
+
+    /// `team.close`.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn close(
+        &mut self,
+        credential: &Credential,
+        team: &str,
+    ) -> Result<CloseResult, ClientError> {
+        let args = CloseArgs {
+            team: team.to_owned(),
+        };
+        self.call(Call::TeamClose(authenticated(credential, args)))
     }
 
     /// `health`.

@@ -1,22 +1,31 @@
-//! Upgrading the file (FEAT-002/WP-003, AC-017): a file at version 1, the fixture a release at
-//! that version would have written, is backed up and brought to a test-only version 2 in one
-//! transaction; a file newer than the binary is refused. No earlier release exists, so this
-//! shows the mechanism, not a real upgrade.
+//! Upgrading the file (FEAT-002/WP-003, AC-017): a file at version 1, the fixture release
+//! v0.0.0 would have written, is backed up and brought to the shipped version (WP-014's
+//! migration 2), and to a test-only version past it, in one transaction; a file newer than the
+//! binary is refused.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use descant_store::{Schema, Store, StoreError, Upgrade};
+use descant_store::{Schema, Store, StoreError, Upgrade, VERSION};
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-/// Version 2, as a later release could add it: a table, and a column on an existing one.
-const VERSION_2: &str = "CREATE TABLE test_v2 (id INTEGER PRIMARY KEY) STRICT;
+/// The version past the shipped ones, as a later release could add it: a table, and a column
+/// on an existing one.
+const ONE_MORE: &str = "CREATE TABLE test_v2 (id INTEGER PRIMARY KEY) STRICT;
                          ALTER TABLE team ADD COLUMN test_note TEXT;";
 
-fn version_2() -> Schema {
-    Schema::with_test_migration(VERSION_2.to_owned())
+fn one_more() -> Schema {
+    Schema::with_test_migration(ONE_MORE.to_owned())
+}
+
+/// The upgrade from version `from` to the version past the shipped ones.
+fn to_one_more(from: i64) -> Upgrade {
+    Upgrade {
+        from,
+        to: VERSION + 1,
+    }
 }
 
 /// The fixture at version 1, in WAL mode as the store keeps it.
@@ -79,15 +88,15 @@ fn has_table(path: &Path, table: &str) -> bool {
 }
 
 #[test]
-fn a_file_at_version_1_is_backed_up_then_brought_to_version_2() {
+fn a_file_at_version_1_is_backed_up_then_brought_past_the_shipped_version() {
     let dir = tempfile::tempdir().unwrap();
     let path = version_1(dir.path());
     let before = rows(&path);
     assert_eq!(before["mail"].len(), 3, "the fixture holds its rows");
 
     assert_eq!(
-        Store::upgrade(&path, &version_2()).unwrap(),
-        Some(Upgrade { from: 1, to: 2 })
+        Store::upgrade(&path, &one_more()).unwrap(),
+        Some(to_one_more(1))
     );
     let backup = dir.path().join("descant.db.v1.bak");
     Store::back_up(&path, &backup).unwrap();
@@ -98,7 +107,7 @@ fn a_file_at_version_1_is_backed_up_then_brought_to_version_2() {
     assert_eq!(rows(&backup), before, "the backup holds version 1 whole");
     assert_eq!(rows(&path), before, "backing up changes nothing");
 
-    let store = Store::open_with(&path, &version_2()).unwrap();
+    let store = Store::open_with(&path, &one_more()).unwrap();
     let teams = store.teams().unwrap();
     assert_eq!(teams[0].name, "lead-peer");
     assert_eq!(store.human_mail().unwrap().len(), 1);
@@ -107,24 +116,51 @@ fn a_file_at_version_1_is_backed_up_then_brought_to_version_2() {
     let mut after = rows(&path);
     after.get_mut("meta").unwrap()[0][1] = Value::Integer(1);
     assert_eq!(after, before, "every row of version 1 is kept");
-    assert_eq!(Store::upgrade(&path, &version_2()).unwrap(), None);
+    assert_eq!(Store::upgrade(&path, &one_more()).unwrap(), None);
 
-    // The backup is still version 1, and the binary of version 1 refuses the upgraded file.
+    // The backup is still version 1, and the shipped binary refuses the upgraded file.
     assert_eq!(
-        Store::upgrade(&backup, &version_2()).unwrap(),
-        Some(Upgrade { from: 1, to: 2 })
+        Store::upgrade(&backup, &one_more()).unwrap(),
+        Some(to_one_more(1))
     );
     assert!(matches!(
         Store::open(&path),
         Err(StoreError::NewerDatabase {
-            found: 2,
-            supported: 1
-        })
+            found,
+            supported: VERSION
+        }) if found == VERSION + 1
     ));
     assert!(matches!(
         Store::upgrade(&path, &Schema::shipped()),
         Err(StoreError::NewerDatabase { .. })
     ));
+}
+
+/// The shipped migration 2 (WP-014) keeps every row of version 1, and leaves every team open and
+/// no worker with a reason to have stopped.
+#[test]
+fn a_file_at_version_1_is_brought_to_the_shipped_version_with_its_teams_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = version_1(dir.path());
+    let before = rows(&path);
+    assert_eq!(
+        Store::upgrade(&path, &Schema::shipped()).unwrap(),
+        Some(Upgrade {
+            from: 1,
+            to: VERSION
+        })
+    );
+    let store = Store::open(&path).unwrap();
+    let teams = store.teams().unwrap();
+    assert!(teams.iter().all(|team| !team.closed), "{teams:?}");
+    assert!(store.human_memberships().unwrap().iter().all(|m| !m.closed));
+    assert_eq!(store.human_mail().unwrap().len(), 1);
+    let view = store.team_view(teams[0].id).unwrap();
+    assert!(view.participants.iter().all(|p| p.stopped_why.is_none()));
+    drop(store);
+    let mut after = rows(&path);
+    after.get_mut("meta").unwrap()[0][1] = Value::Integer(1);
+    assert_eq!(after, before, "every row of version 1 is kept");
 }
 
 /// The migrations run in one transaction: one that fails leaves the file at version 1, as it
@@ -147,7 +183,7 @@ fn a_migration_that_fails_leaves_the_file_as_it_was() {
     assert!(!has_table(&path, "test_v2"));
     assert_eq!(
         Store::upgrade(&path, &failing).unwrap(),
-        Some(Upgrade { from: 1, to: 2 })
+        Some(to_one_more(1))
     );
 }
 
@@ -197,8 +233,8 @@ fn a_new_or_current_file_needs_no_upgrade() {
     drop(Store::open(&path).unwrap());
     assert_eq!(Store::upgrade(&path, &Schema::shipped()).unwrap(), None);
     assert_eq!(
-        Store::upgrade(&path, &version_2()).unwrap(),
-        Some(Upgrade { from: 1, to: 2 })
+        Store::upgrade(&path, &one_more()).unwrap(),
+        Some(to_one_more(VERSION))
     );
 }
 
@@ -222,8 +258,8 @@ fn checking_and_copying_a_file_puts_nothing_beside_it() {
     assert_eq!(listed(), ["descant.db"]);
     let before = std::fs::read(&path).unwrap();
     assert_eq!(
-        Store::upgrade(&path, &version_2()).unwrap(),
-        Some(Upgrade { from: 1, to: 2 })
+        Store::upgrade(&path, &one_more()).unwrap(),
+        Some(to_one_more(VERSION))
     );
     Store::back_up(&path, &dir.path().join("copy.bak")).unwrap();
     assert_eq!(listed(), ["descant.db"]);

@@ -105,13 +105,7 @@ fn fixture(name: &str) -> String {
 
 /// Starts a worker for `role` as the Human, and gives its credential file.
 fn start(home: &Home, role: &str) -> (u64, PathBuf) {
-    let said = home.ok(&["start", role]);
-    let id: u64 = said
-        .trim()
-        .strip_prefix("participant ")
-        .unwrap()
-        .parse()
-        .unwrap();
+    let id = home.start(&[role]);
     (id, home.state.join(format!("workers/{id}.credential")))
 }
 
