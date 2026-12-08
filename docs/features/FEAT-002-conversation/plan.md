@@ -2,7 +2,7 @@
 type: plan
 status: active
 owner: Repository owner
-summary: Phase 1 core in twenty-four work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
+summary: Phase 1 core in twenty-five work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
 feature: FEAT-002
 review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
@@ -217,6 +217,14 @@ in the mail package; check 3 in the release package; check 4 in the pi package.
 - reads: design.md#workers
 - depends: WP-009
 - risk: integration
+
+### WP-025 — A worker inherits nothing of a newer Claude Code session
+
+- outcome: a worker started from a Claude Code 2.1.339 session does not inherit `CLAUDE_AGENT_SDK_VERSION`, `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` or `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING`, which that version sets for the processes it runs and 2.1.337 did not
+- acceptance: `a_worker_inherits_nothing_of_a_claude_code_session` passes when the tests run inside a Claude Code 2.1.339 session with no variable removed by hand (it failed there on 2026-12-08); `cargo xtask verify` passes without `env -u`
+- reads: design.md#workers
+- depends: WP-020
+- risk: none
 
 ## Risks
 

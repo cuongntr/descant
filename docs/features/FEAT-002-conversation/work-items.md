@@ -30,7 +30,8 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-013 | done | ee4b87f tree 346eb799: xtask verify passed (342 Rust, 8 extension tests); 5 real pi tests passed; independent check SEND BACK (spec-error), 5 findings fixed in ee4b87f; AC-003/005/006/010/011/019/024/025 pi, pi-Claude exchange, early check 4. |
 | WP-014 | done | done — 3e63239 — full verification pass at tree 3ba6785d (364 Rust, 8 extension) — check: PASS by a fresh Claude subagent in round 2 after SEND BACK x1 (spec-error) — 13 planted bugs caught |
 | WP-024 | todo |  |
-| WP-018 | todo |  |
+| WP-018 | doing |  |
 | WP-015 | todo |  |
 | WP-016 | todo |  |
 | WP-021 | done | done — e2df624 — verify pass 264/0 — reaped-zombie unit test seen failing before the fix — supervise test 50/50 |
+| WP-025 | doing |  |
