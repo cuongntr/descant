@@ -37,4 +37,4 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-025 | done | done — 80da31c — verify pass 364/0 at tree 6af71f26 without env -u — test seen failing before the fix |
 | WP-026 | done | done — 8f466d6 — verify pass 377/0 at tree fcea8c30 (with WP-018) — 7 planted bugs caught — check: PASS by a fresh Claude subagent in round 2 after SEND BACK x1 (code-error) |
 | WP-027 | done | done — 1c5c0fd — verify pass at tree 162bea53 — 4 planted bugs caught — no independent check (risk none) |
-| WP-028 | doing |  |
+| WP-028 | done | done — 2446ee8 — verify pass at tree 90d57275 — 2 planted bugs caught — check: SEND BACK x1 (code-error: schema not committed), fixed by committing it |

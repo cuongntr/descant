@@ -506,3 +506,13 @@ ACCEPTANCE: retry_pause unit test (0, 0, 2, 4 ... 256, 300 s; u32::MAX capped); 
 PLANTED: 4 bugs (no pause, no reset, pause never woken, no doubling), all caught
 CHECK: not run (risk none)
 ```
+
+```text
+ITEM: FEAT-002/WP-028
+COMMIT: f4d0158, 2446ee8
+TREE: 90d572752e4f93e753c0e28733f848c62acf45d3
+RAN: cargo xtask verify - pass on the working tree whose content is this tree (the schema was then uncommitted; 2446ee8 commits it unchanged)
+ACCEPTANCE: protocol 2: a hello of 1 and of 999 refused with version_mismatch (cli daemon test); health tests at protocol 2; pi generated PROTOCOL_VERSION = 2 and its build test made version-independent; status shows codex for the unnamed worker started again after config.toml changed (workers a_worker_runs_the_agent_and_model_the_human_named_at_its_start)
+PLANTED: agent not kept, protocol left at 1 - both caught
+CHECK: fresh Claude subagent: SEND BACK x1 (code-error: schema left out of the commit), fixed in 2446ee8 by committing that one file; noted, not changed: a worker whose first start never succeeded keeps the agent add_worker wrote; the writer step holding set_process, set_agent and the record is not one transaction (as before)
+```
