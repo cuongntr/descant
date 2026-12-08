@@ -365,7 +365,7 @@ fn record(
         "---\ntype: research\nstatus: active\nowner: Repository owner\nsummary: FEAT-002's exit \
          suite on {date}: every criterion a script drives, with the real agents, {verdict}.\n\
          ---\n\n# Exit suite — FEAT-002\n\n\
-         Written by `cargo xtask exit` (WP-016). Run on {date} at commit `{commit}`, tree \
+         Written by `cargo xtask exit` (FEAT-002/WP-016). Run on {date} at commit `{commit}`, tree \
          `{tree}`{dirty}.\n\n\
          Agents: Claude Code `{claude}`, Codex `{codex}`, pi `{pi}`.\n\n\
          `cargo xtask verify`, without the real agents: **{verify_result}**.\n",

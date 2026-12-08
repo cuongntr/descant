@@ -2,12 +2,12 @@
 type: research
 status: active
 owner: Repository owner
-summary: FEAT-002's exit suite on 2026-12-09: every criterion a script drives, with the real agents, all passed.
+summary: FEAT-002's exit suite on 2026-12-09: every criterion a script drives, with the real agents, and the release install check at v0.0.1, all passed.
 ---
 
 # Exit suite — FEAT-002
 
-Written by `cargo xtask exit` (WP-016). Run on 2026-12-09 at commit `eb55f2f`, tree `39eb862e6fc348f69a514cc3bfd26221df2051d9`.
+Written by `cargo xtask exit` (FEAT-002/WP-016). Run on 2026-12-09 at commit `eb55f2f`, tree `39eb862e6fc348f69a514cc3bfd26221df2051d9`.
 
 Agents: Claude Code `2.1.339 (Claude Code)`, Codex `codex-cli 0.163.0`, pi `1.8.0`.
 
@@ -67,7 +67,7 @@ Agents: Claude Code `2.1.339 (Claude Code)`, Codex `codex-cli 0.163.0`, pi `1.8.
 | AC-023 | daemon/real_journeys, cli/score | passed |
 | AC-024 | daemon/real_claude_code, daemon/real_codex, daemon/real_pi | passed |
 | AC-025 | daemon/real_claude_code, daemon/real_codex, daemon/real_pi | passed |
-| AC-020 | the release workflow's install check, on a tag | recorded below, when run |
+| AC-020 | the release workflow's install check, on a tag | passed (below) |
 
 ## Test targets
 
@@ -161,3 +161,20 @@ test a_real_pi_worker_is_given_descants_tools_and_starts_no_sub_agent ... ok
 test a_real_pi_worker_creates_a_file_only_when_its_role_allows_it ... ok
 test a_real_pi_worker_is_refused_with_the_clis_codes ... ok
 ```
+
+## The release install check (AC-020)
+
+Tag `v0.0.1` at commit `8aabb22`, the release workflow's run
+[48150072416](https://github.com/cuongntr/descant/actions/runs/48150072416), on 2026-12-08 (UTC).
+
+| Job | Result |
+|---|---|
+| build-local-artifacts: x86_64 Linux, aarch64 Linux, aarch64 macOS | passed |
+| install-check, ubuntu-24.04 (containers ubuntu:22.04, ubuntu:24.04, debian:12, fedora:42) | passed |
+| install-check, ubuntu-24.04-arm (the same containers) | passed |
+| install-check, macos-15 (a fresh HOME, the system PATH only) | passed on the second attempt |
+| host (the draft release) | passed |
+
+The first attempt's macOS job was given no runner within fifteen minutes and was cancelled
+before any step ran; run again with `gh run rerun --failed`, it passed. The release is a draft
+with the three archives, the shell installer and their checksums.
