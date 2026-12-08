@@ -2,7 +2,7 @@
 type: plan
 status: active
 owner: Repository owner
-summary: Phase 1 core in twenty-six work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
+summary: Phase 1 core in twenty-eight work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
 feature: FEAT-002
 review: FAIL by Codex (GPT-6, fifth independent review) at b0cfbbe; findings fixed in 0996186, not reviewed again; accepted by the owner on 2026-12-03
 ---
@@ -233,6 +233,22 @@ in the mail package; check 3 in the release package; check 4 in the pi package.
 - reads: design.md#scores, design.md#control-methods, design.md#data-model-and-migration
 - depends: WP-014
 - risk: data
+
+### WP-027 — A worker whose turns keep ending unfinished is offered its mail again after a pause
+
+- outcome: after a turn its agent reports unfinished, the next batch to that worker is offered at once the first time, then after a pause that doubles from 2 seconds up to 5 minutes for each further unfinished turn in a row, and at once again after a completed turn; found on 2026-12-08, when pi at its provider's usage limit failed 479 turns in 10 minutes (owner, 2026-12-08)
+- acceptance: a stand-in whose every turn fails is offered its batch a bounded number of times in a given time, and still again; a completed turn ends the pause; mail sent during a pause waits for it; the pause is a unit-tested function of the failures in a row; design 'Mail lifecycle' or 'Workers' states the rule
+- reads: design.md#workers, design.md#waiting-view
+- depends: WP-019
+- risk: none
+
+### WP-028 — Protocol 2, and `status` shows the agent a worker last ran
+
+- outcome: the control channel's version is 2, since `view` and `start`'s `agent` and `model` were added, so a daemon older than its CLI refuses with `version_mismatch` instead of dropping `--agent`; and a worker's agent on its participant row is the one its latest start ran, so `status` and `view` show it after `config.toml` changed
+- acceptance: a client and daemon of protocol 2 talk, a client of 1 is refused; the pi extension's generated version is 2; a worker started again after `config.toml` names another agent shows that agent in `status`
+- reads: design.md#contracts, design.md#control-methods
+- depends: WP-026, WP-018
+- risk: contract
 
 ## Risks
 
