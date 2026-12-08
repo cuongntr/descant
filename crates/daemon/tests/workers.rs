@@ -326,7 +326,7 @@ fn agent_of(args: &str) -> &'static str {
 #[test]
 fn a_worker_runs_the_agent_and_model_the_human_named_at_its_start() {
     let world = World::new();
-    plan_roles(&world.state, &[("peer", "silent")]);
+    plan_roles(&world.state, &[("peer", "pi:silent")]);
     let daemon = Daemon::start(&world.state);
     let mut c = daemon.connect();
     let human = Human::found(&mut c, &daemon, "crew", &world.project);
@@ -336,18 +336,18 @@ fn a_worker_runs_the_agent_and_model_the_human_named_at_its_start() {
         &mut c,
         json!({"role": "peer", "agent": "codex", "model": "completed"}),
     );
-    let pi = start(
+    let claude = start(
         &mut c,
-        json!({"role": "peer", "agent": "pi", "model": "completed"}),
+        json!({"role": "peer", "agent": "claude-code", "model": "completed"}),
     );
-    // A model alone is for the agent `config.toml` sets: Claude Code here.
-    let claude = start(&mut c, json!({"role": "peer", "model": "completed"}));
+    // A model alone is for the agent `config.toml` sets: pi here.
+    let pi = start(&mut c, json!({"role": "peer", "model": "completed"}));
     let configured = human.start(&mut c, "peer");
     let expected = [
         (codex, "codex"),
-        (pi, "pi"),
         (claude, "claude-code"),
-        (configured, "claude-code"),
+        (pi, "pi"),
+        (configured, "pi"),
     ];
     let check = |expected: &[(u64, &str)]| {
         for &(worker, agent) in expected {
@@ -359,7 +359,7 @@ fn a_worker_runs_the_agent_and_model_the_human_named_at_its_start() {
     let (_, _, args) = wait_started(&world.state, pi);
     assert!(args.contains("--model completed"), "{args}");
     // Each named model is played: the mail is acknowledged; the configured worker stays silent.
-    for (n, worker) in [codex, pi, claude].into_iter().enumerate() {
+    for (n, worker) in [codex, claude, pi].into_iter().enumerate() {
         let mail = human.send(&mut c, worker, &n.to_string(), "hello");
         world.wait_mail(mail, "acknowledged", acknowledged);
     }
@@ -371,11 +371,7 @@ fn a_worker_runs_the_agent_and_model_the_human_named_at_its_start() {
         .skip(1)
         .map(|p| p["agent"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        agents,
-        ["codex", "pi", "claude-code", "claude-code"],
-        "{status}"
-    );
+    assert_eq!(agents, ["codex", "claude-code", "pi", "pi"], "{status}");
 
     // `config.toml` now says Codex: only the worker with nothing named follows it.
     plan_roles(&world.state, &[("peer", "codex:completed")]);
@@ -389,8 +385,8 @@ fn a_worker_runs_the_agent_and_model_the_human_named_at_its_start() {
     }
     check(&[
         (codex, "codex"),
-        (pi, "pi"),
         (claude, "claude-code"),
+        (pi, "pi"),
         (configured, "codex"),
     ]);
 }
