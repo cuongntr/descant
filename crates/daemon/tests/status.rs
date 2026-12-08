@@ -556,7 +556,9 @@ fn closing_a_team_whose_score_no_longer_checks_lets_health_pass() {
 }
 
 /// AC-021: with 100,000 recorded mails, and refusals as many, `status` answers within 500 ms
-/// and a restarted daemon within 10 seconds, with the open items of AC-012 among them.
+/// and a restarted daemon within 10 seconds, with the open items of AC-012 among them. The
+/// history is of both kinds: mail to a worker, acknowledged, and mail to the Human, which no
+/// turn acknowledges in Phase 1 and so stays unread; of that, `status` gives the latest 20.
 #[test]
 fn status_and_a_restart_stay_fast_with_100000_mails() {
     let world = World::new();
@@ -571,6 +573,14 @@ fn status_and_a_restart_stay_fast_with_100000_mails() {
             team,
             ParticipantId::new(HUMAN),
             ParticipantId::new(peer),
+            100_000,
+        )
+        .unwrap();
+    store
+        .record_unread(
+            team,
+            ParticipantId::new(peer),
+            ParticipantId::new(HUMAN),
             100_000,
         )
         .unwrap();
@@ -591,7 +601,12 @@ fn status_and_a_restart_stay_fast_with_100000_mails() {
         let asked = Instant::now();
         let status = human.status(&mut c, "crew");
         took.push(asked.elapsed());
-        assert_eq!(status["mail"].as_array().unwrap().len(), 1, "{status}");
+        assert_eq!(status["mail"].as_array().unwrap().len(), 1 + 20);
+        assert_eq!(status["older_human_mail"], true);
+        assert!(
+            status.to_string().len() < 64 * 1024,
+            "the answer stays small"
+        );
         assert_eq!(status["refusals"].as_array().unwrap().len(), 20);
         assert_eq!(item_of(&status, "mail", mail).len(), 1);
     }

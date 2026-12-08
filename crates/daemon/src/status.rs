@@ -28,6 +28,7 @@ pub(crate) fn status(teams: Vec<TeamFacts>, heard: &HashMap<ParticipantId, u64>)
                     closed: true,
                     participants: Vec::new(),
                     mail: Vec::new(),
+                    older_human_mail: false,
                     refusals: Vec::new(),
                     waiting: Vec::new(),
                 },
@@ -124,6 +125,7 @@ fn open_team(
         closed: false,
         participants,
         mail: view.mail.iter().map(mail_status).collect(),
+        older_human_mail: view.older_human_mail,
         refusals: view
             .refusals
             .iter()

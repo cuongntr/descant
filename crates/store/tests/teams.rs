@@ -385,3 +385,52 @@ fn a_closed_team_takes_no_process_and_keeps_its_mail() {
     let records = store.records(team).unwrap();
     assert_eq!(records.last().unwrap().kind, RecordKind::Close);
 }
+
+/// The Human's mail stays recorded in Phase 1, so a team's view gives only its latest 20, and
+/// says that older is left out; mail to a worker is given whole.
+#[test]
+fn a_teams_view_gives_the_humans_latest_unread_mail_only() {
+    let (_dir, mut store) = store();
+    let (team, human) = store
+        .found_team("pair", "lead-peer", "", "lead", "/")
+        .unwrap();
+    let peer = store
+        .add_worker(team, "peer", "claude-code", human, "none")
+        .unwrap();
+    let send = |store: &mut Store, from: ParticipantId, to: ParticipantId, client: String| {
+        let mail = NewMail {
+            team,
+            sender: from,
+            recipient: to,
+            client_id: ClientId::new(client),
+            body: Body::new("x"),
+        };
+        match store.send(&mail).unwrap() {
+            Sent::Recorded(id) | Sent::Repeated(id) => id,
+        }
+    };
+    let mut to_human = Vec::new();
+    for n in 0..20 {
+        to_human.push(send(&mut store, peer, human, format!("h{n}")));
+    }
+    let view = store.team_view(team).unwrap();
+    assert_eq!(view.mail.len(), 20);
+    assert!(!view.older_human_mail);
+
+    for n in 20..25 {
+        to_human.push(send(&mut store, peer, human, format!("h{n}")));
+    }
+    for n in 0..30 {
+        send(&mut store, human, peer, format!("w{n}"));
+    }
+    let view = store.team_view(team).unwrap();
+    assert!(view.older_human_mail);
+    let shown: Vec<_> = view
+        .mail
+        .iter()
+        .filter(|m| m.recipient == human)
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(shown, to_human[5..]);
+    assert_eq!(view.mail.iter().filter(|m| m.recipient == peer).count(), 30);
+}

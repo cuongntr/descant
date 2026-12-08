@@ -489,8 +489,11 @@ teams out, apart from one line each in `status`.
 `status` (WP-014) answers, for each open team, its participants with role, kind, agent,
 isolation level, state (running, stopped, or *unconfirmed*: a stop that failed with something
 of the worker maybe still running) and starter; each mail not yet acknowledged with sender,
-recipient, state and redelivered mark, without its text; the latest 20 refusals with their
-code; and the [waiting view](#waiting-view). `start` answers with the worker's isolation
+recipient, state and redelivered mark, without its text, except that of the mail to the Human,
+which no turn acknowledges in Phase 1 and so accumulates, only the latest 20 are given, with
+whether older is left out (`inbox` shows it all); the latest 20 refusals with their code; and
+the [waiting view](#waiting-view) of those. Which workers run is read in the same step on the
+writer's thread as the store, so a stop cannot fall between the two reads. `start` answers with the worker's isolation
 level, and `descant start` states that level `none` prevents no write anywhere the Human can
 write (AC-014).
 
@@ -550,7 +553,9 @@ isolation level), `mail` (sender, recipient, body, client id unique per sender, 
 redelivered), `turn` (participant, the agent's turn id, state), `delivery` (mail, turn, outcome),
 `record` (append-only team record: refusals, starts, stops), `meta` (schema version). Mail bodies
 are stored, never logged. The indexes the waiting view and status read cover open states only,
-so they do not grow with history (REQ-036); the one index over all mail is the unique sender and
+and each is read per recipient or with a limit, so the time does not grow with history
+(REQ-036): the Human's mail, which stays recorded in Phase 1, is read latest first with a
+limit, and a team's refusals through their own partial index; the one index over all mail is the unique sender and
 client identifier, which a send looks up.
 
 The first migration creates version 1. The second (WP-014; owner, 2026-12-08: a new migration

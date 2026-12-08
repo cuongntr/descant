@@ -108,6 +108,10 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
         }
     }
 
+    if team.older_human_mail {
+        out.push_str("    and older mail to you, unread: `descant inbox` shows it all\n");
+    }
+
     if team.waiting.is_empty() {
         out.push_str("  waiting: nothing\n");
     } else {
@@ -149,6 +153,7 @@ mod tests {
             name: "council".into(),
             score: "council".into(),
             closed: false,
+            older_human_mail: false,
             participants: vec![
                 ParticipantStatus {
                     participant: 1,
@@ -193,6 +198,7 @@ mod tests {
             name: "old".into(),
             score: "slp".into(),
             closed: true,
+            older_human_mail: false,
             participants: Vec::new(),
             mail: Vec::new(),
             refusals: Vec::new(),

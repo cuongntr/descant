@@ -181,7 +181,8 @@ pub(crate) fn status(state: &StateDir) -> Result<(), String> {
         println!("teams: none");
     }
     for team in status.teams {
-        println!("team {} (score {})", team.name, team.score);
+        let closed = if team.closed { ", closed" } else { "" };
+        println!("team {} (score {}{closed})", team.name, team.score);
     }
     Ok(())
 }

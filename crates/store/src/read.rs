@@ -82,8 +82,11 @@ pub struct OpenMail {
 pub struct TeamView {
     /// Every participant, in the order they joined.
     pub participants: Vec<Participant>,
-    /// Every mail not yet acknowledged, oldest first.
+    /// Every mail not yet acknowledged, oldest first; of the mail to the Human, which no turn
+    /// acknowledges in Phase 1, only the latest [`LATEST_HUMAN_MAIL`].
     pub mail: Vec<OpenMail>,
+    /// Whether older mail to the Human, unread, is left out; `inbox` shows it all.
+    pub older_human_mail: bool,
     /// Each open turn, with its worker.
     pub open_turns: Vec<(ParticipantId, TurnId)>,
     /// The latest refusals, of calls and of agents' tools, newest first.
@@ -92,6 +95,9 @@ pub struct TeamView {
 
 /// How many refusals `status` shows for a team.
 pub const LATEST_REFUSALS: u32 = 20;
+
+/// How many of the Human's unread mails `status` shows for a team.
+pub const LATEST_HUMAN_MAIL: u32 = 20;
 
 /// A worker as the store holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,13 +508,38 @@ impl Store {
                 redelivered: row.get(3)?,
             })
         };
-        let mut mail = all(
-            &self.conn,
-            "SELECT m.id, m.sender, m.recipient, m.redelivered FROM participant p
-             JOIN mail m ON m.recipient = p.id AND m.state = 'recorded' WHERE p.team = ?1",
-            [id],
-            |row| open_mail(row, OpenState::Recorded),
-        )?;
+        // Mail to a worker waits until it is offered, read for each worker through the index
+        // of pending mail; mail to the Human stays recorded for good in Phase 1, so only its
+        // latest is read, and whether there is older.
+        let mut mail = Vec::new();
+        for worker in participants
+            .iter()
+            .filter(|p| p.kind == ParticipantKind::Worker)
+        {
+            mail.extend(all(
+                &self.conn,
+                "SELECT id, sender, recipient, redelivered FROM mail
+                 WHERE recipient = ?1 AND state = 'recorded'",
+                [sql(worker.id.get())?],
+                |row| open_mail(row, OpenState::Recorded),
+            )?);
+        }
+        let mut older_human_mail = false;
+        if let Some(human) = participants
+            .iter()
+            .find(|p| p.kind == ParticipantKind::Human)
+        {
+            let mut latest = all(
+                &self.conn,
+                "SELECT id, sender, recipient, redelivered FROM mail
+                 WHERE recipient = ?1 AND state = 'recorded' ORDER BY id DESC LIMIT ?2",
+                (sql(human.id.get())?, LATEST_HUMAN_MAIL + 1),
+                |row| open_mail(row, OpenState::Recorded),
+            )?;
+            older_human_mail = latest.len() > LATEST_HUMAN_MAIL as usize;
+            latest.truncate(LATEST_HUMAN_MAIL as usize);
+            mail.extend(latest);
+        }
         let open_turns = all(
             &self.conn,
             "SELECT t.participant, t.id FROM participant p
@@ -533,7 +564,8 @@ impl Store {
         mail.sort_by_key(|m| m.id);
         let refusals = all(
             &self.conn,
-            "SELECT participant, kind, detail, at FROM record
+            // Named: without it SQLite takes `record_team` and sorts every entry of the team.
+            "SELECT participant, kind, detail, at FROM record INDEXED BY record_refusal
              WHERE team = ?1 AND kind IN ('refusal', 'permission_denied')
              ORDER BY id DESC LIMIT ?2",
             (id, LATEST_REFUSALS),
@@ -542,6 +574,7 @@ impl Store {
         Ok(TeamView {
             participants,
             mail,
+            older_human_mail,
             open_turns,
             refusals,
         })

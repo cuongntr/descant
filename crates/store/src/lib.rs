@@ -26,8 +26,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
 pub use read::{
-    Delivery, DeliveryOutcome, HumanMail, LATEST_REFUSALS, OfferedMail, OpenMail, OpenState,
-    Participant, RecordEntry, Team, TeamView, Worker,
+    Delivery, DeliveryOutcome, HumanMail, LATEST_HUMAN_MAIL, LATEST_REFUSALS, OfferedMail,
+    OpenMail, OpenState, Participant, RecordEntry, Team, TeamView, Worker,
 };
 pub use schema::{Schema, Upgrade, VERSION};
 
@@ -511,6 +511,40 @@ impl Store {
                 "INSERT INTO record (team, participant, kind, detail)
                  VALUES (?1, ?2, 'refusal', 'route_not_allowed: send: history')",
                 (team, sender),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Writes `count` mails from `sender` to `recipient`, all recorded and never offered, as
+    /// the Human's mail stays in Phase 1, in one transaction: for the same tests as
+    /// [`Store::record_history`]. Only in a build with the `test-hooks` feature.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn record_unread(
+        &mut self,
+        team: TeamId,
+        sender: ParticipantId,
+        recipient: ParticipantId,
+        count: u32,
+    ) -> Result<(), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for n in 0..count {
+            tx.execute(
+                "INSERT INTO mail (team, sender, recipient, client_id, body, state, turn,
+                                   redelivered)
+                 VALUES (?1, ?2, ?3, ?4, 'unread', 'recorded', NULL, 0)",
+                (
+                    codec::sql(team.get())?,
+                    codec::sql(sender.get())?,
+                    codec::sql(recipient.get())?,
+                    format!("unread-{n}"),
+                ),
             )?;
         }
         tx.commit()?;

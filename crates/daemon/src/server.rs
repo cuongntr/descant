@@ -245,9 +245,16 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
 async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
     let human = shared.human;
     let stop = matches!(call, Call::DaemonStop(_));
-    let Some(served) = shared
+    let workers = Arc::clone(&shared.workers);
+    let Some((served, heard)) = shared
         .writer
-        .run(move |store| calls::serve(store, &human, id, &call))
+        .run(move |store| {
+            let served = calls::serve(store, &human, id, &call);
+            // Which workers run, read in the same writer step as the store: a stop is written
+            // before its worker is let go, so the two cannot disagree.
+            let heard = matches!(served, Served::Status(..)).then(|| workers.heard());
+            (served, heard)
+        })
         .await
     else {
         return (
@@ -266,7 +273,7 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
             response
         }
         Served::Status(id, teams) => {
-            let heard = shared.workers.heard();
+            let heard = heard.unwrap_or_default();
             Response::result(id, &status::status(teams, &heard))
         }
         Served::Close {

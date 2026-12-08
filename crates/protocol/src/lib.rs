@@ -270,8 +270,12 @@ pub struct TeamStatus {
     pub closed: bool,
     /// Its participants, in the order they joined.
     pub participants: Vec<ParticipantStatus>,
-    /// Its mail not yet acknowledged, oldest first, without its text.
+    /// Its mail not yet acknowledged, oldest first, without its text; of the mail to the
+    /// Human, which no turn acknowledges in Phase 1, only the latest 20.
     pub mail: Vec<MailStatus>,
+    /// Whether older unread mail to the Human is left out of `mail` and `waiting`; `inbox`
+    /// shows it all.
+    pub older_human_mail: bool,
     /// Its latest refusals, newest first: calls refused, and tools an agent was refused.
     pub refusals: Vec<RefusalEntry>,
     /// What waits, why, and who must act.
@@ -507,6 +511,8 @@ pub struct TeamSummary {
     pub name: String,
     /// The score it was founded from.
     pub score: String,
+    /// Whether it was closed.
+    pub closed: bool,
 }
 
 /// The result of `health`. Whatever it reports as a [`Problem`] makes `descant health` exit

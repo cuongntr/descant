@@ -130,6 +130,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
                         .map(|t| TeamSummary {
                             name: t.name,
                             score: t.score,
+                            closed: t.closed,
                         })
                         .collect(),
                 },
