@@ -1,15 +1,16 @@
-//! `status` (FEAT-002 design, "Control methods" and "Waiting view"): what the store holds of each
-//! open team, with what only the daemon knows of its workers (whose task runs, and how long since
+//! `status` and `view` (FEAT-002 design, "Control methods" and "Waiting view"): what the store
+//! holds of each open team, with what only the daemon knows of its workers (whose task runs, and how long since
 //! each was heard from), and the waiting view `domain` computes from both.
 
 use std::collections::HashMap;
 
 use descant_domain::ids::ParticipantKind;
 use descant_domain::ids::{ParticipantId, TurnId};
+use descant_domain::mail;
 use descant_domain::waiting::{self, Facts, Party, Run, Subject, WaitingItem, WorkerFacts};
 use descant_protocol::{
-    MailState, MailStatus, ParticipantState, ParticipantStatus, RefusalEntry, Status, TeamStatus,
-    WaitingEntry,
+    MailPage, MailState, MailStatus, ParticipantState, ParticipantStatus, RefusalEntry, Status,
+    TeamStatus, WaitingEntry,
 };
 use descant_store::{OpenMail, OpenState, TeamView};
 
@@ -149,6 +150,29 @@ fn mail_status(m: &OpenMail) -> MailStatus {
             OpenState::Offered(_) => MailState::Offered,
         },
         redelivered: m.redelivered,
+    }
+}
+
+/// A page of a team's mail, every state, for `view`.
+pub(crate) fn mail_page(team: String, page: &descant_store::MailPage) -> MailPage {
+    MailPage {
+        team,
+        mails: page
+            .mails
+            .iter()
+            .map(|m| MailStatus {
+                mail: m.id.get(),
+                from: m.sender.get(),
+                to: m.recipient.get(),
+                state: match m.state {
+                    mail::MailState::Recorded => MailState::Recorded,
+                    mail::MailState::Offered(_) => MailState::Offered,
+                    mail::MailState::Acknowledged(_) => MailState::Acknowledged,
+                },
+                redelivered: m.redelivered,
+            })
+            .collect(),
+        older: page.older,
     }
 }
 

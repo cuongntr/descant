@@ -82,6 +82,11 @@ pub enum Call {
     /// view. The Human only. Answered with [`Status`].
     #[serde(rename = "status")]
     Status(Authenticated<NoArgs>),
+    /// What `status` answers, with each open team's latest mail in every state; or, given a
+    /// team and a mail, that team's mail before it. The Human only, for the terminal view.
+    /// Answered with [`View`].
+    #[serde(rename = "view")]
+    View(Authenticated<ViewArgs>),
     /// Sends a mail, as the score allows. Answered with [`SendResult`].
     #[serde(rename = "send")]
     Send(Authenticated<SendArgs>),
@@ -115,6 +120,7 @@ impl Call {
             Self::TeamFound(_) => "team.found",
             Self::TeamClose(_) => "team.close",
             Self::Status(_) => "status",
+            Self::View(_) => "view",
             Self::Send(_) => "send",
             Self::Start(_) => "start",
             Self::Stop(_) => "stop",
@@ -128,9 +134,11 @@ impl Call {
     pub fn action(&self) -> Action<'_> {
         match self {
             Self::Hello(_) => Action::Open,
-            Self::DaemonStatus(_) | Self::Health(_) | Self::Inbox(_) | Self::Status(_) => {
-                Action::Daemon(DaemonAction::Inspect)
-            }
+            Self::DaemonStatus(_)
+            | Self::Health(_)
+            | Self::Inbox(_)
+            | Self::Status(_)
+            | Self::View(_) => Action::Daemon(DaemonAction::Inspect),
             Self::TeamClose(_) => Action::Daemon(DaemonAction::CloseTeam),
             Self::DaemonStop(_) => Action::Daemon(DaemonAction::Stop),
             Self::TeamFound(_) => Action::Daemon(DaemonAction::FoundTeam),
@@ -171,6 +179,7 @@ impl Call {
             | Self::Inbox(call)
             | Self::Status(call) => call.credential.as_ref(),
             Self::TeamClose(call) => call.credential.as_ref(),
+            Self::View(call) => call.credential.as_ref(),
             Self::TeamFound(call) => call.credential.as_ref(),
             Self::Send(call) => call.credential.as_ref(),
             Self::Start(call) => call.credential.as_ref(),
@@ -316,7 +325,7 @@ pub enum ParticipantState {
     Unconfirmed,
 }
 
-/// One mail in [`TeamStatus`].
+/// One mail in [`TeamStatus`] or a [`MailPage`], without its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MailStatus {
     /// The mail's id.
@@ -325,13 +334,13 @@ pub struct MailStatus {
     pub from: u64,
     /// The recipient's participant id.
     pub to: u64,
-    /// `recorded` or `offered`.
+    /// Where it is; `status` gives only mail not yet acknowledged.
     pub state: MailState,
     /// It was offered before in a turn that did not complete.
     pub redelivered: bool,
 }
 
-/// Where a mail not yet acknowledged is.
+/// Where a mail is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MailState {
@@ -339,6 +348,42 @@ pub enum MailState {
     Recorded,
     /// Offered in the recipient's open turn.
     Offered,
+    /// The recipient's turn on it completed. Final.
+    Acknowledged,
+}
+
+/// The params of `view`: none, for every team; or a team and a mail of it, for the page of
+/// that team's mail before the mail. Both or neither.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ViewArgs {
+    /// The team whose older mail is asked for, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The mail id the page ends before: the oldest one shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+}
+
+/// The result of `view`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct View {
+    /// What `status` answers; empty when a page of one team's mail was asked for.
+    pub teams: Vec<TeamStatus>,
+    /// Each open team's latest mail, in the order the teams were founded; or the one page
+    /// asked for.
+    pub mail: Vec<MailPage>,
+}
+
+/// A page of one team's mail in [`View`], newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MailPage {
+    /// The team's name.
+    pub team: String,
+    /// At most 50 mails in every state, newest first, without their text.
+    pub mails: Vec<MailStatus>,
+    /// Whether the team has mail older than the last of `mails`: `view` with the team and that
+    /// mail's id gives the page before it.
+    pub older: bool,
 }
 
 /// One refusal in [`TeamStatus`], as the team's record holds it.

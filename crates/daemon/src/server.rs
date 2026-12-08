@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use descant_protocol::{
     Call, CloseResult, HelloResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response,
-    StartResult, StateDir, StopResult, rpc_error,
+    StartResult, StateDir, StopResult, View, rpc_error,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -252,7 +252,8 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
             let served = calls::serve(store, &human, id, &call);
             // Which workers run, read in the same writer step as the store: a stop is written
             // before its worker is let go, so the two cannot disagree.
-            let heard = matches!(served, Served::Status(..)).then(|| workers.heard());
+            let heard =
+                matches!(served, Served::Status(..) | Served::View { .. }).then(|| workers.heard());
             (served, heard)
         })
         .await
@@ -275,6 +276,11 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
         Served::Status(id, teams) => {
             let heard = heard.unwrap_or_default();
             Response::result(id, &status::status(teams, &heard))
+        }
+        Served::View { id, teams, mail } => {
+            let heard = heard.unwrap_or_default();
+            let teams = status::status(teams, &heard).teams;
+            Response::result(id, &View { teams, mail })
         }
         Served::Close {
             id,

@@ -508,6 +508,17 @@ writer's thread as the store, so a stop cannot fall between the two reads. `star
 level, and `descant start` states that level `none` prevents no write anywhere the Human can
 write (AC-014).
 
+`view` (FEAT-002/WP-018) answers what `status` answers and, for each open team in the order
+they were founded, its latest 50 mails of any state (recorded, offered, acknowledged), newest
+first, each with id, sender, recipient, state and redelivered mark, without its text, and
+whether older mail exists. Given a team and a mail id (`{team, before}`), it answers only that
+team's page: the 50 mails before that id, and whether older exists. The team is named as for
+`team.close`, so an unknown or closed one is `not_a_member`; a team without a mail id, or a
+mail id without a team, is answered with the invalid-params code. Each page is read through the
+index of each team's mail, so its time grows with no team's history. The terminal view,
+`descant view`, is its one caller: a read-only client that asks it once a second, there being
+no subscription method, and pages back with it; it refuses to run without a terminal.
+
 `health` answers the daemon's process, version and protocol, each open team with what is wrong with
 it and the fix (in Phase 1: a kept score that no longer checks), and each agent with its
 version and standing (tested, untested, breaking). An agent that is not installed is no problem;
@@ -566,8 +577,9 @@ redelivered), `turn` (participant, the agent's turn id, state), `delivery` (mail
 are stored, never logged. The indexes the waiting view and status read cover open states only,
 and each is read per recipient or with a limit, so the time does not grow with history
 (REQ-036): the Human's mail, which stays recorded in Phase 1, is read latest first with a
-limit, and a team's refusals through their own partial index; the one index over all mail is the unique sender and
-client identifier, which a send looks up.
+limit, and a team's refusals through their own partial index; the indexes over all mail are the
+unique sender and client identifier, which a send looks up, and each team's mail by id, which
+`view` reads a page of at a time, latest first with a limit.
 
 The first migration creates version 1. The second (WP-014; owner, 2026-12-08: a new migration
 rather than an edit of the first, which release v0.0.0 holds) adds `team.closed_at`, the time
@@ -575,7 +587,8 @@ the team was closed, `participant.stopped_why`, why a worker last stopped, and a
 of each team's refusals, so `status` reads the latest without scanning the record. The third
 (WP-026) adds `participant.chosen_agent` and `chosen_model`, the agent and model the Human named
 at a worker's start, both NULL for a worker that follows `config.toml`, and a model only with an
-agent. Every later binary embeds all migrations; on start it
+agent. The fourth (WP-018) adds the index of each team's mail by id, so `view` reads a page of
+it without scanning other teams' mail. Every later binary embeds all migrations; on start it
 refuses a newer database, otherwise backs up the file, shows the downgrade notice and migrates
 in one transaction. The newer-database check reads the version on a read-only connection
 before the file is opened for writing, so the database and its WAL are left exactly as they

@@ -15,7 +15,7 @@ fn fresh() -> (tempfile::TempDir, std::path::PathBuf) {
 #[test]
 fn a_new_file_is_at_the_shipped_version_in_wal_mode() {
     let (_dir, path) = fresh();
-    assert_eq!(VERSION, 3);
+    assert_eq!(VERSION, 4);
     let conn = Connection::open(&path).unwrap();
     let version: i64 = conn
         .query_row(

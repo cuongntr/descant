@@ -6,7 +6,7 @@
 use descant_domain::authorize::{Member, Membership};
 use descant_domain::batch::{MailRow, TurnRow};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, ParticipantKind, TeamId, TurnId};
-use descant_domain::mail::{Body, Mail};
+use descant_domain::mail::{Body, Mail, MailState};
 use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
 use rusqlite::{Connection, OptionalExtension, Params, Row};
@@ -92,6 +92,30 @@ pub struct TeamView {
     /// The latest refusals, of calls and of agents' tools, newest first.
     pub refusals: Vec<RecordEntry>,
 }
+
+/// One mail of a team in any state, without its text, as the terminal view lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailEntry {
+    pub id: MailId,
+    pub sender: ParticipantId,
+    pub recipient: ParticipantId,
+    /// Recorded, offered or acknowledged.
+    pub state: MailState,
+    /// It was offered before in a turn that did not complete.
+    pub redelivered: bool,
+}
+
+/// A page of a team's mail, newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailPage {
+    /// At most [`MAIL_PAGE`] mails.
+    pub mails: Vec<MailEntry>,
+    /// Whether the team has mail older than the last of `mails`.
+    pub older: bool,
+}
+
+/// How many mails a page of a team's mail holds: the terminal view's latest 50 (AC-015).
+pub const MAIL_PAGE: u32 = 50;
 
 /// How many refusals `status` shows for a team.
 pub const LATEST_REFUSALS: u32 = 20;
@@ -596,6 +620,43 @@ impl Store {
             open_turns,
             refusals,
         })
+    }
+
+    /// A page of `team`'s mail in every state, newest first: the latest [`MAIL_PAGE`], or,
+    /// with `before`, the [`MAIL_PAGE`] before that mail. Read through the index of each team's
+    /// mail, so the time it takes grows with neither this team's history nor another's.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn mail_page(&self, team: TeamId, before: Option<MailId>) -> Result<MailPage, StoreError> {
+        let before = match before {
+            Some(mail) => sql(mail.get())?,
+            None => i64::MAX,
+        };
+        // One more than a page, to learn whether there is older mail without counting it.
+        let mut mails = all(
+            &self.conn,
+            // Named, so that a query SQLite would answer by scanning every team's mail fails
+            // instead.
+            "SELECT id, sender, recipient, state, turn, redelivered FROM mail INDEXED BY mail_team
+             WHERE team = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
+            (sql(team.get())?, before, MAIL_PAGE + 1),
+            |row| {
+                let state: String = row.get(3)?;
+                let mail = codec::mail_from_sql(row.get(2)?, &state, row.get(4)?, row.get(5)?)?;
+                Ok(MailEntry {
+                    id: MailId::new(codec::id(row.get(0)?)?),
+                    sender: ParticipantId::new(codec::id(row.get(1)?)?),
+                    recipient: mail.recipient,
+                    state: mail.state,
+                    redelivered: mail.redelivered,
+                })
+            },
+        )?;
+        let older = mails.len() > MAIL_PAGE as usize;
+        mails.truncate(MAIL_PAGE as usize);
+        Ok(MailPage { mails, older })
     }
 
     /// Every team, closed ones included, in the order they were founded.

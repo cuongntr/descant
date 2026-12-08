@@ -73,6 +73,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "inbox",
         "team.close",
         "status",
+        "view",
     ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
@@ -99,6 +100,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::TeamDescribe(_)
         | Call::Inbox(_)
         | Call::TeamClose(_)
-        | Call::Status(_) => {}
+        | Call::Status(_)
+        | Call::View(_) => {}
     };
 }

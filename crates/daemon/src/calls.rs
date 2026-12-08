@@ -8,20 +8,20 @@ use descant_agents::Agent;
 use descant_domain::authorize::{
     self, Action, Allowed, Membership, Principal, Refusal, TeamAction,
 };
-use descant_domain::ids::{ClientId, ParticipantId, TeamId};
+use descant_domain::ids::{ClientId, MailId, ParticipantId, TeamId};
 use descant_domain::mail::Body;
-use descant_domain::score::{Isolation, Permissions, Score};
+use descant_domain::score::{Isolation, Permissions, RoleName, Score};
 use descant_domain::team;
 use descant_protocol::{
-    Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail,
+    Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail, MailPage,
     PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, StartArgs, Stopping,
-    TeamDescription, TeamHealth, TeamSummary, rpc_error,
+    TeamDescription, TeamHealth, TeamSummary, View, ViewArgs, rpc_error,
 };
 use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
-use crate::credential;
 use crate::workers::StartPlan;
 use crate::{config, crash_point};
+use crate::{credential, status};
 
 /// What serving a call decided, on the writer's thread. Starting and stopping a worker go
 /// on outside it, in `workers`, and are answered from there.
@@ -39,6 +39,13 @@ pub(crate) enum Served {
     Health(u64, Health),
     /// `status` of the teams: answer it once the running workers are added.
     Status(u64, Vec<TeamFacts>),
+    /// `view` of the teams: answer it, with their latest mail, once the running workers are
+    /// added.
+    View {
+        id: u64,
+        teams: Vec<TeamFacts>,
+        mail: Vec<MailPage>,
+    },
     /// A team was closed: stop these workers, then answer.
     Close {
         id: u64,
@@ -82,6 +89,7 @@ fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<S
                 status(store).map(|teams| Served::Status(id, teams))
             }
             Ok(()) if let Call::TeamClose(close) = call => close_team(store, id, &close.args.team),
+            Ok(()) if let Call::View(view_call) = call => view(store, id, &view_call.args),
             Ok(()) => daemon_call(store, id, call).map(Served::Answer),
         },
         Action::Team { team, action } => {
@@ -153,7 +161,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
                 .collect();
             Ok(Response::result(id, &Inbox { mails }))
         }
-        Call::Health(_) | Call::Status(_) | Call::TeamClose(_) => {
+        Call::Health(_) | Call::Status(_) | Call::TeamClose(_) | Call::View(_) => {
             unreachable!("served by `decide`, which hands the rest to `workers`")
         }
         Call::TeamFound(found) => found_team(store, id, &found.args),
@@ -231,6 +239,42 @@ fn status(store: &Store) -> Result<Vec<TeamFacts>, StoreError> {
             })
         })
         .collect()
+}
+
+/// `view`: what `status` reads, with each open team's latest page of mail; or, given a team and
+/// a mail id, only that team's page of mail before it, so the view can page back through a
+/// history of any length. Both or neither.
+fn view(store: &Store, id: u64, args: &ViewArgs) -> Result<Served, StoreError> {
+    match (&args.team, args.before) {
+        (None, None) => {
+            let teams = status(store)?;
+            let mut mail = Vec::new();
+            for team in store.teams()?.into_iter().filter(|team| !team.closed) {
+                let page = store.mail_page(team.id, None)?;
+                mail.push(status::mail_page(team.name, &page));
+            }
+            Ok(Served::View { id, teams, mail })
+        }
+        (Some(team), Some(before)) => {
+            // Named as `team.close` names it: an unknown or closed team is refused alike.
+            let mine = store.human_memberships()?;
+            let membership = match authorize::choose_team(Some(team), &mine) {
+                Ok(membership) => membership,
+                Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
+            };
+            let page = store.mail_page(membership.team, Some(MailId::new(before)))?;
+            let view = View {
+                teams: Vec::new(),
+                mail: vec![status::mail_page(team.clone(), &page)],
+            };
+            Ok(Served::Answer(Response::result(id, &view)))
+        }
+        (Some(_), None) | (None, Some(_)) => Ok(Served::Answer(Response::fault(
+            Some(id),
+            rpc_error::INVALID_PARAMS,
+            "`view` takes a team and a mail id, for that team's mail before the mail, or neither",
+        ))),
+    }
 }
 
 /// `team.close`: marks the team closed, so it takes no call from now on, and hands its workers
@@ -322,42 +366,7 @@ fn team_call(
             Ok(Served::Deliver(response, recipient))
         }
         (Ok(Allowed::Start(role)), Call::Start(start)) => {
-            let named = match named_agent(&start.args, by_human) {
-                Ok(named) => named,
-                Err(message) => {
-                    return answer(Response::fault(
-                        Some(id),
-                        rpc_error::INVALID_PARAMS,
-                        message,
-                    ));
-                }
-            };
-            // `config.toml` is read only for what the Human did not name.
-            let agent = match named.agent {
-                Some(agent) => agent,
-                None => match config::load() {
-                    Ok(config) => config.worker(&role).agent,
-                    Err(e) => return answer(internal(id, &e)),
-                },
-            };
-            // Kept with the worker when anything was named: a model named alone is for the
-            // agent `config.toml` sets now, whatever it says by the next start.
-            let chosen = (named.agent.is_some() || named.model.is_some()).then(|| Chosen {
-                agent: agent.name().to_owned(),
-                model: named.model,
-            });
-            let isolation = rules
-                .role(&role)
-                .map_or(Isolation::None, |role| role.isolation);
-            let worker = store.add_worker(
-                membership.team,
-                role.as_str(),
-                agent.name(),
-                chosen.as_ref(),
-                membership.participant,
-                isolation.name(),
-            )?;
-            start_plan(store, id, &rules, worker)
+            start_new(store, id, membership, by_human, &rules, &role, &start.args)
         }
         (Ok(Allowed::StartAgain(_)), Call::Start(start))
             if start.args.agent.is_some() || start.args.model.is_some() =>
@@ -394,6 +403,55 @@ fn team_call(
             unreachable!("`authorize` answers each action with its own allowance")
         }
     }
+}
+
+/// `start` of a new worker for `role`, which the score allows: with what the Human named, if
+/// anything, and otherwise what `config.toml` sets (FEAT-002/WP-026).
+fn start_new(
+    store: &mut Store,
+    id: u64,
+    membership: &Membership,
+    by_human: bool,
+    rules: &Score,
+    role: &RoleName,
+    args: &StartArgs,
+) -> Result<Served, StoreError> {
+    let named = match named_agent(args, by_human) {
+        Ok(named) => named,
+        Err(message) => {
+            return Ok(Served::Answer(Response::fault(
+                Some(id),
+                rpc_error::INVALID_PARAMS,
+                message,
+            )));
+        }
+    };
+    // `config.toml` is read only for what the Human did not name.
+    let agent = match named.agent {
+        Some(agent) => agent,
+        None => match config::load() {
+            Ok(config) => config.worker(role).agent,
+            Err(e) => return Ok(Served::Answer(internal(id, &e))),
+        },
+    };
+    // Kept with the worker when anything was named: a model named alone is for the
+    // agent `config.toml` sets now, whatever it says by the next start.
+    let chosen = (named.agent.is_some() || named.model.is_some()).then(|| Chosen {
+        agent: agent.name().to_owned(),
+        model: named.model,
+    });
+    let isolation = rules
+        .role(role)
+        .map_or(Isolation::None, |role| role.isolation);
+    let worker = store.add_worker(
+        membership.team,
+        role.as_str(),
+        agent.name(),
+        chosen.as_ref(),
+        membership.participant,
+        isolation.name(),
+    )?;
+    start_plan(store, id, rules, worker)
 }
 
 /// What the Human named for a new worker in `start` (FEAT-002/WP-026); `config.toml` decides

@@ -6,6 +6,7 @@ mod health;
 mod status;
 mod team;
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -75,6 +76,9 @@ enum Command {
     /// Show each open team: participants, mail not yet acknowledged, what waits on whom, and
     /// the latest refusals.
     Status,
+    /// Show what `status` shows in the terminal, updated each second, with each team's latest
+    /// mail in every state and older mail page by page.
+    View,
     /// Serve Descant's tools to a coding agent over stdio, as the participant whose credential
     /// is in the file. The daemon names this command in each worker's configuration.
     Mcp {
@@ -210,6 +214,7 @@ fn run(command: Command) -> Result<(), String> {
             action: TeamAction::Close { team },
         } => team::close(&state, &team),
         Command::Status => status::status(&state),
+        Command::View => view(&state),
         Command::Start {
             team,
             role,
@@ -256,6 +261,17 @@ fn run(command: Command) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Runs the terminal view. Its output must be a terminal, checked before the daemon is asked
+/// anything: a view drawn into a pipe or a file would be escape codes no one can read.
+fn view(state: &StateDir) -> Result<(), String> {
+    if !std::io::stdout().is_terminal() {
+        return Err(
+            "`descant view` needs a terminal; `descant status` prints the same facts once".into(),
+        );
+    }
+    descant_tui::run(|| daemon::as_human(state))
 }
 
 /// Prints each file's findings as `path:line:column: message (valid: ...)`, or that it is

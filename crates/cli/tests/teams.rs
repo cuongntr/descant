@@ -303,3 +303,19 @@ fn the_human_names_a_new_workers_agent_and_model() {
         common::stderr(&out)
     );
 }
+
+/// The terminal view (WP-018) needs a terminal: with its output in a pipe it draws nothing and
+/// says what to use instead, though a daemon runs with a team to show.
+#[test]
+fn the_view_refuses_without_a_terminal() {
+    let home = Home::new();
+    home.ok(&["team", "found", "lead-peer"]);
+    let out = home.descant(&["view"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+    let said = common::stderr(&out);
+    assert!(
+        said.contains("`descant view` needs a terminal") && said.contains("descant status"),
+        "{said}"
+    );
+}

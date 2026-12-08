@@ -14,7 +14,7 @@ use descant_protocol::{
     Authenticated, Call, CloseArgs, CloseResult, Credential, DaemonStatus, FoundArgs, FoundResult,
     Health, Hello, HelloResult, Inbox, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION,
     Refusal, Request, Response, SendArgs, SendResult, StartArgs, StartResult, StateDir, Status,
-    StopArgs, StopResult, Stopping, UnsafeState,
+    StopArgs, StopResult, Stopping, UnsafeState, View, ViewArgs,
 };
 use serde::de::DeserializeOwned;
 
@@ -192,6 +192,16 @@ impl Client {
     /// [`ClientError`] as the daemon refuses or the connection fails.
     pub fn status(&mut self, credential: &Credential) -> Result<Status, ClientError> {
         self.call(Call::Status(authenticated(credential, NoArgs {})))
+    }
+
+    /// `view`: what `status` gives, with each open team's latest mail in every state; or, with
+    /// a team and a mail id in `args`, that team's page of mail before it.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn view(&mut self, credential: &Credential, args: ViewArgs) -> Result<View, ClientError> {
+        self.call(Call::View(authenticated(credential, args)))
     }
 
     /// `team.close`.

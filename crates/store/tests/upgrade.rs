@@ -1,12 +1,14 @@
 //! Upgrading the file (FEAT-002/WP-003, AC-017): a file at version 1, the fixture release
 //! v0.0.0 would have written, is backed up and brought to the shipped version (WP-014's
-//! migration 2), and to a test-only version past it, in one transaction; a file newer than the
-//! binary is refused.
+//! migration 2, WP-026's migration 3 and WP-018's migration 4), and to a test-only version past
+//! it, in one transaction; a file newer than the binary is refused.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use descant_domain::ids::TurnId;
+use descant_domain::mail::MailState;
 use descant_store::{Schema, Store, StoreError, Upgrade, VERSION};
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -76,6 +78,17 @@ fn rows(path: &Path) -> BTreeMap<String, Vec<Vec<Value>>> {
         .collect()
 }
 
+fn has_index(path: &Path, index: &str) -> bool {
+    Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?1)",
+            [index],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn has_table(path: &Path, table: &str) -> bool {
     Connection::open(path)
         .unwrap()
@@ -136,9 +149,9 @@ fn a_file_at_version_1_is_backed_up_then_brought_past_the_shipped_version() {
     ));
 }
 
-/// The shipped migrations 2 (WP-014) and 3 (WP-026) keep every row of version 1, and leave every
-/// team open, no worker with a reason to have stopped, and every worker following
-/// `config.toml`.
+/// The shipped migrations 2 (WP-014), 3 (WP-026) and 4 (WP-018) keep every row of version 1,
+/// leave every team open, no worker with a reason to have stopped and every worker following
+/// `config.toml`, and let each team's mail be paged.
 #[test]
 fn a_file_at_version_1_is_brought_to_the_shipped_version_with_its_teams_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -165,7 +178,25 @@ fn a_file_at_version_1_is_brought_to_the_shipped_version_with_its_teams_open() {
         .collect();
     assert!(!workers.is_empty(), "the fixture holds workers");
     assert!(workers.iter().all(|w| w.chosen.is_none()), "{workers:?}");
+    // Migration 4 (WP-018): the team's mail, newest first, in every state, read through the
+    // index it adds.
+    let page = store.mail_page(teams[0].id, None).unwrap();
+    let mails: Vec<(u64, MailState, bool)> = page
+        .mails
+        .iter()
+        .map(|m| (m.id.get(), m.state, m.redelivered))
+        .collect();
+    assert_eq!(
+        mails,
+        [
+            (3, MailState::Recorded, false),
+            (2, MailState::Recorded, false),
+            (1, MailState::Acknowledged(TurnId::new(2)), true),
+        ]
+    );
+    assert!(!page.older);
     drop(store);
+    assert!(has_index(&path, "mail_team"));
     let mut after = rows(&path);
     after.get_mut("meta").unwrap()[0][1] = Value::Integer(1);
     assert_eq!(after, before, "every row of version 1 is kept");

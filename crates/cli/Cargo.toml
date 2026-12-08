@@ -19,6 +19,7 @@ descant-daemon = { path = "../daemon" }
 descant-mcp = { path = "../mcp" }
 descant-protocol = { path = "../protocol" }
 descant-score = { path = "../score" }
+descant-tui = { path = "../tui" }
 
 [dev-dependencies]
 # Its own tests run the binary built with the daemon's test hooks; a release build has none.

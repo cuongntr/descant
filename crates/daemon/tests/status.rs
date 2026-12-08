@@ -4,7 +4,9 @@
 //! mail or the worker, the reason and the party who must act within 60 seconds. AC-014: each
 //! worker's isolation level. AC-021: with 100,000 recorded mails, `status` answers within 500 ms
 //! and a restarted daemon within 10 seconds. A closed team takes no call, keeps its record and
-//! mail, and leaves `health` passing. The workers are the stand-ins of `common`.
+//! mail, and leaves `health` passing. `view` (FEAT-002/WP-018, AC-015) adds each open team's
+//! latest 50 mails in every state, and pages back through older ones. The workers are the
+//! stand-ins of `common`.
 
 #![allow(clippy::too_many_lines)]
 
@@ -614,4 +616,191 @@ fn status_and_a_restart_stay_fast_with_100000_mails() {
     let slowest = took.iter().max().unwrap();
     eprintln!("AC-021: restart answered in {restarted:?}; status took {took:?}");
     assert!(*slowest < Duration::from_millis(500), "{took:?}");
+}
+
+/// The ids, states and redelivered marks of a page of `view`.
+fn page_of(page: &Value) -> Vec<(u64, String, bool)> {
+    page["mails"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{page}"))
+        .iter()
+        .map(|m| {
+            (
+                m["mail"].as_u64().unwrap(),
+                m["state"].as_str().unwrap().to_owned(),
+                m["redelivered"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// AC-015: `view` gives what `status` gives, and each open team's latest 50 mails, newest
+/// first, recorded, offered and acknowledged alike, with sender, recipient and the redelivered
+/// mark; the page before the oldest shown goes back to the team's first mail, and the last page
+/// says nothing is older. Another team's mail is in neither.
+#[test]
+fn view_gives_each_teams_latest_50_mails_in_every_state_and_pages_back() {
+    let world = World::new();
+    // The first mail is offered again in a second turn, held open: offered, and redelivered.
+    let (_daemon, mut c, human, peer, first) =
+        one_worker(&world, "interrupted-before-output,completed~held", &[]);
+    human.found(&mut c, "other", &world.project);
+    human.wait_status(&mut c, "crew", Instant::now(), "offered again", |s| {
+        let row = mail_of(s, first);
+        row["state"] == "offered" && row["redelivered"] == true
+    });
+    // History: 60 acknowledged mails, another team's mail, then 30 unread ones to the Human.
+    let mut store = world.store();
+    let teams = store.teams().unwrap();
+    let (crew, other) = (teams[0].id, teams[1].id);
+    let other_human = store.human_memberships().unwrap()[1].participant;
+    let (human_id, peer_id) = (ParticipantId::new(HUMAN), ParticipantId::new(peer));
+    store.record_history(crew, human_id, peer_id, 60).unwrap();
+    store
+        .record_unread(other, other_human, other_human, 5)
+        .unwrap();
+    store.record_unread(crew, peer_id, human_id, 30).unwrap();
+    drop(store);
+    let last = human.send(&mut c, "crew", peer, "2", "later");
+
+    let mut crews_mail: Vec<u64> = (first..=first + 60).collect();
+    crews_mail.extend(first + 66..=first + 95);
+    crews_mail.push(last);
+    assert_eq!(last, first + 96, "mail ids follow one another");
+    crews_mail.reverse();
+
+    let answer = human.call(&mut c, "view", json!({}));
+    let result = &answer["result"];
+    let names: Vec<&str> = result["teams"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["crew", "other"], "{answer}");
+    // What `status` gives of the team.
+    let status = human.status(&mut c, "crew");
+    assert_eq!(result["teams"][0]["participants"], status["participants"]);
+    assert_eq!(result["teams"][0]["mail"], status["mail"]);
+    assert_eq!(result["teams"][0]["refusals"], status["refusals"]);
+
+    let pages = result["mail"].as_array().unwrap();
+    assert_eq!(pages.len(), 2, "{answer}");
+    assert_eq!(pages[0]["team"], "crew");
+    assert_eq!(pages[0]["older"], true);
+    let latest = page_of(&pages[0]);
+    let ids: Vec<u64> = latest.iter().map(|m| m.0).collect();
+    assert_eq!(ids, crews_mail[..50]);
+    assert_eq!(latest[0], (last, "recorded".to_owned(), false));
+    let newest = &pages[0]["mails"][0];
+    assert_eq!(
+        (&newest["from"], &newest["to"]),
+        (&json!(HUMAN), &json!(peer))
+    );
+    let to_human = &pages[0]["mails"][1];
+    assert_eq!(
+        (&to_human["from"], &to_human["to"]),
+        (&json!(peer), &json!(HUMAN))
+    );
+    assert_eq!(latest[1].1, "recorded");
+    assert_eq!(latest[49].1, "acknowledged");
+    assert_eq!(pages[1]["team"], "other");
+    assert_eq!(pages[1]["older"], false);
+    assert_eq!(page_of(&pages[1]).len(), 5);
+
+    // The page before the oldest shown: the rest, down to the first mail.
+    let before = ids[49];
+    let answer = human.call(&mut c, "view", json!({"team": "crew", "before": before}));
+    let result = &answer["result"];
+    assert_eq!(result["teams"], json!([]), "{answer}");
+    let pages = result["mail"].as_array().unwrap();
+    assert_eq!(pages.len(), 1, "{answer}");
+    assert_eq!(pages[0]["team"], "crew");
+    assert_eq!(
+        pages[0]["older"], false,
+        "nothing is older than the first mail"
+    );
+    let older = page_of(&pages[0]);
+    let ids: Vec<u64> = older.iter().map(|m| m.0).collect();
+    assert_eq!(ids, crews_mail[50..]);
+    assert!(
+        older[..older.len() - 1]
+            .iter()
+            .all(|m| m.1 == "acknowledged")
+    );
+    assert_eq!(older.last(), Some(&(first, "offered".to_owned(), true)));
+}
+
+/// `view` is the Human's: a worker's credential is `not_registered` for it. A closed team is
+/// listed by its name alone, with no page of mail, and a page of it, or of a team that does not
+/// exist, is `not_a_member`; a team without a mail, or a mail without a team, is a fault of the
+/// call.
+#[test]
+fn view_is_the_humans_and_leaves_closed_teams_out() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::of(&daemon);
+    human.found(&mut c, "crew", &world.project);
+    human.found(&mut c, "other", &world.project);
+    let mut store = world.store();
+    let team = store.teams().unwrap()[0].id;
+    let worker = store
+        .add_worker(
+            team,
+            "peer",
+            "claude-code",
+            None,
+            ParticipantId::new(HUMAN),
+            "none",
+        )
+        .unwrap();
+    store
+        .set_credential_hash(worker, &common::hash("w"))
+        .unwrap();
+    drop(store);
+    let sent = c.call(
+        "send",
+        &json!({"credential": "w", "to": "lead", "client_id": "1", "body": "for you"}),
+    );
+    let mail = sent["result"]["mail"].as_u64().unwrap();
+
+    for args in [json!({}), json!({"team": "crew", "before": mail + 1})] {
+        let mut args = args;
+        args["credential"] = json!("w");
+        let answer = c.call("view", &args);
+        assert_eq!(refusal(&answer), "not_registered", "{answer}");
+    }
+
+    let closed = human.call(&mut c, "team.close", json!({"team": "other"}));
+    assert_eq!(closed["result"]["workers"], 0, "{closed}");
+    let answer = human.call(&mut c, "view", json!({}));
+    let teams = answer["result"]["teams"].as_array().unwrap();
+    assert_eq!(teams.len(), 2, "{answer}");
+    assert_eq!(teams[1]["closed"], true, "{answer}");
+    assert_eq!(teams[1]["participants"], json!([]), "{answer}");
+    let pages = answer["result"]["mail"].as_array().unwrap();
+    assert_eq!(pages.len(), 1, "{answer}");
+    assert_eq!(pages[0]["team"], "crew");
+    assert_eq!(
+        page_of(&pages[0]),
+        [(mail, "recorded".to_owned(), false)],
+        "{answer}"
+    );
+
+    let answer = human.call(&mut c, "view", json!({"team": "other", "before": 100}));
+    assert_eq!(refusal(&answer), "not_a_member", "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("closed"),
+        "{answer}"
+    );
+    let answer = human.call(&mut c, "view", json!({"team": "ghost", "before": 100}));
+    assert_eq!(refusal(&answer), "not_a_member", "{answer}");
+    for args in [json!({"team": "crew"}), json!({"before": 100})] {
+        let answer = human.call(&mut c, "view", args);
+        assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    }
 }

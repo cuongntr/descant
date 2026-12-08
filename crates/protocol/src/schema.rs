@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     CloseResult, DaemonStatus, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION, Request,
-    Response, SendResult, StartResult, Status, StopResult, Stopping, TeamDescription, tools,
+    Response, SendResult, StartResult, Status, StopResult, Stopping, TeamDescription, View, tools,
 };
 
 /// The schema document.
@@ -48,6 +48,10 @@ pub fn document() -> Value {
         (
             "status".to_owned(),
             generator.subschema_for::<Status>().to_value(),
+        ),
+        (
+            "view".to_owned(),
+            generator.subschema_for::<View>().to_value(),
         ),
         (
             "send".to_owned(),

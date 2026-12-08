@@ -8,8 +8,8 @@ use descant_domain::mail::{Body, Mail, MailState};
 use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
 use descant_store::{
-    Chosen, HumanMail, NewMail, OfferedMail, OpenMail, OpenState, Process, RecordKind, Sent, Store,
-    StoreError, Worker,
+    Chosen, HumanMail, MAIL_PAGE, MailEntry, NewMail, OfferedMail, OpenMail, OpenState, Process,
+    RecordKind, Sent, Store, StoreError, Worker,
 };
 
 fn store() -> (tempfile::TempDir, Store) {
@@ -489,4 +489,101 @@ fn a_teams_view_gives_the_humans_latest_unread_mail_only() {
         .collect();
     assert_eq!(shown, to_human[5..]);
     assert_eq!(view.mail.iter().filter(|m| m.recipient == peer).count(), 30);
+}
+
+/// A team's mail for the terminal view (FEAT-002/WP-018): every state, newest first, a page of
+/// [`MAIL_PAGE`] at a time, then the page before a mail, down to the oldest; another team's mail
+/// is never in it.
+#[test]
+fn a_teams_mail_is_paged_newest_first_in_every_state() {
+    let (_dir, mut store) = store();
+    let (team, human) = store
+        .found_team("pair", "lead-peer", "", "lead", "/")
+        .unwrap();
+    let (other_team, other_human) = store
+        .found_team("other", "lead-peer", "", "lead", "/")
+        .unwrap();
+    let peer = store
+        .add_worker(team, "peer", "claude-code", None, human, "none")
+        .unwrap();
+    let send = |store: &mut Store, team, sender, recipient, client: String| {
+        let mail = NewMail {
+            team,
+            sender,
+            recipient,
+            client_id: ClientId::new(client),
+            body: Body::new("x"),
+        };
+        match store.send(&mail).unwrap() {
+            Sent::Recorded(id) | Sent::Repeated(id) => id,
+        }
+    };
+    // 120 mails in the team, with another team's between them; the oldest 3 are offered in a
+    // turn.
+    let mut mine = Vec::new();
+    let mut turn = None;
+    for n in 0..120 {
+        mine.push(send(&mut store, team, human, peer, format!("{n}")));
+        if n % 10 == 0 {
+            send(
+                &mut store,
+                other_team,
+                other_human,
+                other_human,
+                format!("{n}"),
+            );
+        }
+        if n == 2 {
+            let pending: Vec<Mail> = store.pending_for(peer).unwrap();
+            let (open, batch) = OpenTurn::open(TurnId::new(1), peer, None, &pending).unwrap();
+            store.apply(&batch).unwrap();
+            turn = Some(open.id());
+        }
+    }
+    let turn = turn.unwrap();
+
+    let page = MAIL_PAGE as usize;
+    let latest = store.mail_page(team, None).unwrap();
+    let ids: Vec<_> = latest.mails.iter().map(|m| m.id).collect();
+    let expected: Vec<_> = mine.iter().rev().take(page).copied().collect();
+    assert_eq!(ids, expected);
+    assert!(latest.older);
+    assert_eq!(
+        latest.mails[0],
+        MailEntry {
+            id: mine[119],
+            sender: human,
+            recipient: peer,
+            state: MailState::Recorded,
+            redelivered: false,
+        }
+    );
+
+    let second = store.mail_page(team, Some(ids[page - 1])).unwrap();
+    let ids: Vec<_> = second.mails.iter().map(|m| m.id).collect();
+    let expected: Vec<_> = mine.iter().rev().skip(page).take(page).copied().collect();
+    assert_eq!(ids, expected);
+    assert!(second.older);
+
+    let last = store.mail_page(team, Some(ids[page - 1])).unwrap();
+    let ids: Vec<_> = last.mails.iter().map(|m| m.id).collect();
+    let expected: Vec<_> = mine.iter().rev().skip(2 * page).copied().collect();
+    assert_eq!(ids, expected);
+    assert!(!last.older, "the last page has nothing older");
+    let states: Vec<_> = last.mails.iter().rev().take(4).map(|m| m.state).collect();
+    assert_eq!(
+        states,
+        [
+            MailState::Offered(turn),
+            MailState::Offered(turn),
+            MailState::Offered(turn),
+            MailState::Recorded,
+        ]
+    );
+    // Before the oldest mail there is none.
+    let none = store.mail_page(team, Some(mine[0])).unwrap();
+    assert_eq!((none.mails.len(), none.older), (0, false));
+    // Exactly one page: nothing older.
+    let other = store.mail_page(other_team, None).unwrap();
+    assert_eq!((other.mails.len(), other.older), (12, false));
 }

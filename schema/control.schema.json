@@ -296,6 +296,39 @@
       },
       "type": "object"
     },
+    "Authenticated_ViewArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "before": {
+          "description": "The mail id the page ends before: the oldest one shown.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+        },
+        "team": {
+          "description": "The team whose older mail is asked for, by name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "CloseResult": {
       "description": "The result of `team.close`: the team takes no call, and its workers have stopped.",
       "properties": {
@@ -571,8 +604,34 @@
         }
       ]
     },
+    "MailPage": {
+      "description": "A page of one team's mail in [`View`], newest first.",
+      "properties": {
+        "mails": {
+          "description": "At most 50 mails in every state, newest first, without their text.",
+          "items": {
+            "$ref": "#/$defs/MailStatus"
+          },
+          "type": "array"
+        },
+        "older": {
+          "description": "Whether the team has mail older than the last of `mails`: `view` with the team and that\nmail's id gives the page before it.",
+          "type": "boolean"
+        },
+        "team": {
+          "description": "The team's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "team",
+        "mails",
+        "older"
+      ],
+      "type": "object"
+    },
     "MailState": {
-      "description": "Where a mail not yet acknowledged is.",
+      "description": "Where a mail is.",
       "oneOf": [
         {
           "const": "recorded",
@@ -583,11 +642,16 @@
           "const": "offered",
           "description": "Offered in the recipient's open turn.",
           "type": "string"
+        },
+        {
+          "const": "acknowledged",
+          "description": "The recipient's turn on it completed. Final.",
+          "type": "string"
         }
       ]
     },
     "MailStatus": {
-      "description": "One mail in [`TeamStatus`].",
+      "description": "One mail in [`TeamStatus`] or a [`MailPage`], without its text.",
       "properties": {
         "from": {
           "description": "The sender's participant id.",
@@ -607,7 +671,7 @@
         },
         "state": {
           "$ref": "#/$defs/MailState",
-          "description": "`recorded` or `offered`."
+          "description": "Where it is; `status` gives only mail not yet acknowledged."
         },
         "to": {
           "description": "The recipient's participant id.",
@@ -942,6 +1006,23 @@
             },
             "params": {
               "$ref": "#/$defs/Authenticated_NoArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What `status` answers, with each open team's latest mail in every state; or, given a\nteam and a mail, that team's mail before it. The Human only, for the terminal view.\nAnswered with [`View`].",
+          "properties": {
+            "method": {
+              "const": "view",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_ViewArgs"
             }
           },
           "required": [
@@ -1399,6 +1480,30 @@
       ],
       "type": "object"
     },
+    "View": {
+      "description": "The result of `view`.",
+      "properties": {
+        "mail": {
+          "description": "Each open team's latest mail, in the order the teams were founded; or the one page\nasked for.",
+          "items": {
+            "$ref": "#/$defs/MailPage"
+          },
+          "type": "array"
+        },
+        "teams": {
+          "description": "What `status` answers; empty when a page of one team's mail was asked for.",
+          "items": {
+            "$ref": "#/$defs/TeamStatus"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "teams",
+        "mail"
+      ],
+      "type": "object"
+    },
     "WaitingEntry": {
       "description": "One item of the waiting view in [`TeamStatus`].",
       "properties": {
@@ -1494,6 +1599,9 @@
     },
     "team.found": {
       "$ref": "#/$defs/FoundResult"
+    },
+    "view": {
+      "$ref": "#/$defs/View"
     }
   },
   "x-tool-error": {

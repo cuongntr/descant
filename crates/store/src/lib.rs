@@ -26,8 +26,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
 pub use read::{
-    Chosen, Delivery, DeliveryOutcome, HumanMail, LATEST_HUMAN_MAIL, LATEST_REFUSALS, OfferedMail,
-    OpenMail, OpenState, Participant, RecordEntry, Team, TeamView, Worker,
+    Chosen, Delivery, DeliveryOutcome, HumanMail, LATEST_HUMAN_MAIL, LATEST_REFUSALS, MAIL_PAGE,
+    MailEntry, MailPage, OfferedMail, OpenMail, OpenState, Participant, RecordEntry, Team,
+    TeamView, Worker,
 };
 pub use schema::{Schema, Upgrade, VERSION};
 

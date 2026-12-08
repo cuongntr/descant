@@ -93,6 +93,7 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
             let state = match m.state {
                 MailState::Recorded => "recorded",
                 MailState::Offered => "offered",
+                MailState::Acknowledged => "acknowledged",
             };
             let _ = write!(
                 out,
