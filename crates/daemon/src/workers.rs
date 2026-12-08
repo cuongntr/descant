@@ -540,6 +540,8 @@ impl Workers {
                     process: Some(process),
                     driver,
                     heard: hold.heard.clone(),
+                    unfinished_in_a_row: 0,
+                    offer_after: None,
                 };
                 tokio::spawn(task.run(output, first, received, hold));
                 let _ = requests.send(Request::Deliver);
@@ -854,6 +856,32 @@ struct Task {
     process: Option<descant_supervisor::Worker>,
     driver: Driver,
     heard: Heard,
+    /// How many turns in a row ended unfinished, as the agent reported them.
+    unfinished_in_a_row: u32,
+    /// When the next batch may be offered, after a turn that ended unfinished: until then
+    /// the worker's pending mail waits (FEAT-002/WP-027).
+    offer_after: Option<tokio::time::Instant>,
+}
+
+/// How long the next batch waits after `in_a_row` turns in a row ended unfinished, counted in
+/// `second`s: none after the first, which may have met a passing fault; then 2 seconds,
+/// doubling with each, up to 5 minutes. A fault that lasts, such as a provider's usage limit,
+/// is then asked about a few times an hour rather than without pause.
+/// Waits until `at`, or for ever when there is none.
+async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn retry_pause(in_a_row: u32, second: Duration) -> Duration {
+    const LONGEST: u32 = 300;
+    let seconds = match in_a_row {
+        0 | 1 => 0,
+        n => 2u32.checked_pow(n - 1).map_or(LONGEST, |s| s.min(LONGEST)),
+    };
+    second * seconds
 }
 
 impl Task {
@@ -909,6 +937,12 @@ impl Task {
                     _ = check.tick() => {
                         if self.leader_ended() {
                             break (AbandonCause::ProcessExited, "its process ended");
+                        }
+                    }
+                    () = sleep_until_some(self.offer_after) => {
+                        self.offer_after = None;
+                        if let Some(ending) = self.deliver().await {
+                            break ending;
                         }
                     }
                 }
@@ -1115,8 +1149,14 @@ impl Task {
             .run(move |store| delivery::settle(store, team, id, &end))
             .await;
         match settled {
-            Some(Ok(Settled::Ended)) => {
+            Some(Ok(settled @ (Settled::Completed | Settled::Unfinished))) => {
                 crash_point("settle");
+                self.unfinished_in_a_row = match settled {
+                    Settled::Unfinished => self.unfinished_in_a_row.saturating_add(1),
+                    Settled::Completed | Settled::Stray => 0,
+                };
+                let pause = retry_pause(self.unfinished_in_a_row, crate::quiet_second());
+                self.offer_after = (!pause.is_zero()).then(|| tokio::time::Instant::now() + pause);
                 Next::Deliver
             }
             Some(Ok(Settled::Stray)) => Next::Read,
@@ -1185,6 +1225,13 @@ impl Task {
     /// Offers the worker its pending mail and writes it; why the worker must end, if it must.
     async fn deliver(&mut self) -> Option<Ending> {
         let id = self.id;
+        // Mail waits out the pause after an unfinished turn; the task's loop offers it then.
+        if self
+            .offer_after
+            .is_some_and(|at| tokio::time::Instant::now() < at)
+        {
+            return None;
+        }
         // A Codex worker takes no batch while its session starts or a turn is open; nothing is
         // offered until it can.
         let busy = match &self.driver {
@@ -1481,5 +1528,25 @@ mod tests {
             stop(std::io::Error::other(sweep_error(0, &[9]))),
             Left::Unchecked(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use std::time::Duration;
+
+    use super::retry_pause;
+
+    /// None after one unfinished turn, then 2 s doubling up to 5 minutes, however many more.
+    #[test]
+    fn the_pause_doubles_from_the_second_unfinished_turn_up_to_five_minutes() {
+        let second = Duration::from_secs(1);
+        let pauses: Vec<u64> = (0..=11).map(|n| retry_pause(n, second).as_secs()).collect();
+        assert_eq!(pauses, [0, 0, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+        assert_eq!(retry_pause(u32::MAX, second).as_secs(), 300);
+        assert_eq!(
+            retry_pause(3, Duration::from_millis(10)),
+            Duration::from_millis(40)
+        );
     }
 }

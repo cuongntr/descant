@@ -200,6 +200,14 @@ returns marked redelivered, and the waiting view shows it stopped and *not readi
 (fault 4). Because delivery is at least once, a recipient can see a mail again after an
 unfinished turn, marked as redelivered; mail it sent during that turn stays sent.
 
+A running worker whose turns keep ending unfinished, as the agent reports them, is not offered
+its batch again without pause (FEAT-002/WP-027; owner, 2026-12-08: pi at its provider's usage
+limit failed 479 turns in 10 minutes). After the first such turn the batch is offered at once;
+after the n-th in a row it waits 2^(n-1) seconds, up to 5 minutes; a completed turn ends the
+count. Mail sent meanwhile joins the batch that waits. The count belongs to the worker's task,
+so a start again begins it at nought. The waiting view shows the pending mail as to be offered,
+by Descant, and the team's record holds each unfinished turn.
+
 A send carries a client identifier, unique per sender. The same identifier with the same
 recipient and body returns the first mail's id; with anything different it is refused as
 `client_id_reused`.

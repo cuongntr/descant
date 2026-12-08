@@ -60,8 +60,10 @@ pub(crate) fn bind(
 /// How a reported end left `worker`'s turns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Settled {
-    /// It ended the open turn, completed or not.
-    Ended,
+    /// It ended the open turn, completed: its batch is acknowledged.
+    Completed,
+    /// It ended the open turn unfinished: its batch is pending again, marked redelivered.
+    Unfinished,
     /// It named no open turn; it is in the team's record and changed nothing.
     Stray,
 }
@@ -81,11 +83,11 @@ pub(crate) fn settle(
     };
     let id = turn.id();
     let offered = store.offered_in(id)?;
-    let batch = match turn.settle(end) {
-        Settlement::Completed(completed) => completed.acknowledge(&offered),
+    let (batch, settled) = match turn.settle(end) {
+        Settlement::Completed(completed) => (completed.acknowledge(&offered), Settled::Completed),
         Settlement::Unfinished(unfinished) => {
             record_unfinished(store, team, worker, &unfinished)?;
-            unfinished.return_batch(&offered)
+            (unfinished.return_batch(&offered), Settled::Unfinished)
         }
         Settlement::Stray(_) => {
             record_stray(store, team, worker, end)?;
@@ -95,7 +97,7 @@ pub(crate) fn settle(
     let batch =
         batch.map_err(|e| StoreError::Corrupt(format!("ending turn {}: {e:?}", id.get())))?;
     store.apply(&batch)?;
-    Ok(Settled::Ended)
+    Ok(settled)
 }
 
 /// Ends `worker`'s open turn, if it has one, for a reason Descant observed itself; its batch

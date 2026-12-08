@@ -876,6 +876,69 @@ fn an_end_settles_only_the_turn_it_names() {
     assert!(pending_again(&world.mail(mail)));
 }
 
+/// A worker whose every turn fails is offered its mail again at once, then after a pause that
+/// doubles with each further failure (WP-027): a few offers in a few seconds rather than
+/// hundreds, and still more later. A second here is 50 ms: pauses of 0, 100, 200, 400, 800 ms.
+#[test]
+fn a_worker_whose_turns_keep_failing_is_offered_its_mail_again_after_growing_pauses() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed+failed")]);
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_SECOND_MS", "50")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let first = human.send(&mut c, peer, "1", "fails");
+    eventually("two offers", || world.batches(peer).len() >= 2);
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_millis(1200));
+    // Mail sent during a pause waits for it: it is offered with the next batch.
+    let second = human.send(&mut c, peer, "2", "also fails");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!offered(&world.mail(second)), "offered during a pause");
+    let offers = world.batches(peer).len();
+    assert!(
+        (4..=7).contains(&offers),
+        "{offers} offers in {:?}",
+        started.elapsed()
+    );
+    eventually("both mails offered again", || {
+        world
+            .batches(peer)
+            .last()
+            .is_some_and(|batch| batch.len() == 2)
+    });
+    assert!(world.mail(first).redelivered);
+}
+
+/// A completed turn ends the pause: after failures, the next mail is offered at once. A second
+/// here is 500 ms, so a pause left in place would hold the mail at least 2 seconds.
+#[test]
+fn a_completed_turn_ends_the_pause_after_failed_ones() {
+    let world = World::new();
+    plan_roles(
+        &world.state,
+        &[(
+            "peer",
+            "completed+failed,completed+failed,completed+failed,completed",
+        )],
+    );
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_SECOND_MS", "500")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let first = human.send(&mut c, peer, "1", "fails three times");
+    world.wait_mail(first, "acknowledged", acknowledged);
+    assert_eq!(world.batches(peer).len(), 4);
+    let sent = Instant::now();
+    let next = human.send(&mut c, peer, "2", "after a completed turn");
+    world.wait_mail(next, "acknowledged", acknowledged);
+    assert!(
+        sent.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        sent.elapsed()
+    );
+}
+
 /// A worker whose process ends while a child it left keeps its output open is still seen to
 /// end: its turn ends unfinished and the child is killed.
 #[test]
