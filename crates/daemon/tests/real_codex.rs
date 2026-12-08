@@ -650,7 +650,16 @@ fn a_real_codex_and_claude_code_worker_exchange_mail() {
         if let (Some(a), Some(b)) = (to(claude), to(codex)) {
             break (a, b);
         }
-        assert!(Instant::now() < deadline, "no exchange: {rows:?}");
+        assert!(
+            Instant::now() < deadline,
+            "no exchange: {rows:?}; record: {:?}",
+            store
+                .records(store.teams().unwrap()[0].id)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.kind, r.detail))
+                .collect::<Vec<_>>()
+        );
         std::thread::sleep(Duration::from_millis(500));
     };
     assert_eq!(real.wait_acknowledged(to_claude).get(), claude);

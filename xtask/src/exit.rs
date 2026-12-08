@@ -130,16 +130,33 @@ pub fn exit(root: &Path) -> Result<(), String> {
     // package only.
     let mut tests = (true, String::new());
     let mut outcomes = BTreeMap::new();
+    let mut reruns = Vec::new();
     for package in packages(root)? {
         eprintln!("xtask exit: the tests of {package}, the real agents included");
         let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
         command.args(["test", "-p", &package, "--no-fail-fast"]);
         let (passed, text) = run_merged(command, root)?;
-        tests.0 &= passed;
+        let mut read = self::outcomes(&short(&package), &text);
+        for failure in failed_real_tests(&text) {
+            eprintln!("xtask exit: {} failed; once more", failure.test);
+            let rerun = rerun(root, &package, &failure)?;
+            if rerun.passed_again
+                && let Some(outcome) =
+                    read.get_mut(&format!("{}/{}", short(&package), failure.target))
+            {
+                outcome.failed -= 1;
+                outcome.passed += 1;
+            }
+            reruns.push(rerun);
+        }
+        // Passed once each failure that ran again passed; a build that failed reads nothing.
+        tests.0 &= passed || (!read.is_empty() && read.values().all(|o| o.failed == 0));
         tests.1.push_str(&text);
-        outcomes.extend(self::outcomes(&short(&package), &text));
+        outcomes.extend(read);
     }
-    let record = record(root, &verify, &tests, &outcomes);
+    let log = root.join("target/exit-suite.log");
+    let _ = std::fs::write(&log, format!("{}\n{}", verify.1, tests.1));
+    let record = record(root, &verify, &tests, &outcomes, &reruns);
     let date = output(Command::new("date").arg("+%F"), root)?;
     let file = root.join(format!(
         "docs/research/exit-suite-feat-002-{}.md",
@@ -152,6 +169,73 @@ pub fn exit(root: &Path) -> Result<(), String> {
         return Err("the exit suite failed; the record says where".into());
     }
     Ok(())
+}
+
+/// A test against a real agent that failed: its target, its name and why, as it said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failure {
+    target: String,
+    test: String,
+    why: String,
+}
+
+/// A failed test against a real agent, run once more: the agents' answers vary from run to run,
+/// so one that fails is asked again, and the record keeps both.
+#[derive(Debug, Clone)]
+struct Rerun {
+    failure: Failure,
+    passed_again: bool,
+}
+
+/// The tests of `real_*` targets that failed in a package's output, with the lines of their
+/// panic.
+fn failed_real_tests(text: &str) -> Vec<Failure> {
+    let mut target = String::new();
+    let mut failures = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("Running tests/") {
+            rest.split(".rs")
+                .next()
+                .unwrap_or(rest)
+                .clone_into(&mut target);
+        } else if let Some(test) = line
+            .strip_prefix("test ")
+            .and_then(|rest| rest.strip_suffix(" ... FAILED"))
+            && target.starts_with("real_")
+        {
+            let why = text
+                .lines()
+                .skip_while(|l| !l.starts_with(&format!("thread '{test}'")))
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            failures.push(Failure {
+                target: target.clone(),
+                test: test.to_owned(),
+                why: why.chars().take(400).collect(),
+            });
+        }
+    }
+    failures
+}
+
+fn rerun(root: &Path, package: &str, failure: &Failure) -> Result<Rerun, String> {
+    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    command.args([
+        "test",
+        "-p",
+        package,
+        "--test",
+        &failure.target,
+        "--",
+        "--exact",
+        &failure.test,
+    ]);
+    let (passed_again, _) = run_merged(command, root)?;
+    Ok(Rerun {
+        failure: failure.clone(),
+        passed_again,
+    })
 }
 
 /// The workspace's packages, by name.
@@ -261,6 +345,7 @@ fn record(
     verify: &(bool, String),
     tests: &(bool, String),
     outcomes: &BTreeMap<String, Outcome>,
+    reruns: &[Rerun],
 ) -> String {
     let git = |args: &[&str]| output(Command::new("git").args(args), root).unwrap_or_default();
     let commit = git(&["rev-parse", "--short", "HEAD"]);
@@ -339,6 +424,7 @@ fn record(
             o.passed, o.failed, o.ignored
         );
     }
+    reruns_section(&mut text, reruns);
     let real: Vec<&str> = tests
         .1
         .lines()
@@ -352,6 +438,33 @@ fn record(
         text.push_str("```\n");
     }
     text
+}
+
+/// The tests against the real agents that ran twice, with why each failed first.
+fn reruns_section(text: &mut String, reruns: &[Rerun]) {
+    if reruns.is_empty() {
+        return;
+    }
+    {
+        text.push_str(
+            "\n## Run once more\n\nA test against a real agent that failed was run once more; \
+             the counts above take the second run.\n\n| Test | First run | Second run |\n|---|---|---|\n",
+        );
+        for rerun in reruns {
+            let _ = writeln!(
+                text,
+                "| {}/{} | failed: {} | {} |",
+                rerun.failure.target,
+                rerun.failure.test,
+                rerun.failure.why.replace('|', "\\|"),
+                if rerun.passed_again {
+                    "passed"
+                } else {
+                    "FAILED"
+                }
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -402,5 +515,29 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rerun_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_test_of_a_real_target_is_found_with_its_panic() {
+        let text = "     Running tests/workers.rs (target/debug/deps/workers-1)\n\
+                    test a_plain_one ... FAILED\n\
+                    \x20    Running tests/real_pi.rs (target/debug/deps/real_pi-2)\n\
+                    test a_real_pi_worker_x ... FAILED\n\
+                    test a_real_pi_worker_y ... ok\n\
+                    thread 'a_real_pi_worker_x' (7) panicked at crates/daemon/tests/real_pi.rs:9:5:\n\
+                    no file\n";
+        let failures = failed_real_tests(text);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].target, "real_pi");
+        assert_eq!(failures[0].test, "a_real_pi_worker_x");
+        assert!(
+            failures[0].why.contains("real_pi.rs:9:5: no file"),
+            "{failures:?}"
+        );
     }
 }

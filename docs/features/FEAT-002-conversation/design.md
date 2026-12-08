@@ -664,7 +664,9 @@ with the `test-hooks` feature, a test-only migration, read from the file
 - The exit suite, `cargo xtask exit` (WP-016), runs `verify` without the real agents' settings,
   then each package's tests with them, so every test against a real agent runs once, and
   writes `docs/research/exit-suite-feat-002-<date>.md`: the tree, the agents' versions, each
-  criterion with the test targets that prove it, and each target's counts. AC-020 is the
+  criterion with the test targets that prove it, and each target's counts. A test against a real
+  agent that fails is run once more, since the agents' answers vary from run to run; the
+  record keeps the first failure, with its panic, beside the second result. AC-020 is the
   release workflow's install check on a tag, recorded in the same file.
 - The network-denied run uses an unprivileged user and network namespace (`unshare -rn`) on
   Linux; where those are disabled the run is skipped and the skip is recorded, never passed.
