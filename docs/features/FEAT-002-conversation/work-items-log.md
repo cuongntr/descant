@@ -456,3 +456,23 @@ RAN: cargo xtask verify (no variable removed by hand, inside a Claude Code 2.1.3
 ACCEPTANCE: a_worker_inherits_nothing_of_a_claude_code_session failed in this session before the change and passes after it; verify passes without env -u
 CHECK: not run (risk none)
 ```
+
+```text
+ITEM: FEAT-002/WP-026
+COMMIT: ad1612d..8f466d6 (on main with WP-018 at 4fb9368)
+TREE: fcea8c302520e3d54bdea9afbd12ce435962eebd
+RAN: cargo xtask verify on the merged tree - pass, 377 Rust tests, 8 extension tests; earlier on f9426c7 (tree e91aaa24) - pass, 368
+ACCEPTANCE: workers.rs a_worker_runs_the_agent_and_model_the_human_named_at_its_start (each agent launched with its model, agent shown by status, start again keeps the choice after config.toml changes, unnamed worker follows config.toml); a_named_agent_is_refused_from_a_worker_for_a_start_again_or_when_unknown (worker, start again, unknown agent, empty or option-like model: faults, nothing added); store teams a_worker_keeps_the_agent_and_model_it_was_started_with (incl. CHECK against a model alone); upgrade from v1 leaves every worker following config.toml; CLI the_human_names_a_new_workers_agent_and_model
+PLANTED: 7 bugs, all caught (one only after the test configured pi for the role)
+CHECK: fresh Claude subagent: SEND BACK x1 (code-error: named model unchecked), PASS on 8f466d6. Left open, not in this package: participant.agent is not updated when an unnamed worker's config.toml agent changes (pre-existing); a daemon older than the CLI silently drops --agent (protocol version unchanged for additive fields)
+```
+
+```text
+ITEM: FEAT-002/WP-018
+COMMIT: 4fb9368
+TREE: fcea8c302520e3d54bdea9afbd12ce435962eebd
+RAN: cargo xtask verify - pass, 377 Rust tests, 8 extension tests (also on its branch before the rebase: 373)
+ACCEPTANCE: AC-015 and AC-014 for the view: view method (latest 50 mails per open team in every state, newest first, older flag, paging with {team, before}, Human only, closed teams without a page) in daemon tests view_gives_each_teams_latest_50_mails_in_every_state_and_pages_back and view_is_the_humans_and_leaves_closed_teams_out; store a_teams_mail_is_paged_newest_first_in_every_state; 5 TestBackend tests in crates/tui/tests/draw.rs for every AC-015 fact, isolation and the none note, paging hints; CLI the_view_refuses_without_a_terminal; run by hand in a terminal. Migration 4 adds mail_team (team, id), read with INDEXED BY
+PLANTED: 6 bugs, all caught
+CHECK: not run (risk none)
+```
