@@ -368,3 +368,37 @@ DECISIONS: real-Codex tests use a Codex home of their own logged in with --devic
 NOT DONE: no sentinel extension: Codex has no extension in the pi sense (same as WP-010)
 RISK ACCEPTED: the worker's hooks are kept out by --disable hooks and unreviewed trust together; the test cannot show the first alone, since trusting a hook by hash needs the TUI
 ```
+
+```text
+ITEM: FEAT-002/WP-013
+CHECK: independent (fresh-context agent, read-only, pi 1.8.0 dist source as reference) - SEND BACK
+CAUSE: spec-error
+Event mapping and turn accounting held: no settle before the prompt response, no settle of a run not Descant's, provider failure (aborted false, stop error) not completed, refusal hook fails closed, no credential or mail text in args or logs, build staleness enforced.
+Findings and fixes, all in ee4b87f:
+1. design.md turn-end row for pi omitted the last-stop rule the code needs; row and turn-events-pi.md (dated addendum) now state it.
+2. design.md said pi's default tools while --tools also gave grep, find, ls; code now gives read,bash,edit,write plus Descant's, as the owner decided, and the design names the list.
+3. pi::TOOLS hard-coded Descant's tools; a daemon test now checks them against protocol Tool::ALL (agents may depend only on domain).
+4. extension used `in TOOLS` (prototype chain); now Object.hasOwn, tested with constructor, toString, __proto__.
+5. pi deliver error returned None after the offer; now ends StartFailed like Codex.
+The checker stated fixes 1 and 2 suffice for PASS.
+```
+
+```text
+ITEM: FEAT-002/WP-013
+COMMIT: ee4b87f
+TREE: 346eb7992c9c6db9d133db09ab231d04b819a39c
+VERIFY: cargo xtask verify passed on this tree: pi extension generated and built with no diff, fmt, clippy pedantic -D warnings, 342 Rust tests, extension typecheck and 8 node tests against a daemon of the tree, dependency direction.
+REAL: crates/daemon/tests/real_pi.rs, 5 tests against pi 1.8.0 (openai/gpt-6-luna:low) and Claude Code, all passed; tools test rerun after the --tools change. Human's ~/.pi/agent settings.json and mcp.json SHA-256 unchanged.
+ACCEPTANCE:
+- AC-010 pi: a_pi_worker_completes_its_turns_and_gives_again_what_did_not_complete (recorded transcripts: completed, interrupted x3, provider failed, refused, not started, process ended), delivery crash at each step, stops-reading.
+- AC-011 pi: sends_stay_fast_with_thirty_pi_workers_and_one_that_stopped_reading.
+- AC-003 pi: real probe shows the model's tools are exactly read,bash,edit,write,team,send,start; a worker asked for a sub-agent completes with no other tool and health names no problem.
+- AC-019 and health row: breaking refused, untested warned, health rows tests include pi.
+- AC-005/006 pi: real tool list parameters equal protocol input schemas; send and start outside routes give route_not_allowed and start_not_allowed as the CLI does, both in the record.
+- AC-024 pi: refusing role, no file, PermissionDenied record, confirmed false answer written, turn completes; allowing role creates the file.
+- AC-025 pi: control pi -p --approve runs all 6 sentinels (user and project extensions dir, settings extensions, mcp.json); the worker runs none; all files unchanged.
+- pi and Claude Code exchange mail both ways, each acknowledged by its recipient's turn.
+- D-001 early check 4: build.test.ts, build refused on a changed schema with the bundle untouched; verify fails on a stale bundle (seen once during this work).
+- Release: install-check.sh checks the installed binary contains the extension.
+- Independent review: see the check entry.
+```
