@@ -637,7 +637,7 @@ with the `test-hooks` feature, a test-only migration, read from the file
   dependency-direction check; the pi extension (`adapters/pi`, Node 24): its types generated
   again from the committed schema and its bundle built again, failing when either differs from
   what is committed (D-001 early check 4), its type check, and its tests against a daemon of
-  the tree under test.
+  the tree under test; last, the network-denied run.
 - Property tests on the mail lifecycle: any sequence of turn ends leaves every mail either
   acknowledged by a completed turn of the turn it was offered in, or pending.
 - Compile-fail tests: code outside `domain` cannot construct `CompletedTurn`, a `Batch` or a
@@ -655,6 +655,15 @@ with the `test-hooks` feature, a test-only migration, read from the file
   `auth.json` links to that login, so the Human's `~/.pi/agent` is neither read nor written.
 - The network-denied run uses an unprivileged user and network namespace (`unshare -rn`) on
   Linux; where those are disabled the run is skipped and the skip is recorded, never passed.
+  `cargo xtask offline` builds the test targets that prove AC-013's criteria (listed in
+  `xtask/src/offline.rs`), then runs them whole inside `unshare -rnm`, after showing that
+  only `lo` exists and that a connection to a public address fails. Since a user namespace
+  shows `/` as owned by an unmapped user, which the state directory's check refuses, they run
+  under a root of the namespace's own (a `tmpfs` holding the system directories and the
+  workspace at their paths, and an empty `/tmp`), each in a nested user namespace where the
+  user is themselves again, without the capabilities of the namespace's root. Where the
+  namespace cannot be made, or the system is not Linux, the command prints
+  `SKIPPED (not passed)` with the reason and exits 0.
 - The exit suite measures send latency and the status and waiting-view latency at 100,000 mails.
 
 ## What changes in the living docs

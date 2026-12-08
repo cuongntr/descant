@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Repository tasks: `cargo xtask verify` and `cargo xtask check-deps`."
+description = "Repository tasks: `cargo xtask verify`, `cargo xtask check-deps` and `cargo xtask offline`."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

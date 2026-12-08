@@ -3,8 +3,12 @@
 //! - `verify`: everything a change must pass before it is handed back, Descant's extension for
 //!   pi (`adapters/pi`, built with Node) included.
 //! - `check-deps [--manifest-path <Cargo.toml>]`: the crate dependency direction alone.
+//! - `offline`: the brief's offline scenarios with no network (`offline.rs`), skipped where the
+//!   system forbids an unprivileged network namespace. `offline-inside` is its second half, which
+//!   it runs inside the namespace.
 
 mod deps;
+mod offline;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -14,7 +18,12 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("verify") => verify(),
         Some("check-deps") => check_deps(manifest_arg(&args[1..])),
-        _ => Err("usage: cargo xtask <verify | check-deps [--manifest-path <Cargo.toml>]>".into()),
+        Some("offline") => offline::offline(&target_dir()),
+        Some("offline-inside") if args.len() == 2 => offline::inside(Path::new(&args[1])),
+        _ => Err(
+            "usage: cargo xtask <verify | check-deps [--manifest-path <Cargo.toml>] | offline>"
+                .into(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -60,6 +69,9 @@ fn verify() -> Result<(), String> {
     pi_extension_tests()?;
     eprintln!("xtask verify: dependency direction");
     check_deps(None)?;
+    // Last: it builds nothing the test step has not, and skips where it cannot run.
+    eprintln!("xtask verify: offline scenarios, with no network");
+    offline::offline(&target_dir())?;
     eprintln!("xtask verify: all steps passed");
     Ok(())
 }
@@ -67,6 +79,11 @@ fn verify() -> Result<(), String> {
 /// The workspace's root.
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// Cargo's target directory.
+fn target_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root().join("target"), PathBuf::from)
 }
 
 /// The pi extension's package.
@@ -109,9 +126,7 @@ fn pi_extension_fresh() -> Result<(), String> {
 /// binary of this tree, which the test step has just built (with the daemon's test hooks, which
 /// act only when a test sets their variables).
 fn pi_extension_tests() -> Result<(), String> {
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root().join("target"), PathBuf::from);
-    let descant = target.join("debug/descant");
+    let descant = target_dir().join("debug/descant");
     if !descant.is_file() {
         return Err(format!(
             "{} was not built by the test step",
