@@ -28,7 +28,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-022 | done | done — d1daedb — verify pass 305/0 at tree b1bdb7ee — 9 planted bugs caught — check: PASS by Codex in round 2 after SEND BACK x1 (code-error) |
 | WP-023 | done | bb1f1a7, tree 489a2f8e8db6: cargo xtask verify pass 314/0; real_codex 5 tests pass vs Codex 0.163.0 and Claude Code; ~/.codex/config.toml SHA unchanged; risk integration, no independent check (optional, Codex quota) |
 | WP-013 | done | ee4b87f tree 346eb799: xtask verify passed (342 Rust, 8 extension tests); 5 real pi tests passed; independent check SEND BACK (spec-error), 5 findings fixed in ee4b87f; AC-003/005/006/010/011/019/024/025 pi, pi-Claude exchange, early check 4. |
-| WP-014 | review |  |
+| WP-014 | done | done — 3e63239 — full verification pass at tree 3ba6785d (364 Rust, 8 extension) — check: PASS by a fresh Claude subagent in round 2 after SEND BACK x1 (spec-error) — 13 planted bugs caught |
 | WP-024 | todo |  |
 | WP-018 | todo |  |
 | WP-015 | todo |  |

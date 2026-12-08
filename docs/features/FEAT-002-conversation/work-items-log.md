@@ -402,3 +402,48 @@ ACCEPTANCE:
 - Release: install-check.sh checks the installed binary contains the extension.
 - Independent review: see the check entry.
 ```
+
+```text
+ITEM: FEAT-002/WP-014
+RESULT: ready to accept
+COMMIT: 3e63239 (on 67affe0)
+TREE: 3ba6785d57839fb844fbb7e0406e9e24cbe3d795
+VERIFIED: full — env -u CLAUDE_AGENT_SDK_VERSION -u CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS -u CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING cargo xtask verify — pass (364 Rust tests, 8 extension tests) — 51 s
+ACCEPTANCE:
+  AC-012 — pass — crates/daemon/tests/status.rs, one test per fault, each shown within 60 s with item, reason and acting party:
+           1 crash mid-turn (stopped, "its process ended", the Human); 2 no turn end (silent after 45 view-seconds, DESCANT_TEST_SECOND_MS, the starter; mail still offered);
+           3 interrupted (offered again, redelivered, the worker); 4 not reading (stopped, "it is not reading its input", the Human);
+           5 daemon killed and restarted (stopped, "the daemon started again after it was killed"); 6 a prompt refused: refusal in status, nothing waits (owner, 2026-12-08).
+           Unread mail to the Human waits on the Human. Domain unit tests cover every Run state and party.
+           seen failing: with planted bugs (never silent; stopped waits on itself; Human's mail not waiting; tool refusals left out)
+  AC-014 (start, status) — pass — start answers isolation; the CLI prints what `none` does not prevent (cli tests/common Home::start, used by every CLI start); status shows each worker's isolation (daemon and CLI tests)
+           seen failing: with the note removed (planted)
+  AC-021 — pass — status_and_a_restart_stay_fast_with_100000_mails: 100,000 acknowledged worker mails, 100,000 unread mails to the Human, 100,000 refusals, the open items of fault 4: restart answered in 21 ms, status 1.3–2.2 ms over 10 calls, answer < 64 KiB; query plans use mail_pending per recipient and record_refusal
+  closed team — pass — a_closed_team_takes_no_call_and_keeps_its_record_and_mail (send/start/start again/stop/describe/close naming it: not_a_member "closed"; worker credential not_registered; unnamed calls choose the open team; health and inbox leave it out; record and mail kept); closing_a_team_whose_score_no_longer_checks_lets_health_pass; store tests (set_process refused in a closed team, close twice refused); CLI status_shows_a_team_and_a_closed_team_takes_no_call
+           seen failing: planted bugs (closed team chosen named/unnamed; process recorded in a closed team; inbox keeps it; health lists it; close leaves workers running)
+  worker calling team.close — pass — not_registered (same test)
+  migration — pass — v1 fixture brought to version 2 with every row kept and teams open (store upgrade test); upgrade tests now count from the shipped version
+OUTSIDE THE PACKAGE: the upgrade tests of store, daemon and CLI were rewritten in terms of the shipped version; store gains a `test-hooks` feature (record_history, record_unread) for AC-021, enabled only by daemon dev-dependencies
+DECISIONS: (owner, 2026-12-08) SPLIT: AC-002, AC-022, AC-023 moved to WP-024; no new refusal code for a closed team; migration 0002 rather than editing 0001; fault 6 shown as not waiting. Local: status gives the Human's latest 20 unread mails and a flag (inbox shows all); latest 20 refusals; a closed team's name stays taken; a worker's stop reason is kept on its row.
+NOT DONE: none in the package. Outside it: workers.rs::a_worker_inherits_nothing_of_a_claude_code_session fails when run from Claude Code 2.1.339, which exports CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS, CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING that SESSION_VARIABLES does not list (fails on a0ad5ce too): a new work item.
+RISK ACCEPTED: none
+
+ITEM: FEAT-002/WP-014
+CHECK: SEND BACK
+ROUND: 1
+BY: Claude Opus 5.5 / Claude Code subagent, fresh context
+TREE: f027f4f18ce63c4f586b49f30f72f171bd788b52
+RAN: store, domain, protocol tests; daemon status and upgrade tests; a 100,000-unread-Human-mail experiment; query plans
+FINDINGS:
+  1. store read.rs team_view / design Control methods — mail to the Human is never acknowledged, so status listed its whole history (2–3 s, 15.7 MB at 100,000) — AC-021 fails — bound it — breaks: AC-021, design § Control methods, § Data model
+  2. daemon server.rs/status.rs — running workers read after the store read; a clean stop between them shows as unconfirmed — misleading item — read both in one writer step — breaks: design § Waiting view
+CAUSE: spec-error
+
+ITEM: FEAT-002/WP-014
+CHECK: PASS
+ROUND: 2 (diff 67affe0..3e63239)
+BY: Claude Opus 5.5 / Claude Code subagent, fresh context
+TREE: 3ba6785d57839fb844fbb7e0406e9e24cbe3d795, recorded verification reused
+RAN: AC-021 test in a separate worktree (status 1.5–3.9 ms); query plans on fresh and loaded schemas
+FINDINGS: none
+```
