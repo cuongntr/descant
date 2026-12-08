@@ -122,6 +122,23 @@ struct Lifecycles {
     held: HashMap<ParticipantId, Entry>,
 }
 
+/// What workers of each agent showed of the sub-agents they must not have: why `health`
+/// reports the agent, until a worker of it starts a session with none.
+#[derive(Debug, Clone, Default)]
+struct SubAgents {
+    claude_code: Option<String>,
+    codex: Option<String>,
+}
+
+impl SubAgents {
+    fn of(&mut self, agent: Agent) -> &mut Option<String> {
+        match agent {
+            Agent::ClaudeCode => &mut self.claude_code,
+            Agent::Codex => &mut self.codex,
+        }
+    }
+}
+
 /// The running workers.
 #[derive(Debug)]
 pub(crate) struct Workers {
@@ -129,9 +146,9 @@ pub(crate) struct Workers {
     state: StateDir,
     scope: String,
     lifecycles: Mutex<Lifecycles>,
-    /// What the last worker to start a session listed of the sub-agent tools it must not have,
-    /// if it listed any, for `health`.
-    sub_agents: Mutex<Option<String>>,
+    /// For each agent, what its workers showed of the sub-agents they must not have, for
+    /// `health`.
+    sub_agents: Mutex<SubAgents>,
     /// The `descant` binary workers run as their MCP server, found as the daemon started: an
     /// upgrade that replaces the file meanwhile leaves this path to the new binary, whose
     /// protocol the client checks, where the running binary's own path would name a deleted
@@ -346,18 +363,23 @@ impl Workers {
             scope: scope(&state),
             state,
             lifecycles: Mutex::new(Lifecycles::default()),
-            sub_agents: Mutex::new(None),
+            sub_agents: Mutex::new(SubAgents::default()),
             descant: descant_program(),
         })
     }
 
-    /// Claude Code's row of `health`.
-    pub(crate) async fn agent_health(&self) -> descant_protocol::AgentHealth {
-        let sub_agents = self.sub_agents().clone();
-        agent::find(Agent::ClaudeCode).await.health(sub_agents)
+    /// Each agent's row of `health`.
+    pub(crate) async fn agent_health(&self) -> Vec<descant_protocol::AgentHealth> {
+        let seen = self.sub_agents().clone();
+        let (claude_code, codex) =
+            tokio::join!(agent::find(Agent::ClaudeCode), agent::find(Agent::Codex));
+        vec![
+            claude_code.health(Agent::ClaudeCode, seen.claude_code),
+            codex.health(Agent::Codex, seen.codex),
+        ]
     }
 
-    fn sub_agents(&self) -> MutexGuard<'_, Option<String>> {
+    fn sub_agents(&self) -> MutexGuard<'_, SubAgents> {
         self.sub_agents
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -855,6 +877,7 @@ impl Task {
                     return Next::Read;
                 };
                 let wrong = codex::refusals(&started, &tools.tools());
+                self.check_codex_sub_agents(&started);
                 if wrong.is_empty() {
                     // Mail that waited for the session.
                     return Next::Deliver;
@@ -897,12 +920,34 @@ impl Task {
                 .await;
                 Next::Read
             }
-            codex::Event::SubAgentUsed => Next::End((
-                AbandonCause::ProcessExited,
-                "it used a sub-agent, which a worker must not have",
-            )),
+            codex::Event::SubAgentUsed => {
+                *self.workers.sub_agents().of(Agent::Codex) = Some(format!(
+                    "worker {} used a sub-agent in a turn, and was stopped",
+                    id.get()
+                ));
+                Next::End((
+                    AbandonCause::ProcessExited,
+                    "it used a sub-agent, which a worker must not have; `descant health` says \
+                     more",
+                ))
+            }
             codex::Event::Unreadable | codex::Event::Other => Next::Read,
         }
+    }
+
+    /// What a Codex worker's session showed of sub-agents as it started, for `health`: a
+    /// sub-agent setting not off names the agent (the checks at start stop the worker); a
+    /// session with every one off clears it.
+    fn check_codex_sub_agents(&self, started: &codex::Started) {
+        let open = codex::sub_agents_open(started);
+        let mut all = self.workers.sub_agents();
+        *all.of(Agent::Codex) = (!open.is_empty()).then(|| {
+            format!(
+                "worker {}'s session started with `{}` not off, and was stopped",
+                self.id.get(),
+                open.join("`, `")
+            )
+        });
     }
 
     /// Settles the open turn on the end the agent reported; a stray end settles nothing. A
@@ -957,7 +1002,8 @@ impl Task {
         };
         let first = !std::mem::replace(session, true);
         let tools = claude_code::sub_agent_tools(started);
-        let mut seen = self.workers.sub_agents();
+        let mut all = self.workers.sub_agents();
+        let seen = all.of(Agent::ClaudeCode);
         if tools.is_empty() {
             if first {
                 *seen = None;

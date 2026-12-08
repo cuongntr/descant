@@ -921,6 +921,28 @@ fn a_worker_not_as_launched_is_refused_at_start() {
     );
 }
 
+/// What `health` reports of a Codex worker's sub-agents: each sub-agent setting not reported
+/// off, and nothing for the other settings.
+#[test]
+fn the_sub_agent_settings_not_off_are_named() {
+    let started = replay(&transcript("completed"), Permissions::Refuse, 0).started[0].clone();
+    assert_eq!(codex::sub_agents_open(&started), Vec::<String>::new());
+    let mut on = started.clone();
+    on.settings[3].1 = Some(true);
+    assert_eq!(codex::sub_agents_open(&on), ["agents.enabled"]);
+    let mut missing = started.clone();
+    missing
+        .settings
+        .retain(|(name, _)| name != "features.multi_agent_v2");
+    assert_eq!(
+        codex::sub_agents_open(&missing),
+        ["features.multi_agent_v2"]
+    );
+    let mut hooks = started;
+    hooks.settings[0].1 = Some(true);
+    assert_eq!(codex::sub_agents_open(&hooks), Vec::<String>::new());
+}
+
 #[test]
 fn the_launch_disables_the_humans_servers_and_names_descants() {
     let launch = codex::launch(

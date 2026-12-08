@@ -221,9 +221,11 @@ impl Found {
         }
     }
 
-    /// Claude Code's row of `health`. `sub_agents` says what a worker listed of the sub-agent
-    /// tools it must not have, if the last one to start a session did.
-    pub(crate) fn health(self, sub_agents: Option<String>) -> AgentHealth {
+    /// The agent's row of `health`. `sub_agents` says what a worker of the agent showed of the
+    /// sub-agents it must not have, if the last one to start a session did, or one used one
+    /// since.
+    pub(crate) fn health(self, agent: Agent, sub_agents: Option<String>) -> AgentHealth {
+        let facts = facts(agent);
         let (version, standing, problem) = match self {
             // Not installed is not wrong: the Human may use another agent.
             Self::Missing => (None, None, None),
@@ -232,10 +234,14 @@ impl Found {
                 None,
                 Some(Problem {
                     what: why,
-                    fix: "make `claude` on the daemon's PATH Claude Code; the daemon keeps the \
-                          PATH of the shell it was started from, so restart it from one where \
-                          `claude --version` works"
-                        .to_owned(),
+                    fix: format!(
+                        "make `{program}` on the daemon's PATH {title}; the daemon keeps the PATH \
+                         of the shell it was started from, so restart it from one where \
+                         `{program} {arg}` works",
+                        program = facts.program,
+                        title = facts.title,
+                        arg = facts.version_arg,
+                    ),
                 }),
             ),
             Self::Version {
@@ -244,7 +250,7 @@ impl Found {
                 let problem = match standing {
                     Standing::Breaking(reason) => Some(Problem {
                         what: format!("version {version} is known to break Descant: {reason}"),
-                        fix: install_tested(Agent::ClaudeCode),
+                        fix: install_tested(agent),
                     }),
                     Standing::Tested | Standing::Untested => None,
                 };
@@ -260,15 +266,16 @@ impl Found {
             Some(what) => Some(Problem {
                 what,
                 fix: format!(
-                    "the launch arguments no longer keep Claude Code's sub-agents out, and \
-                     Descant stops every worker that lists one; {}",
-                    install_tested(Agent::ClaudeCode)
+                    "the launch arguments no longer keep {}'s sub-agents out, and Descant stops \
+                     every worker that has one; {}",
+                    facts.title,
+                    install_tested(agent)
                 ),
             }),
             None => problem,
         };
         AgentHealth {
-            agent: Agent::ClaudeCode.name().to_owned(),
+            agent: agent.name().to_owned(),
             version,
             standing,
             problem,

@@ -42,10 +42,12 @@ fn a_team_whose_score_no_longer_checks_is_named_with_its_fix() {
         .call("health", &json!({"credential": credential}));
     let health = &answer["result"];
     assert_eq!(health["protocol"], 1, "{answer}");
-    // The stand-in `claude` gives a tested version (AC-004's agent row).
+    // The stand-ins `claude` and `codex` give tested versions (AC-004's agent rows).
     assert_eq!(
         health["agents"],
         json!([{"agent": "claude-code", "version": descant_agents::claude_code::TESTED[0],
+            "standing": "tested", "problem": null},
+            {"agent": "codex", "version": descant_agents::codex::TESTED[0],
             "standing": "tested", "problem": null}]),
         "{answer}"
     );

@@ -985,13 +985,18 @@ fn a_process_the_sweep_cannot_check_is_reported_and_blocks_nothing() {
 
 /// Claude Code's row of `health`.
 fn agent_row(c: &mut Connection, human: &Human) -> Value {
+    row_of(c, human, "claude-code")
+}
+
+/// `agent`'s row of `health`, which has one row for each agent, Claude Code's first.
+fn row_of(c: &mut Connection, human: &Human, agent: &str) -> Value {
     let answer = c.call("health", &json!({"credential": human.credential}));
     let agents = answer["result"]["agents"]
         .as_array()
         .unwrap_or_else(|| panic!("{answer}"));
-    assert_eq!(agents.len(), 1, "{answer}");
-    assert_eq!(agents[0]["agent"], "claude-code");
-    agents[0].clone()
+    let names: Vec<&Value> = agents.iter().map(|a| &a["agent"]).collect();
+    assert_eq!(names, [&json!("claude-code"), &json!("codex")], "{answer}");
+    agents.iter().find(|a| a["agent"] == agent).unwrap().clone()
 }
 
 /// The stand-ins that have started so far.
@@ -1608,6 +1613,86 @@ fn a_codex_turn_whose_ends_come_before_its_bind_settles_before_the_next_batch() 
     let row = world.wait_mail(second, "acknowledged", acknowledged);
     assert!(!row.redelivered);
     assert!(world.running(peer));
+}
+
+/// AC-003 for Codex, forced: `health` names Codex with the fix when a worker's session started
+/// with a sub-agent setting on, or a worker used a sub-agent in a turn; a worker whose session
+/// starts with them off clears it. Claude Code's row says nothing of it.
+#[test]
+fn a_codex_worker_with_a_sub_agent_is_named_by_health_until_one_starts_without() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let row = row_of(&mut c, &human, "codex");
+    assert_eq!(
+        (&row["version"], &row["standing"], &row["problem"]),
+        (
+            &json!(descant_agents::codex::TESTED[0]),
+            &json!("tested"),
+            &Value::Null
+        ),
+        "{row}"
+    );
+    for (plan, said) in [
+        (
+            "start-agents",
+            "session started with `agents.enabled` not off",
+        ),
+        ("sub-agent", "used a sub-agent in a turn"),
+    ] {
+        plan_roles(&world.state, &[("peer", &format!("codex:{plan}"))]);
+        let peer = human.start(&mut c, "peer");
+        human.send(&mut c, peer, plan, plan);
+        eventually(&format!("{plan}: the worker to be stopped"), || {
+            !world.running(peer)
+        });
+        let row = row_of(&mut c, &human, "codex");
+        let what = row["problem"]["what"].as_str().unwrap_or_default();
+        let fix = row["problem"]["fix"].as_str().unwrap_or_default();
+        assert!(
+            what.contains(&format!("worker {peer}")) && what.contains(said),
+            "{plan}: {row}"
+        );
+        assert!(fix.contains("keep Codex's sub-agents out"), "{plan}: {row}");
+        assert_eq!(agent_row(&mut c, &human)["problem"], Value::Null);
+
+        plan_roles(&world.state, &[("peer", "codex:completed")]);
+        let other = human.start(&mut c, "peer");
+        let mail = human.send(&mut c, other, &format!("{plan}-after"), "hello");
+        world.wait_mail(mail, "acknowledged", acknowledged);
+        assert_eq!(row_of(&mut c, &human, "codex")["problem"], Value::Null);
+        human.stop(&mut c, other);
+    }
+}
+
+/// AC-019 for Codex: at a version listed as breaking a worker does not start, and the reason is
+/// in the answer, the team's record and `health`.
+#[test]
+fn a_codex_worker_does_not_start_at_a_breaking_version() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "codex:completed")]);
+    let tested = descant_agents::codex::TESTED[0];
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_BREAKING", tested)]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let before = starts(&world);
+    let answer = c.call("start", &human.params(json!({"role": "peer"})));
+    let reason = format!("Codex {tested} is known to break Descant: a test lists it as breaking");
+    let said = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(said.contains(&reason), "{answer}");
+    let stops = world.records("crew", RecordKind::Stop);
+    assert!(stops.last().unwrap().contains(&reason), "{stops:?}");
+    assert_eq!(starts(&world), before, "no process started");
+    let row = row_of(&mut c, &human, "codex");
+    assert_eq!(row["standing"], "breaking", "{row}");
+    assert!(
+        row["problem"]["fix"]
+            .as_str()
+            .is_some_and(|fix| fix.contains(tested)),
+        "{row}"
+    );
+    assert_eq!(agent_row(&mut c, &human)["standing"], "tested");
 }
 
 /// AC-019 for Codex: at an untested version a worker starts with a warning naming Codex.

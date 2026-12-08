@@ -258,7 +258,7 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
     let response = match served {
         Served::Answer(response) => response,
         Served::Health(id, mut health) => {
-            health.agents = vec![shared.workers.agent_health().await];
+            health.agents = shared.workers.agent_health().await;
             Response::result(id, &health)
         }
         Served::Deliver(response, worker) => {

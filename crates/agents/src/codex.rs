@@ -191,6 +191,26 @@ pub struct ServerStatus {
     pub tools: Vec<String>,
 }
 
+/// The settings of [`REQUIRED`] that keep sub-agents out.
+const SUB_AGENT_SETTINGS: [&str; 2] = ["features.multi_agent_v2", "agents.enabled"];
+
+/// What a worker reported at start that would let it start a sub-agent: each sub-agent setting
+/// not reported off. Empty when sub-agents are kept out. Codex lists no built-in tools, so these
+/// settings stand for a tool list (the design's "Workers").
+#[must_use]
+pub fn sub_agents_open(started: &Started) -> Vec<String> {
+    SUB_AGENT_SETTINGS
+        .iter()
+        .filter(|name| {
+            !started
+                .settings
+                .iter()
+                .any(|(listed, value)| listed == *name && *value == Some(false))
+        })
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
 /// Why a worker must not go on with what it reported at start: a setting that is not as
 /// launched, or an MCP server other than Descant's. Empty when all is as it should be.
 #[must_use]
