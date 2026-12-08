@@ -19,7 +19,9 @@ test("the committed types were generated from the committed schema", () => {
 
 test("types generated from another schema are named stale, with the fix", () => {
   const text = readFileSync(schemaFile, "utf8");
-  const stale = staleTypes(text.replace('"x-protocol": 1', '"x-protocol": 2'), schemaHash(text));
+  const other = text.replace(/"x-protocol": \d+/, '"x-protocol": 999');
+  assert.notEqual(other, text);
+  const stale = staleTypes(other, schemaHash(text));
   assert.match(stale ?? "", /run `npm run generate`/);
 });
 

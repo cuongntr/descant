@@ -321,7 +321,10 @@ pub fn connect_to(state: &StateDir) -> Connection {
         reader: BufReader::new(stream.try_clone().unwrap()),
         writer: stream,
     };
-    let hello = connection.call("hello", &json!({"protocol": 1, "client": "test"}));
+    let hello = connection.call(
+        "hello",
+        &json!({"protocol": descant_protocol::PROTOCOL_VERSION, "client": "test"}),
+    );
     assert!(hello.get("result").is_some(), "{hello}");
     connection
 }

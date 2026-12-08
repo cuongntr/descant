@@ -297,6 +297,24 @@ impl Store {
         one_worker(changed, worker)
     }
 
+    /// Records the agent a worker's latest start ran, which `status` and `view` show: what the
+    /// Human named, or what `config.toml` set at that start (FEAT-002/WP-028).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the participant is not a worker; [`StoreError::Database`].
+    pub fn set_agent(&mut self, worker: ParticipantId, agent: &str) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE participant SET agent = ?2 WHERE id = ?1 AND kind = ?3",
+            (
+                codec::sql(worker.get())?,
+                agent,
+                codec::kind_to_sql(ParticipantKind::Worker),
+            ),
+        )?;
+        one_worker(changed, worker)
+    }
+
     /// Records that a worker stopped, and why: no process, and no credential, which dies with
     /// it.
     ///

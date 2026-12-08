@@ -260,7 +260,7 @@ fn a_worker_may_not_read_the_humans_inbox() {
     home.ok(&["team", "found", "lead-peer"]);
     let (_, credential) = start(&home, "peer");
     let mut raw = home.raw();
-    raw.hello(1);
+    raw.hello(descant_protocol::PROTOCOL_VERSION);
     let worker = std::fs::read_to_string(credential).unwrap();
     let answer = raw.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "inbox",
                                   "params": {"credential": worker.trim()}}));
@@ -296,8 +296,7 @@ fn a_call_the_daemon_dies_in_is_unreachable() {
             if !says_hello {
                 return line;
             }
-            let hello =
-                json!({"jsonrpc": "2.0", "id": 1, "result": {"protocol": 1, "daemon": "x"}});
+            let hello = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocol": descant_protocol::PROTOCOL_VERSION, "daemon": "x"}});
             writeln!(writer, "{hello}").unwrap();
             line.clear();
             reader.read_line(&mut line).unwrap();

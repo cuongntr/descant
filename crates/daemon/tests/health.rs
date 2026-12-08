@@ -41,7 +41,11 @@ fn a_team_whose_score_no_longer_checks_is_named_with_its_fix() {
         .connect()
         .call("health", &json!({"credential": credential}));
     let health = &answer["result"];
-    assert_eq!(health["protocol"], 1, "{answer}");
+    assert_eq!(
+        health["protocol"],
+        descant_protocol::PROTOCOL_VERSION,
+        "{answer}"
+    );
     // The stand-ins `claude`, `codex` and `pi` give tested versions (AC-004's agent rows).
     assert_eq!(
         health["agents"],

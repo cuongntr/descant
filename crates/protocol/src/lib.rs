@@ -27,7 +27,7 @@ pub use paths::{MustExist, StateDir, StateDirError, UnsafeState, config_file};
 pub use secret::{Credential, MailText};
 
 /// The protocol version this build speaks. Client and daemon must be equal in Phase 1.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The JSON-RPC error code of every refusal; the reason is in `data.refusal`.
 pub const REFUSAL_CODE: i64 = -32000;

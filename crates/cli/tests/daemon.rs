@@ -112,7 +112,7 @@ fn a_stop_does_not_wait_for_the_caller_to_read_the_answer() {
     let home = Home::new();
     home.ok(&["daemon", "start"]);
     let mut raw = home.raw();
-    raw.hello(1);
+    raw.hello(descant_protocol::PROTOCOL_VERSION);
     let stop = json!({"jsonrpc": "2.0", "id": 2, "method": "daemon.stop",
         "params": {"credential": home.credential()}});
     raw.writer
@@ -132,7 +132,12 @@ fn connections_past_the_bound_are_closed_and_the_daemon_still_serves() {
     home.ok(&["daemon", "start"]);
     let mut open: Vec<Raw> = (0..128).map(|_| home.raw()).collect();
     // Each of those is served: it answers hello.
-    assert!(open[127].hello(1).get("result").is_some());
+    assert!(
+        open[127]
+            .hello(descant_protocol::PROTOCOL_VERSION)
+            .get("result")
+            .is_some()
+    );
     let mut past = home.raw();
     assert!(past.closed(), "a connection past the bound was served");
     open.clear();
@@ -147,10 +152,13 @@ fn connections_past_the_bound_are_closed_and_the_daemon_still_serves() {
 fn a_client_of_another_protocol_version_is_refused() {
     let home = Home::new();
     home.ok(&["daemon", "start"]);
-    let mut raw = home.raw();
-    let answer = raw.hello(999);
-    assert_eq!(answer["error"]["data"]["refusal"], "version_mismatch");
-    assert!(raw.closed());
+    // A later one, and protocol 1, which had no `view` and no named agent (WP-028).
+    for version in [999, 1] {
+        let mut raw = home.raw();
+        let answer = raw.hello(version);
+        assert_eq!(answer["error"]["data"]["refusal"], "version_mismatch");
+        assert!(raw.closed());
+    }
 }
 
 #[test]
@@ -168,7 +176,11 @@ fn a_call_needs_hello_first_and_a_registered_credential() {
     assert!(raw.closed());
 
     let mut raw = home.raw();
-    assert!(raw.hello(1).get("result").is_some());
+    assert!(
+        raw.hello(descant_protocol::PROTOCOL_VERSION)
+            .get("result")
+            .is_some()
+    );
     let wrong = "0".repeat(64);
     let answer = raw.send(&status(&wrong));
     assert_eq!(
@@ -219,7 +231,7 @@ fn the_client_sends_no_credential_to_a_daemon_of_another_version() {
         let mut writer = stream;
         let mut hello = String::new();
         reader.read_line(&mut hello).unwrap();
-        let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocol": 2, "daemon": "9"}});
+        let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocol": 999, "daemon": "9"}});
         writer.write_all(format!("{answer}\n").as_bytes()).unwrap();
         let mut next = String::new();
         let _ = reader.read_line(&mut next);

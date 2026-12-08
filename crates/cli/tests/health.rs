@@ -42,7 +42,7 @@ fn a_running_daemon_with_sound_teams_passes() {
     assert!(passed, "{shown}");
     for expected in [
         "daemon: running, pid ",
-        ", protocol 1, ok",
+        ", protocol 2, ok",
         "team lead-peer: score lead-peer, ok",
         "team mine: score advisor, ok",
         "claude-code: 2.1.337, tested, ok",
@@ -101,7 +101,7 @@ fn a_daemon_speaking_another_protocol_fails_with_its_fix() {
         let hello: Value = serde_json::from_str(&line).unwrap();
         let refusal = json!({"jsonrpc": "2.0", "id": hello["id"], "error": {
             "code": -32000,
-            "message": "this client speaks protocol 1 and the daemon 2",
+            "message": "this client speaks protocol 2 and the daemon 3",
             "data": {"refusal": "version_mismatch"}}});
         writeln!(&stream, "{refusal}").unwrap();
     });
@@ -109,8 +109,8 @@ fn a_daemon_speaking_another_protocol_fails_with_its_fix() {
     other.join().unwrap();
     assert!(!passed, "{shown}");
     assert!(
-        shown.contains("broken: version_mismatch: this client speaks protocol 1 and the daemon 2")
-            && shown.contains("then start it with this one, which speaks protocol 1"),
+        shown.contains("broken: version_mismatch: this client speaks protocol 2 and the daemon 3")
+            && shown.contains("then start it with this one, which speaks protocol 2"),
         "{shown}"
     );
 }

@@ -148,7 +148,7 @@ fn a_call_needs_the_humans_credential_and_one_of_its_teams() {
 
     // A call with no credential at all.
     let mut raw = home.raw();
-    raw.hello(1);
+    raw.hello(descant_protocol::PROTOCOL_VERSION);
     let answer = raw.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "send",
         "params": {"to": "peer", "client_id": "1", "body": "hello"}}));
     assert_eq!(

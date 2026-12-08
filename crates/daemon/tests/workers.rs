@@ -389,6 +389,16 @@ fn a_worker_runs_the_agent_and_model_the_human_named_at_its_start() {
         (pi, "pi"),
         (configured, "codex"),
     ]);
+    // `status` shows the agent each worker's latest start ran (WP-028).
+    let status = c.call("status", &json!({"credential": human.credential}));
+    let agents: Vec<&str> = status["result"]["teams"][0]["participants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{status}"))
+        .iter()
+        .skip(1)
+        .map(|p| p["agent"].as_str().unwrap())
+        .collect();
+    assert_eq!(agents, ["codex", "claude-code", "pi", "codex"], "{status}");
 }
 
 /// Only the Human names an agent or a model, only for a new worker, and only one Descant knows;

@@ -436,7 +436,7 @@ starting it, `descant start <role> --agent <agent> --model <model>` (FEAT-002/WP
 2026-12-08), so one role can have workers on several agents, as AC-022's `council` does; a model
 named alone is for the agent the file sets, and an agent named alone runs its own default
 model. The worker keeps what was named for each start again, while a worker with nothing named
-reads the file again at each of its starts. A worker's start runs what the file sets: the agents
+reads the file again at each of its starts. The participant's agent, which `status` and `view` show, is the one its latest start ran. A worker's start runs what the file sets: the agents
 run on the Human's accounts. Unknown keys and agents are findings, reported as a score's are.
 `score check` reports every finding at once with its line and the valid names; unknown keys,
 including Phase 2's work rules, are findings.
@@ -569,7 +569,7 @@ All are new; in Phase 1 every consumer ships in this repository, except the codi
 
 | Contract | Defined in | Consumers | Compatibility rule | Check |
 |---|---|---|---|---|
-| Control channel | `crates/protocol`, `schema/control.schema.json` | `client` (the CLI, the view, `mcp`), the pi extension | a client sends its protocol version on connect; Phase 1 requires an exact match and `health` reports a mismatch; a stable external version is REQ-032, Phase 4 | regenerating the schema shows no diff; a pi-extension test against a real daemon |
+| Control channel | `crates/protocol`, `schema/control.schema.json` | `client` (the CLI, the view, `mcp`), the pi extension | a client sends its protocol version on connect; Phase 1 requires an exact match and `health` reports a mismatch; the version rises with any method or field added, so a daemon older than its client refuses rather than drop what it does not know (2 since `view` and `start`'s `agent` and `model`, FEAT-002/WP-028); a stable external version is REQ-032, Phase 4 | regenerating the schema shows no diff; a pi-extension test against a real daemon |
 | Agent tools | `crates/protocol`, [Agent tools](#agent-tools) | the three coding agents | names, parameters and refusal codes identical for every agent | brief, AC-005 |
 | Score file | `crates/score`; `scores/` | score authors | `descant_score = 1`; a later format raises it and Phase 1 refuses it by name | `score check` on the shipped scores and on the finding fixtures |
 | Human configuration | `crates/agents` (`config.toml` in `DESCANT_CONFIG_DIR`, else `$XDG_CONFIG_HOME/descant`, else `$HOME/.config/descant`) | the Human | unknown keys are findings | parse tests |

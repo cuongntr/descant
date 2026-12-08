@@ -719,10 +719,12 @@ impl Workers {
         let team = worker.team;
         let role = worker.role.clone();
         let warning_kept = warning.clone();
+        let agent = choice.agent.name();
         let recorded = self
             .writer
             .run(move |store| {
                 store.set_process(id, Process { pid, start, boot })?;
+                store.set_agent(id, agent)?;
                 let mut detail = format!(
                     "worker {} of role `{role}` started, process {pid}",
                     id.get()
