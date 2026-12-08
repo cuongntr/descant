@@ -4,7 +4,7 @@
 //
 //     npm run build
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -32,9 +32,12 @@ async function main(): Promise<void> {
     console.error(`build refused: ${stale}`);
     process.exit(1);
   }
-  await build({
+  const built = await build({
     entryPoints: [join(here, "../src/extension.ts")],
     outfile: bundleFile,
+    // Kept in memory and written only when it changed: the binary embeds the file, and a new
+    // timestamp alone would make cargo build it again.
+    write: false,
     bundle: true,
     platform: "node",
     format: "esm",
@@ -47,6 +50,16 @@ async function main(): Promise<void> {
     },
     logLevel: "warning",
   });
+  const bundle = built.outputFiles[0]!.text;
+  let current: string | null = null;
+  try {
+    current = readFileSync(bundleFile, "utf8");
+  } catch {
+    // No bundle yet.
+  }
+  if (current !== bundle) {
+    writeFileSync(bundleFile, bundle);
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

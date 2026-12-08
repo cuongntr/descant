@@ -23,6 +23,9 @@ struct Facts {
     tested: &'static [&'static str],
     breaking: &'static [(&'static str, &'static str)],
     read_version: fn(&str) -> Option<String>,
+    /// Variables the agent sets for the commands it runs, which a worker started from one of
+    /// its sessions must not inherit.
+    session_variables: &'static [&'static str],
     standing: fn(&str, &[(&str, &'static str)]) -> Standing,
 }
 
@@ -35,6 +38,7 @@ fn facts(agent: Agent) -> Facts {
             tested: claude_code::TESTED,
             breaking: claude_code::BREAKING,
             read_version: claude_code::read_version,
+            session_variables: claude_code::SESSION_VARIABLES,
             standing: claude_code::standing,
         },
         Agent::Codex => Facts {
@@ -44,6 +48,7 @@ fn facts(agent: Agent) -> Facts {
             tested: codex::TESTED,
             breaking: codex::BREAKING,
             read_version: codex::read_version,
+            session_variables: &[],
             standing: codex::standing,
         },
         Agent::Pi => Facts {
@@ -53,6 +58,7 @@ fn facts(agent: Agent) -> Facts {
             tested: pi::TESTED,
             breaking: pi::BREAKING,
             read_version: pi::read_version,
+            session_variables: pi::SESSION_VARIABLES,
             standing: pi::standing,
         },
     }
@@ -95,11 +101,10 @@ fn runnable(file: &Path) -> bool {
 /// may have been started from.
 pub(crate) fn command(program: &Path) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    for variable in claude_code::SESSION_VARIABLES
-        .iter()
-        .chain(pi::SESSION_VARIABLES)
-    {
-        command.env_remove(variable);
+    for agent in Agent::ALL {
+        for variable in facts(agent).session_variables {
+            command.env_remove(variable);
+        }
     }
     command
 }

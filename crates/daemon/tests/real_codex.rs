@@ -102,7 +102,7 @@ impl Real {
             project,
             home,
             marks,
-            descant: descant_binary(),
+            descant: common::descant_binary(),
             humans: humans_config(),
         })
     }
@@ -200,33 +200,6 @@ fn humans_home() -> Option<PathBuf> {
 
 fn humans_config() -> Option<Vec<u8>> {
     std::fs::read(humans_home()?.join("config.toml")).ok()
-}
-
-/// The `descant` binary of the tree under test, built by this test into a target directory of
-/// its own, so no other build's binary can stand in for it.
-fn descant_binary() -> String {
-    static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("real-descant");
-            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let status = Command::new(env!("CARGO"))
-                .args([
-                    "build",
-                    "--quiet",
-                    "--locked",
-                    "-p",
-                    "descant-cli",
-                    "--target-dir",
-                ])
-                .arg(&target)
-                .current_dir(&workspace)
-                .status()
-                .unwrap();
-            assert!(status.success(), "building the descant binary failed");
-            target.join("debug/descant").to_str().unwrap().to_owned()
-        })
-        .clone()
 }
 
 /// Writes the Human's configuration as the tests have it: in the home's `config.toml` the low
@@ -627,38 +600,12 @@ fn a_real_codex_worker_is_given_descants_tools_and_refused_with_the_clis_codes()
         assert!(refusals.iter().any(|r| r.contains(said)), "{refusals:?}");
     }
     // The Human meets the same refusals with the same codes.
-    let (send, start) = human_outside_the_routes(&mut c, &human, &real.project);
+    let (send, start) = common::human_outside_the_routes(&mut c, &human.credential, &real.project);
     assert_eq!(send, json!(Refusal::RouteNotAllowed.code()));
     assert_eq!(start, json!(Refusal::StartNotAllowed.code()));
     drop(c);
     drop(daemon);
     real.humans_config_unchanged();
-}
-
-/// The codes the Human gets for a send and a start outside the routes of a score of its own, as
-/// in the Claude Code tests.
-fn human_outside_the_routes(c: &mut Connection, human: &Human, project: &Path) -> (Value, Value) {
-    let refused = |answer: Value| answer["error"]["data"]["refusal"].clone();
-    // Role `other` is reached only through role `a`, which the lead may start.
-    let outside = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmay_start = [\"a\"]\n\
-                   [roles.a]\nmay_start = [\"other\"]\n[roles.other]\n";
-    let other = c.call(
-        "team.found",
-        &json!({"credential": human.credential, "score": "outside", "score_text": outside,
-                "directory": project, "name": "outside"}),
-    );
-    assert_eq!(other["result"]["team"], "outside", "{other}");
-    let as_human = |mut args: Value| {
-        args["credential"] = json!(human.credential);
-        args["team"] = json!("outside");
-        args
-    };
-    let send = c.call(
-        "send",
-        &as_human(json!({"to": "other", "body": "x", "client_id": "1"})),
-    );
-    let start = c.call("start", &as_human(json!({"role": "other"})));
-    (refused(send), refused(start))
 }
 
 /// A Codex and a Claude Code worker in one team exchange mail both ways, each mail acknowledged
@@ -730,17 +677,9 @@ fn recording_descant(real: &Real) -> (PathBuf, PathBuf, PathBuf) {
     (wrapper, asked, told)
 }
 
-fn messages(file: &Path) -> Vec<Value> {
-    std::fs::read_to_string(file)
-        .unwrap()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
-}
-
 /// The tools `descant mcp` listed to the agent.
 fn listed_tools(told: &Path) -> Vec<Value> {
-    messages(told)
+    common::jsonl(told)
         .into_iter()
         .find_map(|answer| answer["result"]["tools"].as_array().cloned())
         .unwrap_or_else(|| panic!("no tools/list answer in {}", told.display()))
@@ -748,8 +687,8 @@ fn listed_tools(told: &Path) -> Vec<Value> {
 
 /// Each `tools/call` the agent made, with the answer it was given.
 fn tool_calls(asked: &Path, told: &Path) -> Vec<(Value, Value)> {
-    let answers = messages(told);
-    messages(asked)
+    let answers = common::jsonl(told);
+    common::jsonl(asked)
         .into_iter()
         .filter(|m| m["method"] == "tools/call")
         .map(|m| {

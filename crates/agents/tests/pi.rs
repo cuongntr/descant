@@ -88,38 +88,36 @@ fn replay(records: &str, batches: u64) -> Replay {
     for line in records.lines() {
         let read = session.read(line);
         seen.replies.extend(
-            read.replies
+            read.reply
                 .iter()
-                .map(|r| serde_json::from_str(r).unwrap()),
+                .map(|r| serde_json::from_str::<Value>(r).unwrap()),
         );
-        for event in read.events {
-            match event {
-                Event::TurnEnded(end) => {
-                    let Some(turn) = open.take() else {
-                        seen.settled.push(Settled::Stray);
-                        continue;
-                    };
-                    match turn.settle(&end) {
-                        Settlement::Completed(_) => seen.settled.push(Settled::Completed),
-                        Settlement::Unfinished(turn) => {
-                            seen.settled.push(Settled::Unfinished(turn.reason()));
-                        }
-                        Settlement::Stray(turn) => {
-                            seen.settled.push(Settled::Stray);
-                            open = Some(turn);
-                            continue;
-                        }
+        match read.event {
+            Event::TurnEnded(end) => {
+                let Some(turn) = open.take() else {
+                    seen.settled.push(Settled::Stray);
+                    continue;
+                };
+                match turn.settle(&end) {
+                    Settlement::Completed(_) => seen.settled.push(Settled::Completed),
+                    Settlement::Unfinished(turn) => {
+                        seen.settled.push(Settled::Unfinished(turn.reason()));
                     }
-                    give(&mut session, &mut seen, &mut open);
+                    Settlement::Stray(turn) => {
+                        seen.settled.push(Settled::Stray);
+                        open = Some(turn);
+                        continue;
+                    }
                 }
-                Event::NotStarted(_) => {
-                    open = None;
-                    seen.settled.push(Settled::NotStarted);
-                }
-                Event::Refused { tool } => seen.refused.push(tool),
-                Event::Unreadable => panic!("unreadable: {line}"),
-                Event::Other => seen.others += 1,
+                give(&mut session, &mut seen, &mut open);
             }
+            Event::NotStarted(_) => {
+                open = None;
+                seen.settled.push(Settled::NotStarted);
+            }
+            Event::Refused { tool } => seen.refused.push(tool),
+            Event::Unreadable => panic!("unreadable: {line}"),
+            Event::Other => seen.others += 1,
         }
     }
     seen
@@ -242,19 +240,19 @@ fn only_a_run_that_stopped_and_was_not_aborted_completes() {
 fn a_settle_with_no_turn_open_settles_nothing() {
     let mut session = Session::new();
     let settled = json!({"type": "agent_settled", "aborted": false}).to_string();
-    assert_eq!(session.read(&settled).events, [Event::Other]);
+    assert_eq!(session.read(&settled).event, Event::Other);
     let stopped =
         json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}});
-    assert_eq!(session.read(&stopped.to_string()).events, [Event::Other]);
+    assert_eq!(session.read(&stopped.to_string()).event, Event::Other);
     let (_, id) = deliver(&mut session).unwrap();
     // The message before the batch is not this turn's.
-    let end = session.read(&settled).events;
+    let end = session.read(&settled).event;
     assert_eq!(
         end,
-        [Event::TurnEnded(descant_domain::turn::ReportedEnd {
+        Event::TurnEnded(descant_domain::turn::ReportedEnd {
             agent_turn: Some(id),
             outcome: Outcome::Failed,
-        })]
+        })
     );
 }
 
@@ -288,11 +286,8 @@ fn a_prompt_that_started_no_run_is_not_started() {
     for answer in answers {
         let mut session = Session::new();
         deliver(&mut session).unwrap();
-        let events = session.read(&answer.to_string()).events;
-        assert!(
-            matches!(events[..], [Event::NotStarted(_)]),
-            "{answer}: {events:?}"
-        );
+        let event = session.read(&answer.to_string()).event;
+        assert!(matches!(event, Event::NotStarted(_)), "{answer}: {event:?}");
         assert_eq!(session.can_deliver(), Ok(()), "{answer}");
     }
     let mut session = Session::new();
@@ -304,8 +299,8 @@ fn a_prompt_that_started_no_run_is_not_started() {
                "data": {"disposition": "started"}}),
     ] {
         assert_eq!(
-            session.read(&other.to_string()).events,
-            [Event::Other],
+            session.read(&other.to_string()).event,
+            Event::Other,
             "{other}"
         );
     }
@@ -324,17 +319,17 @@ fn the_extensions_questions_are_answered() {
     };
     let read = session.read(&ask("confirm", "descant: permission", "write"));
     assert_eq!(
-        read.events,
-        [Event::Refused {
+        read.event,
+        Event::Refused {
             tool: "write".into()
-        }]
+        }
     );
     assert_eq!(
-        read.replies,
-        [format!(
+        read.reply,
+        Some(format!(
             "{}\n",
             json!({"type": "extension_ui_response", "id": "q1", "confirmed": false})
-        )]
+        ))
     );
     // What is not a tool's name is not kept.
     let read = session.read(&ask(
@@ -343,36 +338,36 @@ fn the_extensions_questions_are_answered() {
         "rm -rf /; echo secret",
     ));
     assert_eq!(
-        read.events,
-        [Event::Refused {
+        read.event,
+        Event::Refused {
             tool: "a tool".into()
-        }]
+        }
     );
     for method in ["confirm", "select", "input", "editor"] {
         let read = session.read(&ask(method, "something else", "?"));
-        assert_eq!(read.events, [Event::Other], "{method}");
+        assert_eq!(read.event, Event::Other, "{method}");
         assert_eq!(
-            read.replies,
-            [format!(
+            read.reply,
+            Some(format!(
                 "{}\n",
                 json!({"type": "extension_ui_response", "id": "q1", "cancelled": true})
-            )],
+            )),
             "{method}"
         );
     }
     let read = session.read(&ask("notify", "descant: permission", "bash"));
-    assert_eq!((read.events, read.replies), (vec![Event::Other], vec![]));
+    assert_eq!((read.event, read.reply), (Event::Other, None));
     let no_id = json!({"type": "extension_ui_request", "method": "confirm",
                        "title": "descant: permission", "message": "bash"});
     let read = session.read(&no_id.to_string());
-    assert_eq!((read.events, read.replies), (vec![Event::Other], vec![]));
+    assert_eq!((read.event, read.reply), (Event::Other, None));
 }
 
 #[test]
 fn a_line_that_is_not_one_object_is_unreadable() {
     let mut session = Session::new();
     for line in ["", "not json", "[1]", "\"text\""] {
-        assert_eq!(session.read(line).events, [Event::Unreadable], "{line}");
+        assert_eq!(session.read(line).event, Event::Unreadable, "{line}");
     }
 }
 

@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -118,14 +118,13 @@ pub fn plan_roles(state: &StateDir, roles: &[(&str, &str)]) {
     let mut text = String::new();
     for (role, plan) in roles {
         let _ = writeln!(text, "[workers.roles.{role}]");
-        let plan = if let Some(plan) = plan.strip_prefix("codex:") {
-            let _ = writeln!(text, "agent = \"codex\"");
-            plan
-        } else if let Some(plan) = plan.strip_prefix("pi:") {
-            let _ = writeln!(text, "agent = \"pi\"");
-            plan
-        } else {
-            plan
+        // `<agent>:<plan>` names the agent; a plan alone is for Claude Code.
+        let plan = match plan.split_once(':') {
+            Some((agent @ ("codex" | "pi"), plan)) => {
+                let _ = writeln!(text, "agent = \"{agent}\"");
+                plan
+            }
+            _ => plan,
         };
         let _ = writeln!(text, "model = \"{plan}\"");
     }
@@ -409,7 +408,7 @@ pub mod stand_in {
     );
 
     /// Reads no more of its input: after its first 4 KiB, saying so in `stalled`, when `stall`.
-    fn stop_reading(stall: bool, stalled: &Path) -> ! {
+    pub(super) fn stop_reading(stall: bool, stalled: &Path) -> ! {
         if stall {
             let mut first = [0u8; 4096];
             std::io::Read::read_exact(&mut std::io::stdin().lock(), &mut first).unwrap();
@@ -992,14 +991,7 @@ pub mod stand_in_pi {
         variables.sort();
         std::fs::write(given.join(format!("{tag}.env")), variables.join("\n")).unwrap();
         if plan == "mute" || plan == "stall" {
-            if plan == "stall" {
-                let mut first = [0u8; 4096];
-                std::io::Read::read_exact(&mut std::io::stdin().lock(), &mut first).unwrap();
-                std::fs::write(given.join(format!("{tag}.stalled")), "").unwrap();
-            }
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(3600));
-            }
+            super::stand_in::stop_reading(plan == "stall", &given.join(format!("{tag}.stalled")));
         }
         let steps: Vec<&str> = plan.split(',').collect();
         let mut log = std::fs::OpenOptions::new()
@@ -1135,4 +1127,71 @@ impl Connection {
             Ok(_) => Some(serde_json::from_str(&answer).unwrap()),
         }
     }
+}
+
+/// The `descant` binary of the tree under test, built by the tests against the real agents into
+/// a target directory of their own, so no other build's binary can stand in for it.
+pub fn descant_binary() -> String {
+    static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("real-descant");
+            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let status = Command::new(env!("CARGO"))
+                .args([
+                    "build",
+                    "--quiet",
+                    "--locked",
+                    "-p",
+                    "descant-cli",
+                    "--target-dir",
+                ])
+                .arg(&target)
+                .current_dir(&workspace)
+                .status()
+                .unwrap();
+            assert!(status.success(), "building the descant binary failed");
+            target.join("debug/descant").to_str().unwrap().to_owned()
+        })
+        .clone()
+}
+
+/// The refusal codes the Human with `credential` gets for a send and a start outside the routes
+/// of a score of its own, founded as team `outside` in `project`.
+pub fn human_outside_the_routes(
+    c: &mut Connection,
+    credential: &str,
+    project: &Path,
+) -> (Value, Value) {
+    let refused = |answer: Value| answer["error"]["data"]["refusal"].clone();
+    // Role `other` is reached only through role `a`, which the lead may start.
+    let outside = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmay_start = [\"a\"]\n\
+                   [roles.a]\nmay_start = [\"other\"]\n[roles.other]\n";
+    let other = c.call(
+        "team.found",
+        &json!({"credential": credential, "score": "outside", "score_text": outside,
+                "directory": project, "name": "outside"}),
+    );
+    assert_eq!(other["result"]["team"], "outside", "{other}");
+    let as_human = |mut args: Value| {
+        args["credential"] = json!(credential);
+        args["team"] = json!("outside");
+        args
+    };
+    let send = c.call(
+        "send",
+        &as_human(json!({"to": "other", "body": "x", "client_id": "1"})),
+    );
+    let start = c.call("start", &as_human(json!({"role": "other"})));
+    (refused(send), refused(start))
+}
+
+/// Each JSON value of a file of JSON lines; a line that is not one is passed over, and a
+/// missing file has none.
+pub fn jsonl(file: &Path) -> Vec<Value> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
 }

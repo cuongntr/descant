@@ -159,11 +159,12 @@ pub enum Event {
     Other,
 }
 
-/// What reading one line gave: its events in order, and the lines to write in answer.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// What reading one line gave: what it means, and the line to write in answer, if any. pi's
+/// records are one event each, unlike Codex's messages.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Read {
-    pub events: Vec<Event>,
-    pub replies: Vec<String>,
+    pub event: Event,
+    pub reply: Option<String>,
 }
 
 /// The prompt whose run is open.
@@ -231,36 +232,32 @@ impl Session {
     pub fn read(&mut self, line: &str) -> Read {
         let Ok(Value::Object(record)) = serde_json::from_str::<Value>(line) else {
             return Read {
-                events: vec![Event::Unreadable],
-                replies: Vec::new(),
+                event: Event::Unreadable,
+                reply: None,
             };
         };
-        let text = |key: &str| record.get(key).and_then(Value::as_str);
-        let mut read = Read::default();
-        let event = match text("type") {
-            Some("response") if text("command") == Some("prompt") => self.answered(&record),
-            Some("message_end") => {
-                let message = record.get("message");
-                let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
-                if let (Some("assistant"), Some(open)) = (role, &mut self.open) {
-                    open.last_stop = message
-                        .and_then(|m| m.get("stopReason"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                }
-                Event::Other
+        let event = match text(&record, "type") {
+            Some("response") if text(&record, "command") == Some("prompt") => {
+                self.answered(&record)
             }
+            Some("message_end") => self.message_ended(record.get("message")),
             Some("agent_settled") => self.settled(record.get("aborted")),
-            Some("extension_ui_request") => {
-                let (event, reply) =
-                    dialog(text("id"), text("method"), text("title"), text("message"));
-                read.replies.extend(reply);
-                event
-            }
+            Some("extension_ui_request") => return dialog(&record),
             _ => Event::Other,
         };
-        read.events.push(event);
-        read
+        Read { event, reply: None }
+    }
+
+    /// Keeps how an assistant message of the open run stopped.
+    fn message_ended(&mut self, message: Option<&Value>) -> Event {
+        let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
+        if let (Some("assistant"), Some(open)) = (role, &mut self.open) {
+            open.last_stop = message
+                .and_then(|m| m.get("stopReason"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        Event::Other
     }
 
     /// The answer to a `prompt`: the open prompt's, when it started no run, ends it.
@@ -316,37 +313,41 @@ impl Session {
 
 /// What a dialog of the worker's extension is answered: Descant's permission question no, and
 /// any other dialog cancelled; a notification nothing.
-fn dialog(
-    id: Option<&str>,
-    method: Option<&str>,
-    title: Option<&str>,
-    message: Option<&str>,
-) -> (Event, Option<String>) {
-    let Some(id) = id else {
-        return (Event::Other, None);
+fn dialog(record: &serde_json::Map<String, Value>) -> Read {
+    let other = |reply| Read {
+        event: Event::Other,
+        reply,
     };
-    match method {
-        Some("confirm") if title == Some(PERMISSION_TITLE) => {
+    let Some(id) = text(record, "id") else {
+        return other(None);
+    };
+    match text(record, "method") {
+        Some("confirm") if text(record, "title") == Some(PERMISSION_TITLE) => {
             let reply = json!({"type": "extension_ui_response", "id": id, "confirmed": false});
             // The tool's name, as the extension gave it; anything else is not kept.
-            let tool = message
+            let tool = text(record, "message")
                 .filter(|m| !m.is_empty() && m.len() <= 64)
                 .filter(|m| {
                     m.chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
                 })
                 .unwrap_or("a tool");
-            (
-                Event::Refused {
+            Read {
+                event: Event::Refused {
                     tool: tool.to_owned(),
                 },
-                Some(format!("{reply}\n")),
-            )
+                reply: Some(format!("{reply}\n")),
+            }
         }
         Some("select" | "confirm" | "input" | "editor") => {
             let reply = json!({"type": "extension_ui_response", "id": id, "cancelled": true});
-            (Event::Other, Some(format!("{reply}\n")))
+            other(Some(format!("{reply}\n")))
         }
-        _ => (Event::Other, None),
+        _ => other(None),
     }
+}
+
+/// The text field `key` of `record`, if it is text.
+fn text<'a>(record: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    record.get(key).and_then(Value::as_str)
 }

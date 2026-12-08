@@ -80,7 +80,7 @@ impl Real {
             config,
             marks,
             token,
-            descant: descant_binary(),
+            descant: common::descant_binary(),
         })
     }
 
@@ -136,33 +136,6 @@ impl Real {
     fn marks(&self) -> Vec<String> {
         marks(&self.marks)
     }
-}
-
-/// The `descant` binary of the tree under test, built by this test into a target directory of
-/// its own, so no other build's binary can stand in for it.
-fn descant_binary() -> String {
-    static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("real-descant");
-            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let status = Command::new(env!("CARGO"))
-                .args([
-                    "build",
-                    "--quiet",
-                    "--locked",
-                    "-p",
-                    "descant-cli",
-                    "--target-dir",
-                ])
-                .arg(&target)
-                .current_dir(&workspace)
-                .status()
-                .unwrap();
-            assert!(status.success(), "building the descant binary failed");
-            target.join("debug/descant").to_str().unwrap().to_owned()
-        })
-        .clone()
 }
 
 fn marks(dir: &Path) -> Vec<String> {
@@ -711,34 +684,9 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
         );
     }
     // The Human meets the same refusals with the same codes.
-    let (send, start) = human_outside_the_routes(&mut c, &human, &real.project);
+    let (send, start) = common::human_outside_the_routes(&mut c, &human.credential, &real.project);
     assert_eq!(send, json!(Refusal::RouteNotAllowed.code()));
     assert_eq!(start, json!(Refusal::StartNotAllowed.code()));
-}
-
-/// The codes the Human gets for a send and a start outside the routes of a score of its own.
-fn human_outside_the_routes(c: &mut Connection, human: &Human, project: &Path) -> (Value, Value) {
-    let refused = |answer: Value| answer["error"]["data"]["refusal"].clone();
-    // Role `other` is reached only through role `a`, which the lead may start.
-    let outside = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmay_start = [\"a\"]\n\
-                   [roles.a]\nmay_start = [\"other\"]\n[roles.other]\n";
-    let other = c.call(
-        "team.found",
-        &json!({"credential": human.credential, "score": "outside", "score_text": outside,
-                "directory": project, "name": "outside"}),
-    );
-    assert_eq!(other["result"]["team"], "outside", "{other}");
-    let as_human = |mut args: Value| {
-        args["credential"] = json!(human.credential);
-        args["team"] = json!("outside");
-        args
-    };
-    let send = c.call(
-        "send",
-        &as_human(json!({"to": "other", "body": "x", "client_id": "1"})),
-    );
-    let start = c.call("start", &as_human(json!({"role": "other"})));
-    (refused(send), refused(start))
 }
 
 /// `descant mcp` behind a wrapper that keeps a copy of all it tells the agent: the wrapper, and

@@ -113,7 +113,7 @@ impl Real {
             wrapper,
             asked,
             told,
-            descant: descant_binary(),
+            descant: common::descant_binary(),
             humans: humans_files(),
             configuration,
         })
@@ -208,7 +208,7 @@ impl Real {
 
     /// What the workers wrote: each record of their output.
     fn told(&self) -> Vec<Value> {
-        records_of(&self.told)
+        common::jsonl(&self.told)
     }
 
     /// The configuration is as written, and the Human's own `~/.pi/agent` as the test found
@@ -224,14 +224,6 @@ impl Real {
     }
 }
 
-fn records_of(file: &Path) -> Vec<Value> {
-    std::fs::read_to_string(file)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
-}
-
 /// The Human's own pi agent directory.
 fn humans_agent_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".pi/agent"))
@@ -242,33 +234,6 @@ fn humans_files() -> Vec<Option<Vec<u8>>> {
         .iter()
         .map(|f| std::fs::read(humans_agent_dir()?.join(f)).ok())
         .collect()
-}
-
-/// The `descant` binary of the tree under test, built by this test into a target directory of
-/// its own, so no other build's binary can stand in for it.
-fn descant_binary() -> String {
-    static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("real-descant");
-            let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let status = Command::new(env!("CARGO"))
-                .args([
-                    "build",
-                    "--quiet",
-                    "--locked",
-                    "-p",
-                    "descant-cli",
-                    "--target-dir",
-                ])
-                .arg(&target)
-                .current_dir(&workspace)
-                .status()
-                .unwrap();
-            assert!(status.success(), "building the descant binary failed");
-            target.join("debug/descant").to_str().unwrap().to_owned()
-        })
-        .clone()
 }
 
 /// The real `pi` on the test's `PATH`.
@@ -506,7 +471,7 @@ fn a_real_pi_worker_creates_a_file_only_when_its_role_allows_it() {
     }
     assert!(was_refused(), "{:?}", real.all_records());
     // pi asked, and the daemon answered no.
-    let answers: Vec<Value> = records_of(&real.asked)
+    let answers: Vec<Value> = common::jsonl(&real.asked)
         .into_iter()
         .filter(|r| r["type"] == "extension_ui_response")
         .collect();
@@ -710,38 +675,12 @@ fn a_real_pi_worker_is_refused_with_the_clis_codes() {
         assert!(refusals.iter().any(|r| r.contains(said)), "{refusals:?}");
     }
     // The Human meets the same refusals with the same codes.
-    let (send, start) = human_outside_the_routes(&mut c, &human, &real.project);
+    let (send, start) = common::human_outside_the_routes(&mut c, &human.credential, &real.project);
     assert_eq!(send, json!(Refusal::RouteNotAllowed.code()));
     assert_eq!(start, json!(Refusal::StartNotAllowed.code()));
     drop(c);
     drop(daemon);
     real.configuration_unchanged();
-}
-
-/// The codes the Human gets for a send and a start outside the routes of a score of its own, as
-/// in the Claude Code tests.
-fn human_outside_the_routes(c: &mut Connection, human: &Human, project: &Path) -> (Value, Value) {
-    let refused = |answer: Value| answer["error"]["data"]["refusal"].clone();
-    // Role `other` is reached only through role `a`, which the lead may start.
-    let outside = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmay_start = [\"a\"]\n\
-                   [roles.a]\nmay_start = [\"other\"]\n[roles.other]\n";
-    let other = c.call(
-        "team.found",
-        &json!({"credential": human.credential, "score": "outside", "score_text": outside,
-                "directory": project, "name": "outside"}),
-    );
-    assert_eq!(other["result"]["team"], "outside", "{other}");
-    let as_human = |mut args: Value| {
-        args["credential"] = json!(human.credential);
-        args["team"] = json!("outside");
-        args
-    };
-    let send = c.call(
-        "send",
-        &as_human(json!({"to": "other", "body": "x", "client_id": "1"})),
-    );
-    let start = c.call("start", &as_human(json!({"role": "other"})));
-    (refused(send), refused(start))
 }
 
 /// A pi and a Claude Code worker in one team exchange mail both ways, each mail acknowledged

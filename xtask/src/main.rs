@@ -106,12 +106,18 @@ fn pi_extension_fresh() -> Result<(), String> {
 }
 
 /// Type-checks the extension and runs its tests, those against a daemon with the `descant`
-/// binary of this tree.
+/// binary of this tree, which the test step has just built (with the daemon's test hooks, which
+/// act only when a test sets their variables).
 fn pi_extension_tests() -> Result<(), String> {
-    run_cargo(&["build", "--quiet", "-p", "descant-cli"])?;
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root().join("target"), PathBuf::from);
     let descant = target.join("debug/descant");
+    if !descant.is_file() {
+        return Err(format!(
+            "{} was not built by the test step",
+            descant.display()
+        ));
+    }
     let descant = descant
         .to_str()
         .ok_or("the target directory is not UTF-8")?;

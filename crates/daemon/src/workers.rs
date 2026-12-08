@@ -878,23 +878,17 @@ impl Task {
             Driver::ClaudeCode { .. } => self.handle_claude_code(line).await,
             Driver::Pi { session } => {
                 let read = session.read(line);
-                for reply in read.replies {
-                    if let Err(ending) = self.write(reply).await {
-                        return Some(ending);
-                    }
+                // The answer first: pi waits for it before it goes on.
+                if let Some(reply) = read.reply
+                    && let Err(ending) = self.write(reply).await
+                {
+                    return Some(ending);
                 }
-                let mut deliver = false;
-                for event in read.events {
-                    match self.handle_pi(event).await {
-                        Next::Read => {}
-                        Next::Deliver => deliver = true,
-                        Next::End(ending) => return Some(ending),
-                    }
+                match self.handle_pi(read.event).await {
+                    Next::Read => None,
+                    Next::Deliver => self.deliver().await,
+                    Next::End(ending) => Some(ending),
                 }
-                if deliver {
-                    return self.deliver().await;
-                }
-                None
             }
             Driver::Codex { session, .. } => {
                 let read = session.read(line);
