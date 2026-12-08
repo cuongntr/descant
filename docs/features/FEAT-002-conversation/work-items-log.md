@@ -447,3 +447,12 @@ TREE: 3ba6785d57839fb844fbb7e0406e9e24cbe3d795, recorded verification reused
 RAN: AC-021 test in a separate worktree (status 1.5–3.9 ms); query plans on fresh and loaded schemas
 FINDINGS: none
 ```
+
+```text
+ITEM: FEAT-002/WP-025
+COMMIT: 80da31c
+TREE: 6af71f26b1b40b5e1e3286b554010382fa25de5f
+RAN: cargo xtask verify (no variable removed by hand, inside a Claude Code 2.1.339 session) - pass, 364 Rust tests and 8 extension tests
+ACCEPTANCE: a_worker_inherits_nothing_of_a_claude_code_session failed in this session before the change and passes after it; verify passes without env -u
+CHECK: not run (risk none)
+```
