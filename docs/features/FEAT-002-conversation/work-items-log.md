@@ -516,3 +516,12 @@ ACCEPTANCE: protocol 2: a hello of 1 and of 999 refused with version_mismatch (c
 PLANTED: agent not kept, protocol left at 1 - both caught
 CHECK: fresh Claude subagent: SEND BACK x1 (code-error: schema left out of the commit), fixed in 2446ee8 by committing that one file; noted, not changed: a worker whose first start never succeeded keeps the agent add_worker wrote; the writer step holding set_process, set_agent and the record is not one transaction (as before)
 ```
+
+```text
+ITEM: FEAT-002/WP-016
+COMMIT: fdea1af
+TREE: ff03c209971892ffcc4f3bd0206e115c27a74950
+RAN: cargo xtask exit at 8aabb22 (tree 39eb862e) - pass: verify incl. offline, then every package's tests with the real pi 1.8.0, Codex 0.163.0, Claude Code 2.1.339; no rerun needed; earlier runs failed on model behaviour (rerun rule added in eb55f2f) and on timing tests under the machine's load from another project
+ACCEPTANCE: AC-001..AC-019, AC-021..AC-025 passed together in one recorded run (docs/research/exit-suite-feat-002-2026-12-09.md); AC-020: tag v0.0.1, release run 48150072416, install-check passed on ubuntu-24.04 and ubuntu-24.04-arm (4 container images each) and macos-15 (second attempt; the first got no runner), the installed binary checked for the embedded pi extension; draft release created
+CHECK: not run (risk none)
+```
