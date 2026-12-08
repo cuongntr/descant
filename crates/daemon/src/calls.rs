@@ -322,12 +322,8 @@ fn team_call(
             Ok(Served::Deliver(response, recipient))
         }
         (Ok(Allowed::Start(role)), Call::Start(start)) => {
-            let choice = match config::load() {
-                Ok(config) => config.worker(&role),
-                Err(e) => return answer(internal(id, &e)),
-            };
-            let chosen = match named_agent(&start.args, by_human, choice.agent) {
-                Ok(chosen) => chosen,
+            let named = match named_agent(&start.args, by_human) {
+                Ok(named) => named,
                 Err(message) => {
                     return answer(Response::fault(
                         Some(id),
@@ -336,13 +332,27 @@ fn team_call(
                     ));
                 }
             };
+            // `config.toml` is read only for what the Human did not name.
+            let agent = match named.agent {
+                Some(agent) => agent,
+                None => match config::load() {
+                    Ok(config) => config.worker(&role).agent,
+                    Err(e) => return answer(internal(id, &e)),
+                },
+            };
+            // Kept with the worker when anything was named: a model named alone is for the
+            // agent `config.toml` sets now, whatever it says by the next start.
+            let chosen = (named.agent.is_some() || named.model.is_some()).then(|| Chosen {
+                agent: agent.name().to_owned(),
+                model: named.model,
+            });
             let isolation = rules
                 .role(&role)
                 .map_or(Isolation::None, |role| role.isolation);
             let worker = store.add_worker(
                 membership.team,
                 role.as_str(),
-                choice.agent.name(),
+                agent.name(),
                 chosen.as_ref(),
                 membership.participant,
                 isolation.name(),
@@ -386,23 +396,22 @@ fn team_call(
     }
 }
 
-/// The agent and model the Human named for a new worker in `args`, if any; a model alone is for
-/// the agent `config.toml` sets for the role, `configured`. Kept with the worker, so a start
-/// again runs the same ones whatever `config.toml` says by then (FEAT-002/WP-026).
+/// What the Human named for a new worker in `start` (FEAT-002/WP-026); `config.toml` decides
+/// what is left `None`.
+struct Named {
+    agent: Option<Agent>,
+    model: Option<String>,
+}
+
+/// The agent and model named in `args`, checked.
 ///
 /// # Errors
 ///
 /// What is wrong with the call, in words for the caller: a worker naming an agent or a model,
-/// which run on the Human's account, or an agent Descant does not know.
-fn named_agent(
-    args: &StartArgs,
-    by_human: bool,
-    configured: Agent,
-) -> Result<Option<Chosen>, String> {
-    if args.agent.is_none() && args.model.is_none() {
-        return Ok(None);
-    }
-    if !by_human {
+/// which run on the Human's account; an agent Descant does not know; or a model that is not a
+/// model name, as `config.toml` would also refuse it.
+fn named_agent(args: &StartArgs, by_human: bool) -> Result<Named, String> {
+    if (args.agent.is_some() || args.model.is_some()) && !by_human {
         return Err(
             "only the Human names the agent or model a worker runs; a worker's start \
                     runs what the Human's `config.toml` sets for the role"
@@ -410,16 +419,23 @@ fn named_agent(
         );
     }
     let agent = match args.agent.as_deref() {
-        None => configured,
-        Some(name) => Agent::from_name(name).ok_or_else(|| {
+        None => None,
+        Some(name) => Some(Agent::from_name(name).ok_or_else(|| {
             let known: Vec<&str> = Agent::ALL.iter().map(|agent| agent.name()).collect();
             format!("no agent `{name}`; the agents are {}", known.join(", "))
-        })?,
+        })?),
     };
-    Ok(Some(Chosen {
-        agent: agent.name().to_owned(),
+    if let Some(model) = args.model.as_deref()
+        && !descant_agents::config::is_model_name(model)
+    {
+        return Err(format!(
+            "`{model}` is not a model name: a model is not empty and does not start with `-`"
+        ));
+    }
+    Ok(Named {
+        agent,
         model: args.model.clone(),
-    }))
+    })
 }
 
 /// What starting `worker` needs: its row and the permission behaviour its role chose.

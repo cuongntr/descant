@@ -425,6 +425,14 @@ fn a_named_agent_is_refused_from_a_worker_for_a_start_again_or_when_unknown() {
         &human.params(json!({"role": "peer", "agent": "gemini"})),
     );
     fault(&answer, "the agents are claude-code, codex, pi");
+    // A model is one argument of the agent's command: never an option.
+    for model in ["", "--dangerously-skip-permissions"] {
+        let answer = c.call(
+            "start",
+            &human.params(json!({"role": "peer", "agent": "pi", "model": model})),
+        );
+        fault(&answer, "is not a model name");
+    }
     for named in [json!({"agent": "codex"}), json!({"model": "completed"})] {
         let mut args = named.clone();
         args["role"] = json!("peer");

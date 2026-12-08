@@ -36,6 +36,14 @@ struct Choice {
     model: Option<String>,
 }
 
+/// Whether `model` may be passed to an agent as a model name: it becomes one argument of the
+/// agent's command, so an empty one, or one that starts with `-` and would be read as an option,
+/// is not.
+#[must_use]
+pub fn is_model_name(model: &str) -> bool {
+    !model.is_empty() && !model.starts_with('-')
+}
+
 /// The agent and model a worker of one role runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerChoice {
@@ -158,9 +166,7 @@ impl Reader<'_> {
         });
         let model = table.get("model").and_then(|item| {
             let model = self.text_of(item, "`model`")?;
-            // It becomes one argument of the agent's command; one that starts with `-` would
-            // be read as an option.
-            if model.is_empty() || model.starts_with('-') {
+            if !is_model_name(model) {
                 let message = format!("`{model}` is not a model name");
                 self.find(item.span(), message, &[]);
                 return None;

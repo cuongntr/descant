@@ -473,7 +473,9 @@ allows is answered as a method not served yet.
 `start` answers with the worker's id and, when there is one, a warning, such as an agent version
 that is not among its tested ones. Its optional `agent` and `model` (WP-026) name a new worker's
 agent and model; naming either is a fault of the call (invalid params) from a worker, in a start
-again, or with an agent Descant does not know, whose message lists the known ones. These faults
+again, with an agent Descant does not know, whose message lists the known ones, or with a model
+`config.toml` would also refuse (empty, or starting with `-`, which the agent would read as an
+option); `config.toml` is read only for what was not named. These faults
 are decided after the score allows the start, and start nothing.
 
 `team.describe` answers the caller's team, participant id and role, the participants it may
