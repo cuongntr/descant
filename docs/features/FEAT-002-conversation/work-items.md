@@ -29,7 +29,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-023 | done | bb1f1a7, tree 489a2f8e8db6: cargo xtask verify pass 314/0; real_codex 5 tests pass vs Codex 0.163.0 and Claude Code; ~/.codex/config.toml SHA unchanged; risk integration, no independent check (optional, Codex quota) |
 | WP-013 | done | ee4b87f tree 346eb799: xtask verify passed (342 Rust, 8 extension tests); 5 real pi tests passed; independent check SEND BACK (spec-error), 5 findings fixed in ee4b87f; AC-003/005/006/010/011/019/024/025 pi, pi-Claude exchange, early check 4. |
 | WP-014 | done | done — 3e63239 — full verification pass at tree 3ba6785d (364 Rust, 8 extension) — check: PASS by a fresh Claude subagent in round 2 after SEND BACK x1 (spec-error) — 13 planted bugs caught |
-| WP-024 | blocked | blocked (environment) — tests in 4018f22; AC-023 passed for real on 2026-12-08; AC-002 failed only because pi's OpenAI login reached its usage limit (every pi turn reported failed); AC-022 waits for the same |
+| WP-024 | done | done — 4018f22 — AC-002, AC-022, AC-023 passed with real pi, Claude Code and Codex on 2026-12-08 — Human config files unchanged — no independent check (risk none) |
 | WP-018 | done | done — 4fb9368 — verify pass 377/0 at tree fcea8c30 — 6 planted bugs caught — migration 4 (mail_team index) — no independent check (risk none) |
 | WP-015 | done | done — e22bec5 — verify pass at tree 3f863803 incl. cargo xtask offline: 10 targets passed with no network — skip path seen — no independent check (risk none) |
 | WP-016 | todo |  |

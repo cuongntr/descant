@@ -486,3 +486,13 @@ ACCEPTANCE: AC-013
 DESIGN: Verification now says unshare -rnm with a root of the namespace's own and a nested user namespace, since a user namespace shows / owned by an unmapped user, which the state-directory check refuses
 CHECK: not run (risk none)
 ```
+
+```text
+ITEM: FEAT-002/WP-024
+COMMIT: 4018f22
+TREE: a tree containing 4018f22's crates/daemon/tests/real_journeys.rs unchanged (run from the working tree at 39587c4)
+RAN: real_journeys with real agents (pi 1.8-era with openai/gpt-6-luna:low, Claude Code 2.1.339 haiku, Codex gpt-6-luna): real_a_copied_score_with_a_reviewer_is_checked_fixed_and_run passed (46 s, 2026-12-08); real_three_agents_exchange_mail_between_every_pair_and_with_the_human and real_a_council_of_three_agents_deliberates_without_any_work_rule passed (90 s together, 2026-12-08, after pi's usage limit reset; the first attempt failed only on that limit)
+ACCEPTANCE: AC-002 (every ordered pair of the three workers mailed and acknowledged; each worker's mail to the Human in descant inbox); AC-022 (council from a non-repository directory, three members on three agents, VIEW to the chair and ANSWER to another member acknowledged, no Descant text or tool description mentions assignments, leases, working copies or worktrees, the directory stays empty); AC-023 (score check names reviewed.toml:10:24 for the misspelt route, after the fix the team founds and the writer's mail to the reviewer is acknowledged); each journey followed with descant status
+HUMAN FILES: ~/.pi/agent/settings.json 4ef7f3a8, mcp.json c8cd6bf4, ~/.codex/config.toml 0772345e, unchanged before and after
+CHECK: not run (risk none)
+```
