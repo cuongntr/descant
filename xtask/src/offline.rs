@@ -119,7 +119,10 @@ pub fn offline(target_dir: &Path) -> Result<(), String> {
     let plan_file = dir.join("plan.json");
     std::fs::write(&plan_file, plan.to_string())
         .map_err(|e| format!("{}: {e}", plan_file.display()))?;
-    let me = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
+    // A copy of this program runs inside: `verify`'s test step may have built a new `xtask`
+    // over the file this one was started from, and `/proc/self/exe` still reads this one.
+    let me = dir.join("xtask");
+    std::fs::copy("/proc/self/exe", &me).map_err(|e| format!("{}: {e}", me.display()))?;
     let status = Command::new("unshare")
         .args(["--user", "--map-root-user", "--net", "--mount"])
         .arg(me)
