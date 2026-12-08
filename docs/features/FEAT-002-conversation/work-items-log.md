@@ -496,3 +496,13 @@ ACCEPTANCE: AC-002 (every ordered pair of the three workers mailed and acknowled
 HUMAN FILES: ~/.pi/agent/settings.json 4ef7f3a8, mcp.json c8cd6bf4, ~/.codex/config.toml 0772345e, unchanged before and after
 CHECK: not run (risk none)
 ```
+
+```text
+ITEM: FEAT-002/WP-027
+COMMIT: 1c5c0fd
+TREE: 162bea5338b49d936e234c4c73c36f70df06968d
+RAN: cargo xtask verify (incl. the offline run) - pass
+ACCEPTANCE: retry_pause unit test (0, 0, 2, 4 ... 256, 300 s; u32::MAX capped); workers.rs a_worker_whose_turns_keep_failing_is_offered_its_mail_again_after_growing_pauses (4-7 offers in about 1.2 s at a 50 ms second, mail sent during a pause not offered, then offered with the next batch); a_completed_turn_ends_the_pause_after_failed_ones; design Mail lifecycle states the rule
+PLANTED: 4 bugs (no pause, no reset, pause never woken, no doubling), all caught
+CHECK: not run (risk none)
+```
