@@ -40,12 +40,21 @@ const STAND_IN_CODEX_ENV: &str = "DESCANT_TEST_STAND_IN_CODEX";
 /// The version a stand-in `codex` gives, when a test sets it in the daemon's environment.
 pub const CODEX_VERSION_ENV: &str = "DESCANT_TEST_CODEX_VERSION";
 
+/// Set when the stand-in is `pi`.
+const STAND_IN_PI_ENV: &str = "DESCANT_TEST_STAND_IN_PI";
+
+/// The version a stand-in `pi` gives, when a test sets it in the daemon's environment.
+pub const PI_VERSION_ENV: &str = "DESCANT_TEST_PI_VERSION";
+
 /// Runs the daemon when this binary was started by [`Daemon::start`], or a stand-in worker
 /// when the daemon started it as `claude`; does nothing otherwise.
 pub fn run_if_helper() {
     if let Ok(args) = std::env::var(STAND_IN_ENV) {
         if std::env::var_os(STAND_IN_CODEX_ENV).is_some() {
             stand_in_codex::run(&args);
+        }
+        if std::env::var_os(STAND_IN_PI_ENV).is_some() {
+            stand_in_pi::run(&args);
         }
         stand_in::run(&args);
     }
@@ -101,19 +110,22 @@ pub fn beside(state: &StateDir) -> PathBuf {
 
 /// Writes the Human's `config.toml`: for each `(role, plan)`, the stand-in plays `plan` for that
 /// role's workers ([`stand_in`]); it is given as the role's model. A plan `codex:<plan>` sets
-/// the role's agent to Codex, whose stand-in plays `<plan>` ([`stand_in_codex`]).
+/// the role's agent to Codex, whose stand-in plays `<plan>` ([`stand_in_codex`]); `pi:<plan>`
+/// to pi ([`stand_in_pi`]).
 pub fn plan_roles(state: &StateDir, roles: &[(&str, &str)]) {
     let dir = beside(state);
     std::fs::create_dir_all(&dir).unwrap();
     let mut text = String::new();
     for (role, plan) in roles {
         let _ = writeln!(text, "[workers.roles.{role}]");
-        let plan = match plan.strip_prefix("codex:") {
-            Some(plan) => {
-                let _ = writeln!(text, "agent = \"codex\"");
-                plan
-            }
-            None => plan,
+        let plan = if let Some(plan) = plan.strip_prefix("codex:") {
+            let _ = writeln!(text, "agent = \"codex\"");
+            plan
+        } else if let Some(plan) = plan.strip_prefix("pi:") {
+            let _ = writeln!(text, "agent = \"pi\"");
+            plan
+        } else {
+            plan
         };
         let _ = writeln!(text, "model = \"{plan}\"");
     }
@@ -226,6 +238,19 @@ impl Daemon {
         );
         std::fs::write(&codex, script).unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The stand-in `pi`: asked for its version, it gives the one Descant was tested with, or
+        // `DESCANT_TEST_PI_VERSION`.
+        let pi = test.join("pi");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then\n\
+             echo \"${{{PI_VERSION_ENV}:-{tested}}}\"; exit 0\nfi\n\
+             exec env -u {HELPER_ENV} {STAND_IN_ENV}=\"$*\" {STAND_IN_PI_ENV}=1 '{exe}' \
+             daemon_helper --exact --test-threads=1 --nocapture --quiet\n",
+            tested = descant_agents::pi::TESTED[0],
+            exe = std::env::current_exe().unwrap().display()
+        );
+        std::fs::write(&pi, script).unwrap();
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::create_dir_all(codex_home(state)).unwrap();
         let mut path = std::env::var("PATH").unwrap_or_default();
         if !real {
@@ -909,6 +934,137 @@ pub mod stand_in_codex {
             std::process::exit(0);
         }
         own
+    }
+}
+
+/// A stand-in `pi` for the daemon to run as a worker: it speaks pi 1.8.0's RPC as recorded in
+/// `crates/agents/tests/transcripts/pi`, playing a recording for each `prompt` it reads with the
+/// prompt's id in its `response`. After a dialog of Descant's extension it waits for the answer
+/// and reads it, so the order on both sides is the recorded one.
+///
+/// Its plan is the role's model (`--model`): steps separated by commas, the n-th played for the
+/// n-th prompt (the last again for any later one). A step is a recording's name, or:
+/// `not-started` answers the prompt `success: false`; `process-ended` plays `completed` up to
+/// its settle and ends the process; `leave-child` starts a child that keeps the output open and
+/// ends the process; `mute` reads nothing; `stall` takes the first bytes of the next write, says
+/// so (`.stalled`), and reads no more. A stand-in whose input ends stays until it is killed.
+///
+/// It writes under [`beside`]`/given/<participant>` its arguments, directory and process id
+/// (`.start`), its `DESCANT_*` variables (`.env`), each line it reads (`.jsonl`) and the id of a
+/// child it leaves (`.child`).
+pub mod stand_in_pi {
+    use std::io::{BufRead, Write};
+    use std::path::Path;
+
+    const TRANSCRIPTS: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../agents/tests/transcripts/pi"
+    );
+
+    fn recorded(name: &str) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(format!("{TRANSCRIPTS}/{name}.jsonl"))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    pub fn run(args: &str) -> ! {
+        let words: Vec<&str> = args.split(' ').collect();
+        let plan = words
+            .iter()
+            .position(|w| *w == "--model")
+            .map_or("completed", |i| words[i + 1]);
+        let tag = std::env::var(descant_supervisor::WORKER_ENV).unwrap();
+        let tag = tag.rsplit('-').next().unwrap().to_owned();
+        let config = std::env::var("DESCANT_CONFIG_DIR").unwrap();
+        let given = Path::new(&config).join("given");
+        let here = std::env::current_dir().unwrap();
+        std::fs::write(
+            given.join(format!("{tag}.start")),
+            format!("{}\n{}\n{args}\n", std::process::id(), here.display()),
+        )
+        .unwrap();
+        let mut variables: Vec<String> = std::env::vars()
+            .filter(|(name, _)| name.starts_with("DESCANT_") && !name.starts_with("DESCANT_TEST"))
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        variables.sort();
+        std::fs::write(given.join(format!("{tag}.env")), variables.join("\n")).unwrap();
+        if plan == "mute" || plan == "stall" {
+            if plan == "stall" {
+                let mut first = [0u8; 4096];
+                std::io::Read::read_exact(&mut std::io::stdin().lock(), &mut first).unwrap();
+                std::fs::write(given.join(format!("{tag}.stalled")), "").unwrap();
+            }
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        let steps: Vec<&str> = plan.split(',').collect();
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(given.join(format!("{tag}.jsonl")))
+            .unwrap();
+        let mut out = std::io::stdout().lock();
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock().lines();
+        let mut prompts = 0;
+        while let Some(Ok(line)) = input.next() {
+            writeln!(log, "{line}").unwrap();
+            let command: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if command["type"] != "prompt" {
+                continue;
+            }
+            let step = steps[prompts.min(steps.len() - 1)];
+            prompts += 1;
+            match step {
+                "not-started" => {
+                    let answer = serde_json::json!({"type": "response", "id": command["id"],
+                        "command": "prompt", "success": false, "error": "a test refused it"});
+                    writeln!(out, "{answer}").unwrap();
+                    out.flush().unwrap();
+                    continue;
+                }
+                "leave-child" => {
+                    let child = std::process::Command::new("sleep")
+                        .arg("3600")
+                        .spawn()
+                        .unwrap();
+                    std::fs::write(given.join(format!("{tag}.child")), child.id().to_string())
+                        .unwrap();
+                    std::process::exit(0);
+                }
+                _ => {}
+            }
+            let fixture = if step == "process-ended" {
+                "completed"
+            } else {
+                step
+            };
+            for mut record in recorded(fixture) {
+                if step == "process-ended" && record["type"] == "agent_settled" {
+                    out.flush().unwrap();
+                    std::process::exit(0);
+                }
+                if record["type"] == "response" && record["command"] == "prompt" {
+                    record["id"] = command["id"].clone();
+                }
+                writeln!(out, "{record}").unwrap();
+                if record["type"] == "extension_ui_request" {
+                    out.flush().unwrap();
+                    // The answer to the dialog, before anything more.
+                    if let Some(Ok(answer)) = input.next() {
+                        writeln!(log, "{answer}").unwrap();
+                    }
+                }
+            }
+            out.flush().unwrap();
+        }
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
     }
 }
 

@@ -207,6 +207,13 @@ impl StateDir {
     pub fn worker_credential(&self, participant: u64) -> PathBuf {
         self.workers().join(format!("{participant}.credential"))
     }
+
+    /// Descant's extension for pi, written from the daemon's binary as it starts; pi workers
+    /// load it.
+    #[must_use]
+    pub fn pi_extension(&self) -> PathBuf {
+        self.root.join("pi").join("descant-pi.js")
+    }
 }
 
 /// The Human's configuration file: `config.toml` in `DESCANT_CONFIG_DIR` when set, else in

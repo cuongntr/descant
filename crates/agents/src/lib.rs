@@ -15,17 +15,19 @@ use descant_domain::score::RoleName;
 pub mod claude_code;
 pub mod codex;
 pub mod config;
+pub mod pi;
 
-/// A coding agent Descant runs as a worker. pi comes with its own work package.
+/// A coding agent Descant runs as a worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Agent {
     ClaudeCode,
     Codex,
+    Pi,
 }
 
 impl Agent {
     /// Every agent, in the order they are listed to the Human.
-    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Pi];
 
     /// The agent's name in `config.toml` and in `health`.
     #[must_use]
@@ -33,6 +35,7 @@ impl Agent {
         match self {
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
+            Self::Pi => "pi",
         }
     }
 

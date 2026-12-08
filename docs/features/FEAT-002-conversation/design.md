@@ -326,11 +326,11 @@ How each agent runs as a worker, as observed:
 | | Claude Code | Codex | pi |
 |---|---|---|---|
 | Process | `claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence` | `codex app-server` on stdio, thread started `ephemeral` | `pi --mode rpc --no-session` |
-| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config --settings '{"disableAllHooks": true}'`: user settings are not read and the project's hooks do not run (observed with a sentinel project hook) | `--disable hooks`; each MCP server named in the Human's `config.toml` or in the working directory's `.codex/config.toml` disabled before launch with `-c mcp_servers.<name>.enabled=false`; app tools off with `-c features.apps=false` (all observed); once its thread starts, the worker is asked `config/read` and `mcpServerStatus/list`: hooks, app tools and both sub-agent settings must read as launched, every server other than Descant's must be disabled with no tools, and Descant's must have the launch's command, arguments and environment and nothing else, or the worker is stopped (fails closed; Codex lists no built-in tools, so the settings stand for the list; observed in 0.163.0 that the server list includes disabled servers) | `--no-extensions --no-skills --no-prompt-templates`, then `-e` with Descant's extension (observed in Phase 0) |
-| Descant's tools | `--mcp-config` with, as JSON, one stdio server `descant` running the daemon's binary, by the path it had when the daemon started (an upgrade that replaces the file leaves that path to the new binary, whose protocol the client then checks), as `descant mcp --credential-file <path>` with `DESCANT_STATE_DIR` set, both paths absolute; allowed by the server's name, `--allowedTools mcp__descant` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension |
+| Keeps the Human's configuration out | `--setting-sources project --strict-mcp-config --settings '{"disableAllHooks": true}'`: user settings are not read and the project's hooks do not run (observed with a sentinel project hook) | `--disable hooks`; each MCP server named in the Human's `config.toml` or in the working directory's `.codex/config.toml` disabled before launch with `-c mcp_servers.<name>.enabled=false`; app tools off with `-c features.apps=false` (all observed); once its thread starts, the worker is asked `config/read` and `mcpServerStatus/list`: hooks, app tools and both sub-agent settings must read as launched, every server other than Descant's must be disabled with no tools, and Descant's must have the launch's command, arguments and environment and nothing else, or the worker is stopped (fails closed; Codex lists no built-in tools, so the settings stand for the list; observed in 0.163.0 that the server list includes disabled servers) | `--no-extensions` (which also turns off pi's built-in extensions, its MCP support among them) `--no-skills --no-prompt-templates --no-themes --no-mcp --no-approve --offline`, then `-e` with Descant's extension; `--tools` names pi's own tools and Descant's, so no setting of the Human's adds or removes one (observed in Phase 0, flags of 1.8.0) |
+| Descant's tools | `--mcp-config` with, as JSON, one stdio server `descant` running the daemon's binary, by the path it had when the daemon started (an upgrade that replaces the file leaves that path to the new binary, whose protocol the client then checks), as `descant mcp --credential-file <path>` with `DESCANT_STATE_DIR` set, both paths absolute; allowed by the server's name, `--allowedTools mcp__descant` | `-c mcp_servers.descant.*` with `default_tools_approval_mode = "approve"` | registered by Descant's extension, which the daemon writes from its binary to `pi/descant-pi.js` in the state directory and loads with `-e`; it reads the worker's credential file named by `DESCANT_CREDENTIAL_FILE` and the state directory in `DESCANT_STATE_DIR` |
 | Sub-agents closed | `--disallowedTools "Agent Task"`; the `init` tool list is checked | `-c agents.enabled=false -c features.multi_agent_v2=false`, which Codex's source names as the reliable setting (observed: no agent tool listed); the settings are checked at start as above, and an item of type `collabAgentToolCall` or `subAgentActivity` in a turn is a sub-agent used, which `health` reports | pi has none of its own |
 | A batch is given as | a user message on stdin | `turn/start`, once `initialize`, `thread/start` and both checks are answered, and never while a turn is open (a `turn/start` then would steer the open turn) | `prompt` |
-| The turn ends with | `result` with `subtype: success`, `is_error: false` and `terminal_reason: completed`, matched by `result_index` | `turn/completed` of the worker's own thread with `status: completed` and no `error`, matched by `turn.id`; one read before the `turn/start` answer is held until the bind | `agent_settled` with `aborted: false`, for the one open turn |
+| The turn ends with | `result` with `subtype: success`, `is_error: false` and `terminal_reason: completed`, matched by `result_index` | `turn/completed` of the worker's own thread with `status: completed` and no `error`, matched by `turn.id`; one read before the `turn/start` answer is held until the bind | `agent_settled` with `aborted: false` after a run whose last assistant `message_end` stopped with `stop` (a run the provider failed also settles with `aborted: false`, its last stop `error`), for the one open turn: a batch is written only while no run is open, and the turn is bound to an id the daemon counts, as for Claude Code; a `prompt` answered with `success: false`, or with a disposition other than `started`, starts no turn |
 
 **Permission prompts of a worker**, by the role's choice in the score (brief, decision 1):
 
@@ -338,7 +338,7 @@ How each agent runs as a worker, as observed:
 |---|---|---|
 | Claude Code | `--permission-prompts none`: whatever would prompt is denied at once and listed in the result | `--permission-mode bypassPermissions` |
 | Codex | the `untrusted` approval policy with the `read-only` sandbox, so whatever is not a plain read asks; the daemon answers each approval with `decline` (`denied` for the older approval requests, no permission granted, an elicitation declined) and every other request of the worker's with a JSON-RPC error, so no turn waits on an answer | `approvalPolicy: never` with the `danger-full-access` sandbox; a request that comes anyway is answered as under `refuse` |
-| pi | `--tools read,grep,find,ls` plus Descant's tools: pi's documented read-only set | pi's default tools |
+| pi | pi's default tools (`read`, `bash`, `edit`, `write`) and Descant's, given with `--tools` in place of the Human's selection; Descant's extension asks (`ctx.ui.confirm`) before each call of a tool other than `read`, `grep`, `find`, `ls` and Descant's own, and blocks the call unless confirmed; the daemon answers each such request with `confirmed: false` and every other dialog with `cancelled: true` (owner, 2026-12-08: a role that refuses must meet a refusal the record can hold, which a read-only tool set never produces) | the same tools, nothing asked |
 
 Each refusal is written to the team record. Isolation level `none` is recorded and shown for
 every worker (REQ-028).
@@ -558,7 +558,10 @@ with the `test-hooks` feature, a test-only migration, read from the file
 
 - `cargo xtask verify`: format; clippy with warnings as errors, `pedantic`, and
   `wildcard_enum_match_arm` denied in `domain`; all tests; the generated-schema diff; the
-  dependency-direction check; the pi extension's tests.
+  dependency-direction check; the pi extension (`adapters/pi`, Node 24): its types generated
+  again from the committed schema and its bundle built again, failing when either differs from
+  what is committed (D-001 early check 4), its type check, and its tests against a daemon of
+  the tree under test.
 - Property tests on the mail lifecycle: any sequence of turn ends leaves every mail either
   acknowledged by a completed turn of the turn it was offered in, or pending.
 - Compile-fail tests: code outside `domain` cannot construct `CompletedTurn`, a `Batch` or a
@@ -571,7 +574,9 @@ with the `test-hooks` feature, a test-only migration, read from the file
   subscription login works, no API key is needed, and the Human's own configuration is neither
   read nor written. The daemon of those tests runs inside the test binary, so its workers run
   a `descant` binary the tests build from the tree under test, into a target directory of
-  their own, as their MCP server.
+  their own, as their MCP server. pi's run when `DESCANT_REAL_PI_AGENT_DIR` names a pi agent
+  directory holding only a login; each test makes an agent directory of its own whose
+  `auth.json` links to that login, so the Human's `~/.pi/agent` is neither read nor written.
 - The network-denied run uses an unprivileged user and network namespace (`unshare -rn`) on
   Linux; where those are disabled the run is skipped and the skip is recorded, never passed.
 - The exit suite measures send latency and the status and waiting-view latency at 100,000 mails.

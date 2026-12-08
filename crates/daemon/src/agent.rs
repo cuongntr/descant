@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use descant_agents::{Agent, Standing, claude_code, codex};
+use descant_agents::{Agent, Standing, claude_code, codex, pi};
 use descant_protocol::{AgentHealth, AgentStanding, Problem};
 use tokio::process::Command;
 
@@ -46,6 +46,15 @@ fn facts(agent: Agent) -> Facts {
             read_version: codex::read_version,
             standing: codex::standing,
         },
+        Agent::Pi => Facts {
+            program: pi::PROGRAM,
+            title: "pi",
+            version_arg: pi::VERSION_ARG,
+            tested: pi::TESTED,
+            breaking: pi::BREAKING,
+            read_version: pi::read_version,
+            standing: pi::standing,
+        },
     }
 }
 
@@ -82,11 +91,14 @@ fn runnable(file: &Path) -> bool {
         && rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
-/// A command for `program` with none of the variables of a Claude Code session the daemon may
-/// have been started from.
+/// A command for `program` with none of the variables of a Claude Code or pi session the daemon
+/// may have been started from.
 pub(crate) fn command(program: &Path) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    for variable in claude_code::SESSION_VARIABLES {
+    for variable in claude_code::SESSION_VARIABLES
+        .iter()
+        .chain(pi::SESSION_VARIABLES)
+    {
         command.env_remove(variable);
     }
     command

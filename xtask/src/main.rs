@@ -1,11 +1,12 @@
 //! Repository tasks, run as `cargo xtask <task>` (the alias is in `.cargo/config.toml`).
 //!
-//! - `verify`: everything a change must pass before it is handed back.
+//! - `verify`: everything a change must pass before it is handed back, Descant's extension for
+//!   pi (`adapters/pi`, built with Node) included.
 //! - `check-deps [--manifest-path <Cargo.toml>]`: the crate dependency direction alone.
 
 mod deps;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
@@ -33,6 +34,9 @@ fn manifest_arg(args: &[String]) -> Option<PathBuf> {
 
 /// Runs each step in order and stops at the first failure.
 fn verify() -> Result<(), String> {
+    // First, since the binary embeds what it builds.
+    eprintln!("xtask verify: pi extension, generated from the schema and built");
+    pi_extension_fresh()?;
     let cargo_steps: [(&str, &[&str]); 3] = [
         ("format", &["fmt", "--all", "--", "--check"]),
         (
@@ -52,10 +56,86 @@ fn verify() -> Result<(), String> {
         eprintln!("xtask verify: {name}");
         run_cargo(args).map_err(|e| format!("{name} failed: {e}"))?;
     }
+    eprintln!("xtask verify: pi extension, type check and tests");
+    pi_extension_tests()?;
     eprintln!("xtask verify: dependency direction");
     check_deps(None)?;
     eprintln!("xtask verify: all steps passed");
     Ok(())
+}
+
+/// The workspace's root.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The pi extension's package.
+fn adapter() -> PathBuf {
+    root().join("adapters/pi")
+}
+
+/// What the extension's build commits: its types generated from the schema, and the bundle the
+/// binary embeds.
+const PI_GENERATED: [&str; 2] = ["src/generated/control.ts", "dist/descant-pi.js"];
+
+/// Generates the extension's types from the committed schema and builds it, and fails when
+/// either changed: what is committed must be what the schema and the sources give.
+fn pi_extension_fresh() -> Result<(), String> {
+    let dir = adapter();
+    if !dir.join("node_modules").exists() {
+        run_npm(&["ci"], &[])?;
+    }
+    let read = |file: &str| std::fs::read(dir.join(file)).ok();
+    let before: Vec<Option<Vec<u8>>> = PI_GENERATED.iter().map(|f| read(f)).collect();
+    run_npm(&["run", "generate"], &[])?;
+    run_npm(&["run", "build"], &[])?;
+    let changed: Vec<&str> = PI_GENERATED
+        .iter()
+        .zip(before)
+        .filter(|(file, before)| read(file) != *before)
+        .map(|(file, _)| *file)
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "adapters/pi/{} did not match the schema and the sources, and were built again; review \
+         and commit them",
+        changed.join(", adapters/pi/")
+    ))
+}
+
+/// Type-checks the extension and runs its tests, those against a daemon with the `descant`
+/// binary of this tree.
+fn pi_extension_tests() -> Result<(), String> {
+    run_cargo(&["build", "--quiet", "-p", "descant-cli"])?;
+    let target =
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root().join("target"), PathBuf::from);
+    let descant = target.join("debug/descant");
+    let descant = descant
+        .to_str()
+        .ok_or("the target directory is not UTF-8")?;
+    run_npm(&["run", "typecheck"], &[])?;
+    run_npm(&["test"], &[("DESCANT_BIN", descant)])
+}
+
+fn run_npm(args: &[&str], env: &[(&str, &str)]) -> Result<(), String> {
+    let status = Command::new("npm")
+        .args(args)
+        .envs(env.iter().copied())
+        .current_dir(adapter())
+        .status()
+        .map_err(|e| {
+            format!(
+                "npm {}: {e} (the pi extension needs Node 24 and npm)",
+                args.join(" ")
+            )
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("npm {} exited with {status}", args.join(" ")))
+    }
 }
 
 fn check_deps(manifest: Option<PathBuf>) -> Result<(), String> {

@@ -1,0 +1,12 @@
+{"type":"response","id":"descant-1","command":"prompt","success":true,"data":{"disposition":"started"}}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"system"}}
+{"type":"message_end","message":{"role":"system"}}
+{"type":"message_start","message":{"role":"user"}}
+{"type":"message_end","message":{"role":"user"}}
+{"type":"message_start","message":{"role":"assistant","stopReason":"error"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}
+{"type":"turn_end","message":{"role":"assistant","stopReason":"error"}}
+{"type":"agent_end","willRetry":false}
+{"type":"agent_settled","aborted":false}

@@ -66,6 +66,12 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     let mut store = Store::open_with(&database, &schema)?;
     let human = credential::human(&state.human_credential(), &mut store)?;
     create_private_dir(&state.workers())?;
+    let extension = state.pi_extension();
+    if let Some(dir) = extension.parent() {
+        create_private_dir(dir)?;
+    }
+    // This binary's own, whatever an earlier one wrote.
+    write_private(&extension, descant_agents::pi::EXTENSION)?;
     workers::reconcile(&mut store, state)?;
     Ok(Prepared { lock, store, human })
 }

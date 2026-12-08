@@ -63,7 +63,9 @@ confirmation and how an interruption is sent.
 ## What the design must account for
 
 1. **Acknowledge on `agent_settled` with `aborted: false`, and on nothing earlier.** Neither
-   `turn_end` nor `agent_end` means the run is over.
+   `turn_end` nor `agent_end` means the run is over. Added 2026-12-08 (WP-013, recorded with
+   pi 1.8.0): a run the provider failed also settles with `aborted: false`; its last assistant
+   `message_end` has `stopReason: error`, so that stop must be `stop` as well.
 2. **`agent_settled` carries no prompt identifier.** The RPC `prompt` response has the command
    `id`, but the events that follow do not. Descant has to keep at most one run in flight per
    session and pair each settled run with the delivery that started it, or attach its own

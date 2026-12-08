@@ -276,7 +276,7 @@ mod tests {
             shown,
             [
                 "line 1: unknown key `colour` in the file (valid: workers)",
-                "line 3: Descant does not run the agent `gemini` (valid: claude-code, codex)",
+                "line 3: Descant does not run the agent `gemini` (valid: claude-code, codex, pi)",
                 "line 4: `--dangerously` is not a model name",
                 "line 5: `Peer` is not a role name: lowercase letters, digits and `-`, \
                  starting with a letter",

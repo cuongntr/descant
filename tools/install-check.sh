@@ -38,6 +38,12 @@ installed=$(bash -lc 'command -v descant')
 echo "installed at $installed"
 bash -lc 'descant --version'
 
+# The binary carries Descant's extension for pi, which it writes out for pi workers (D-008).
+if ! grep -q -a "Descant's extension for pi" "$installed"; then
+    echo "the installed binary does not contain the pi extension" >&2
+    exit 1
+fi
+
 # A release binary is built without the daemon's test hooks.
 if grep -q -a DESCANT_TEST_ "$installed"; then
     echo "the installed binary contains the daemon's test hooks" >&2

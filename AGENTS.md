@@ -14,6 +14,7 @@ toolchain is pinned in `rust-toolchain.toml`.
 | To | Run |
 |---|---|
 | verify a change before handing it back (format, clippy pedantic, tests, dependency direction) | `cargo xtask verify` |
+| build or test the pi extension alone (Node 24; `verify` runs both and fails when the committed bundle is stale) | `npm ci`, then `npm run generate && npm run build`, `npm test` in `adapters/pi` |
 | check the crate dependency direction alone | `cargo xtask check-deps` (rules in `xtask/src/deps.rs`) |
 | test one crate | `cargo test -p descant-<crate>` |
 | build the binary | `cargo build -p descant-cli` (produces `descant`) |

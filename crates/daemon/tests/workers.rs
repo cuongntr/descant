@@ -106,6 +106,8 @@ impl World {
             .filter_map(|line| {
                 let text = if line["method"] == "turn/start" {
                     line["params"]["input"][0]["text"].as_str()?
+                } else if line["type"] == "prompt" {
+                    line["message"].as_str()?
                 } else {
                     line["message"]["content"].as_str()?
                 };
@@ -464,6 +466,12 @@ fn a_daemon_killed_at_each_step_of_a_codex_delivery_starts_again_on_a_state_that
     delivery_crashes("codex:completed");
 }
 
+/// [`a_daemon_killed_at_each_step_of_delivery_starts_again_on_a_state_that_holds`] for pi.
+#[test]
+fn a_daemon_killed_at_each_step_of_a_pi_delivery_starts_again_on_a_state_that_holds() {
+    delivery_crashes("pi:completed");
+}
+
 fn delivery_crashes(plan: &str) {
     for step in ["offer", "write", "bind", "settle"] {
         let world = World::new();
@@ -533,6 +541,12 @@ fn a_codex_worker_that_stops_reading_is_stopped_and_its_batch_given_again() {
     stops_reading("codex:stall", "codex:completed");
 }
 
+/// [`a_worker_that_stops_reading_is_stopped_and_its_batch_given_again`] for pi.
+#[test]
+fn a_pi_worker_that_stops_reading_is_stopped_and_its_batch_given_again() {
+    stops_reading("pi:mute", "pi:completed");
+}
+
 fn stops_reading(stuck: &str, then: &str) {
     let world = World::new();
     plan_roles(&world.state, &[("stuck", stuck)]);
@@ -580,6 +594,13 @@ fn sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading() {
 #[test]
 fn sends_stay_fast_with_thirty_codex_workers_and_one_that_stopped_reading() {
     sends_stay_fast("codex:stall", "codex:completed");
+}
+
+/// AC-011 for pi: [`sends_stay_fast_with_thirty_workers_and_one_that_stopped_reading`] with
+/// 30 pi workers.
+#[test]
+fn sends_stay_fast_with_thirty_pi_workers_and_one_that_stopped_reading() {
+    sends_stay_fast("pi:stall", "pi:completed");
 }
 
 fn sends_stay_fast(stuck: &str, peer: &str) {
@@ -995,7 +1016,11 @@ fn row_of(c: &mut Connection, human: &Human, agent: &str) -> Value {
         .as_array()
         .unwrap_or_else(|| panic!("{answer}"));
     let names: Vec<&Value> = agents.iter().map(|a| &a["agent"]).collect();
-    assert_eq!(names, [&json!("claude-code"), &json!("codex")], "{answer}");
+    assert_eq!(
+        names,
+        [&json!("claude-code"), &json!("codex"), &json!("pi")],
+        "{answer}"
+    );
     agents.iter().find(|a| a["agent"] == agent).unwrap().clone()
 }
 
@@ -1711,5 +1736,226 @@ fn a_codex_worker_starts_with_a_warning_at_an_untested_version() {
             "Codex 9.9.9 is untested with this Descant, which was tested with {tested}"
         )),
         "{answer}"
+    );
+}
+
+/// AC-010 for pi: a worker of a role the Human set to pi runs `pi --mode rpc` in its team's
+/// directory with none of the Human's configuration and Descant's extension, which the daemon
+/// wrote from its binary; a completed run acknowledges its batch; a run that ends otherwise
+/// (interrupted before any output, during output or during a tool call, or failed by the
+/// provider) gives its batch again; a refused tool is answered no, recorded, and the run still
+/// completes; a prompt pi starts no run for, or a process that ends mid-run, stops the worker
+/// with its batch to be given again.
+#[test]
+fn a_pi_worker_completes_its_turns_and_gives_again_what_did_not_complete() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "pi:completed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+
+    let peer = human.start(&mut c, "peer");
+    let (pid, directory, args) = wait_started(&world.state, peer);
+    assert_eq!(directory, world.project);
+    let extension = world.state.pi_extension();
+    for arg in [
+        "--mode rpc --no-session --no-extensions",
+        "--no-mcp",
+        "--no-approve",
+        &format!("-e {}", extension.display()),
+        "--model completed",
+    ] {
+        assert!(args.contains(arg), "{arg}: {args}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&extension).unwrap(),
+        descant_agents::pi::EXTENSION
+    );
+    assert_eq!(mode(&extension), 0o600);
+    let env =
+        std::fs::read_to_string(common::beside(&world.state).join(format!("given/{peer}.env")))
+            .unwrap();
+    let extensions_own = |line: &&str| {
+        [
+            "DESCANT_CREDENTIAL_FILE=",
+            "DESCANT_PERMISSIONS=",
+            "DESCANT_STATE_DIR=",
+        ]
+        .iter()
+        .any(|name| line.starts_with(name))
+    };
+    assert_eq!(
+        env.lines().filter(extensions_own).collect::<Vec<_>>(),
+        [
+            format!(
+                "DESCANT_CREDENTIAL_FILE={}",
+                world.credential_file(peer).display()
+            ),
+            "DESCANT_PERMISSIONS=refuse".to_owned(),
+            format!("DESCANT_STATE_DIR={}", world.state.root().display()),
+        ]
+    );
+    for text in ["one", "two"] {
+        let mail = human.send(&mut c, peer, text, text);
+        let row = world.wait_mail(mail, "acknowledged", acknowledged);
+        assert!(!row.redelivered, "{text}");
+    }
+    let prompts: Vec<Value> = given(&world.state, peer);
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["type"], "prompt");
+    assert_eq!(prompts[1]["id"], "descant-2");
+    assert_eq!(world.batches(peer)[1][0]["text"], "two");
+    human.stop(&mut c, peer);
+    assert!(!alive(pid));
+
+    for first in [
+        "interrupted-before-output",
+        "interrupted-during-output",
+        "interrupted-in-tool",
+        "failed",
+    ] {
+        plan_roles(&world.state, &[("peer", &format!("pi:{first},completed"))]);
+        let peer = human.start(&mut c, "peer");
+        let mail = human.send(&mut c, peer, first, first);
+        let row = world.wait_mail(mail, "acknowledged", acknowledged);
+        assert!(row.redelivered, "{first}");
+        let batches = world.batches(peer);
+        assert_eq!(batches[1][0]["given_again"], true, "{first}");
+    }
+
+    // A refused tool: answered no, recorded, and the run still completes.
+    plan_roles(&world.state, &[("peer", "pi:refused")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "refused", "refused");
+    let row = world.wait_mail(mail, "acknowledged", acknowledged);
+    assert!(!row.redelivered);
+    let denied = world.records("crew", RecordKind::PermissionDenied);
+    assert!(
+        denied.iter().any(|d| d.contains("tool `bash`")),
+        "{denied:?}"
+    );
+    let answers: Vec<Value> = given(&world.state, peer)
+        .into_iter()
+        .filter(|m| m["type"] == "extension_ui_response")
+        .collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["confirmed"], false);
+
+    // pi starts no run: the worker is stopped, its batch to be given again.
+    plan_roles(&world.state, &[("peer", "pi:not-started")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "not started", "not started");
+    world.wait_mail(mail, "pending again", pending_again);
+    eventually("the worker to be stopped", || !world.running(peer));
+    let stops = world.records("crew", RecordKind::Stop);
+    assert!(
+        stops
+            .iter()
+            .any(|d| d.contains("did not start") && d.contains("a test refused it")),
+        "{stops:?}"
+    );
+
+    // The process ends mid-run: the worker is stopped, and its mail waits for it.
+    plan_roles(&world.state, &[("peer", "pi:process-ended")]);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "ended", "ended");
+    world.wait_mail(mail, "pending again", pending_again);
+    eventually("the worker to be stopped", || !world.running(peer));
+}
+
+/// A role that allows permissions starts its pi worker saying so to the extension.
+#[test]
+fn a_pi_worker_of_a_role_that_allows_is_told_so() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "pi:allowed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let score = "descant_score = 1\nfounder = \"lead\"\n[roles.lead]\nmay_message = [\"peer\"]\n\
+                 may_start = [\"peer\"]\n[roles.peer]\nmay_message = [\"lead\"]\npermissions = \"allow\"\n";
+    let answer = c.call(
+        "team.found",
+        &json!({"credential": daemon.human_credential(), "score": "allow", "score_text": score,
+                "directory": world.project, "name": "crew"}),
+    );
+    assert_eq!(answer["result"]["team"], "crew", "{answer}");
+    let human = Human {
+        credential: daemon.human_credential(),
+        team: "crew".into(),
+    };
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "allowed", "allowed");
+    world.wait_mail(mail, "acknowledged", acknowledged);
+    let env =
+        std::fs::read_to_string(common::beside(&world.state).join(format!("given/{peer}.env")))
+            .unwrap();
+    assert!(env.contains("DESCANT_PERMISSIONS=allow"), "{env}");
+    let denied = world.records("crew", RecordKind::PermissionDenied);
+    assert!(denied.is_empty(), "{denied:?}");
+}
+
+/// AC-019 for pi, and its `health` row: no worker starts at a breaking version, and `health`
+/// names it with the fix; at an untested version a worker starts with a warning naming pi.
+#[test]
+fn a_pi_worker_does_not_start_at_a_breaking_version_and_is_warned_at_an_untested_one() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "pi:completed")]);
+    let tested = descant_agents::pi::TESTED[0];
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_BREAKING", tested)]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let before = starts(&world);
+    let answer = c.call("start", &human.params(json!({"role": "peer"})));
+    let reason = format!("pi {tested} is known to break Descant: a test lists it as breaking");
+    let said = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(said.contains(&reason), "{answer}");
+    assert_eq!(starts(&world), before, "no process started");
+    let row = row_of(&mut c, &human, "pi");
+    assert_eq!(row["standing"], "breaking", "{row}");
+    assert!(
+        row["problem"]["fix"]
+            .as_str()
+            .is_some_and(|fix| fix.contains(tested)),
+        "{row}"
+    );
+    drop(c);
+    drop(daemon);
+
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "pi:completed")]);
+    let daemon = Daemon::start_with(&world.state, &[(common::PI_VERSION_ENV, "9.9.9")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let answer = c.call("start", &human.params(json!({"role": "peer"})));
+    let warning = answer["result"]["warning"].as_str().unwrap_or_default();
+    assert!(
+        warning.contains(&format!(
+            "pi 9.9.9 is untested with this Descant, which was tested with {tested}"
+        )),
+        "{answer}"
+    );
+    let row = row_of(&mut c, &human, "pi");
+    assert_eq!(
+        (
+            row["version"].clone(),
+            row["standing"].clone(),
+            row["problem"].clone()
+        ),
+        (json!("9.9.9"), json!("untested"), Value::Null),
+        "{row}"
+    );
+}
+
+/// pi gives a worker only the tools its `--tools` names: Descant's are all of `protocol`'s.
+#[test]
+fn a_pi_worker_is_given_every_tool_of_descants() {
+    let given: Vec<&str> = descant_agents::pi::TOOLS.split(',').collect();
+    let descants: Vec<&str> = descant_protocol::tools::Tool::ALL
+        .iter()
+        .map(|t| t.name())
+        .collect();
+    assert_eq!(given[given.len() - descants.len()..], descants[..]);
+    assert_eq!(
+        given[..given.len() - descants.len()],
+        ["read", "bash", "edit", "write"]
     );
 }

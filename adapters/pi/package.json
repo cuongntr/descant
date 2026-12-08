@@ -1,0 +1,22 @@
+{
+  "name": "descant-pi",
+  "private": true,
+  "description": "Descant's extension for pi: the agent tools, and the refusals of a role that refuses permissions (FEAT-002 design, Workers and Agent tools).",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "generate": "node scripts/generate.ts",
+    "build": "node scripts/build.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
+    "json-schema-to-typescript": "16.0.0",
+    "typescript": "7.0.2"
+  }
+}

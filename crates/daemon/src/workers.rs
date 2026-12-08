@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use descant_agents::claude_code::{self, Event};
 use descant_agents::codex::{self, Session};
+use descant_agents::pi;
 use descant_agents::{Agent, Delivery, DescantTools};
 use descant_domain::ids::{AgentTurnId, ParticipantId, TeamId, TurnId};
 use descant_domain::score::Permissions;
@@ -128,6 +129,9 @@ struct Lifecycles {
 struct SubAgents {
     claude_code: Option<String>,
     codex: Option<String>,
+    /// pi has no sub-agents of its own, and a worker loads no extension that would add one;
+    /// nothing sets this.
+    pi: Option<String>,
 }
 
 impl SubAgents {
@@ -135,6 +139,7 @@ impl SubAgents {
         match agent {
             Agent::ClaudeCode => &mut self.claude_code,
             Agent::Codex => &mut self.codex,
+            Agent::Pi => &mut self.pi,
         }
     }
 }
@@ -193,6 +198,9 @@ enum Driver {
         /// turn.
         session: bool,
     },
+    /// pi: a batch is a `prompt`, bound to the id its session counts; its extension's
+    /// questions are answered.
+    Pi { session: pi::Session },
     /// Codex: requests and answers both ways, kept by its session.
     Codex {
         session: Box<Session>,
@@ -210,6 +218,8 @@ struct ToolPaths {
     program: String,
     credential_file: String,
     state_dir: String,
+    /// Descant's extension for pi.
+    pi_extension: String,
 }
 
 impl ToolPaths {
@@ -231,7 +241,16 @@ impl ToolPaths {
             program: utf8("the descant binary", descant)?,
             credential_file: utf8("the credential file", credential_file)?,
             state_dir: utf8("the state directory", state.root())?,
+            pi_extension: utf8("Descant's extension for pi", &state.pi_extension())?,
         })
+    }
+
+    fn pi(&self) -> pi::Paths<'_> {
+        pi::Paths {
+            extension: &self.pi_extension,
+            credential_file: &self.credential_file,
+            state_dir: &self.state_dir,
+        }
     }
 
     fn tools(&self) -> DescantTools<'_> {
@@ -371,11 +390,15 @@ impl Workers {
     /// Each agent's row of `health`.
     pub(crate) async fn agent_health(&self) -> Vec<descant_protocol::AgentHealth> {
         let seen = self.sub_agents().clone();
-        let (claude_code, codex) =
-            tokio::join!(agent::find(Agent::ClaudeCode), agent::find(Agent::Codex));
+        let (claude_code, codex, pi) = tokio::join!(
+            agent::find(Agent::ClaudeCode),
+            agent::find(Agent::Codex),
+            agent::find(Agent::Pi)
+        );
         vec![
             claude_code.health(Agent::ClaudeCode, seen.claude_code),
             codex.health(Agent::Codex, seen.codex),
+            pi.health(Agent::Pi, seen.pi),
         ]
     }
 
@@ -539,10 +562,9 @@ impl Workers {
             .map_err(|e| e.to_string())
     }
 
-    /// Kills what is left of an earlier run of the worker, checks the agent's version, gives
-    /// the worker a new credential, starts its process and records it.
-    async fn launch(&self, plan: &StartPlan) -> Result<Launched, String> {
-        let worker = &plan.worker;
+    /// Kills what is left of an earlier run of `worker`, if one is recorded; fails when some of
+    /// it may still run.
+    async fn end_earlier_run(&self, worker: &Worker) -> Result<(), String> {
         let id = worker.id;
         // Read again now that the entry is held: an earlier run whose stop failed is recorded.
         let earlier = self
@@ -578,6 +600,15 @@ impl Workers {
                     .await;
             }
         }
+        Ok(())
+    }
+
+    /// Kills what is left of an earlier run of the worker, checks the agent's version, gives
+    /// the worker a new credential, starts its process and records it.
+    async fn launch(&self, plan: &StartPlan) -> Result<Launched, String> {
+        let worker = &plan.worker;
+        let id = worker.id;
+        self.end_earlier_run(worker).await?;
 
         let choice = config::load()?.worker(&worker.role);
         // Refused at a version known to break Descant; warned at one it was not tested with.
@@ -586,7 +617,12 @@ impl Workers {
         // The program is the file whose version was just asked for.
         let descant = self.descant.as_deref().map_err(Clone::clone)?;
         let paths = ToolPaths::new(&self.state, descant, &path)?;
-        let (args, driver, first) = speak(
+        let Spoken {
+            args,
+            env,
+            driver,
+            first,
+        } = speak(
             choice.agent,
             choice.model.as_deref(),
             plan.permissions,
@@ -601,6 +637,7 @@ impl Workers {
         // mail text reaches the daemon's log (design, "Security").
         command
             .args(&args)
+            .envs(env)
             .current_dir(&worker.directory)
             .stderr(Stdio::null());
         let tag = tag(&self.scope, id);
@@ -652,35 +689,57 @@ impl Workers {
     }
 }
 
-/// The arguments a worker of `agent` starts with, how the daemon speaks with it, and the first
-/// line to write to it, if any.
+/// How a worker of an agent starts, and how the daemon speaks with it.
+struct Spoken {
+    args: Vec<String>,
+    /// Variables set in its environment, besides the daemon's own.
+    env: Vec<(String, String)>,
+    driver: Driver,
+    /// The first line to write to it, if any.
+    first: Option<String>,
+}
+
+/// How a worker of `agent` starts, and how the daemon speaks with it.
 fn speak(
     agent: Agent,
     model: Option<&str>,
     permissions: Permissions,
     paths: ToolPaths,
     directory: &str,
-) -> Result<(Vec<String>, Driver, Option<String>), String> {
+) -> Result<Spoken, String> {
     Ok(match agent {
-        Agent::ClaudeCode => {
-            let args = claude_code::launch(model, permissions, &paths.tools()).args;
-            let driver = Driver::ClaudeCode {
+        Agent::ClaudeCode => Spoken {
+            args: claude_code::launch(model, permissions, &paths.tools()).args,
+            env: Vec::new(),
+            driver: Driver::ClaudeCode {
                 written: 0,
                 session: false,
-            };
-            (args, driver, None)
-        }
+            },
+            first: None,
+        },
         Agent::Codex => {
             let servers = codex_servers(std::path::Path::new(directory))?;
             let args = codex::launch(&paths.tools(), &servers).args;
             let (session, first) = Session::new(directory, model, permissions);
-            let driver = Driver::Codex {
-                session: Box::new(session),
-                tools: paths,
-                offered: None,
-            };
-            (args, driver, Some(first))
+            Spoken {
+                args,
+                env: Vec::new(),
+                driver: Driver::Codex {
+                    session: Box::new(session),
+                    tools: paths,
+                    offered: None,
+                },
+                first: Some(first),
+            }
         }
+        Agent::Pi => Spoken {
+            args: pi::launch(model, &paths.pi()).args,
+            env: pi::environment(&paths.pi(), permissions),
+            driver: Driver::Pi {
+                session: pi::Session::new(),
+            },
+            first: None,
+        },
     })
 }
 
@@ -817,6 +876,26 @@ impl Task {
     async fn handle(&mut self, line: &str) -> Option<Ending> {
         match &mut self.driver {
             Driver::ClaudeCode { .. } => self.handle_claude_code(line).await,
+            Driver::Pi { session } => {
+                let read = session.read(line);
+                for reply in read.replies {
+                    if let Err(ending) = self.write(reply).await {
+                        return Some(ending);
+                    }
+                }
+                let mut deliver = false;
+                for event in read.events {
+                    match self.handle_pi(event).await {
+                        Next::Read => {}
+                        Next::Deliver => deliver = true,
+                        Next::End(ending) => return Some(ending),
+                    }
+                }
+                if deliver {
+                    return self.deliver().await;
+                }
+                None
+            }
             Driver::Codex { session, .. } => {
                 let read = session.read(line);
                 // Answers first, in the order the session gave them: what an event then
@@ -866,6 +945,26 @@ impl Task {
             }
             Event::Started(started) => self.check_session(&started),
             Event::Unreadable | Event::Other => None,
+        }
+    }
+
+    async fn handle_pi(&mut self, event: pi::Event) -> Next {
+        match event {
+            pi::Event::TurnEnded(end) => self.settle(end).await,
+            pi::Event::NotStarted(why) => {
+                let why = format!("worker {}: its turn did not start: {why}", self.id.get());
+                self.note(RecordKind::Stop, why).await;
+                Next::End((AbandonCause::StartFailed, "its turn did not start"))
+            }
+            pi::Event::Refused { tool } => {
+                self.note(
+                    RecordKind::PermissionDenied,
+                    format!("the agent asked to run tool `{tool}`, which was refused"),
+                )
+                .await;
+                Next::Read
+            }
+            pi::Event::Unreadable | pi::Event::Other => Next::Read,
         }
     }
 
@@ -1032,9 +1131,12 @@ impl Task {
         let id = self.id;
         // A Codex worker takes no batch while its session starts or a turn is open; nothing is
         // offered until it can.
-        if let Driver::Codex { session, .. } = &self.driver
-            && session.can_deliver().is_err()
-        {
+        let busy = match &self.driver {
+            Driver::Codex { session, .. } => session.can_deliver().is_err(),
+            Driver::Pi { session } => session.can_deliver().is_err(),
+            Driver::ClaudeCode { .. } => false,
+        };
+        if busy {
             return None;
         }
         let offered = match self
@@ -1072,6 +1174,15 @@ impl Task {
                 *written += 1;
                 (claude_code::batch_line(&mails), Some(agent_turn))
             }
+            Driver::Pi { session } => match session.deliver(&mails) {
+                Ok((line, agent_turn)) => (line, Some(agent_turn)),
+                Err(e) => {
+                    // Not reached: the session was asked above. Were it, the turn just offered
+                    // ends, its batch to be given again.
+                    eprintln!("descant daemon: worker {}: no batch given: {e:?}", id.get());
+                    return Some((AbandonCause::StartFailed, "its turn did not start"));
+                }
+            },
             Driver::Codex {
                 session, offered, ..
             } => match session.deliver(&mails) {
