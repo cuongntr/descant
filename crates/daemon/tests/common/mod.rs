@@ -310,16 +310,23 @@ impl Daemon {
 
     /// A connection past `hello`.
     pub fn connect(&self) -> Connection {
-        let stream = UnixStream::connect(self.state.socket()).unwrap();
-        let mut connection = Connection {
-            reader: BufReader::new(stream.try_clone().unwrap()),
-            writer: stream,
-        };
-        let hello = connection.call("hello", &json!({"protocol": 1, "client": "test"}));
-        assert!(hello.get("result").is_some(), "{hello}");
-        connection
+        connect_to(&self.state)
     }
+}
 
+/// A connection to the daemon of `state`, however it was started, after its hello.
+pub fn connect_to(state: &StateDir) -> Connection {
+    let stream = UnixStream::connect(state.socket()).unwrap();
+    let mut connection = Connection {
+        reader: BufReader::new(stream.try_clone().unwrap()),
+        writer: stream,
+    };
+    let hello = connection.call("hello", &json!({"protocol": 1, "client": "test"}));
+    assert!(hello.get("result").is_some(), "{hello}");
+    connection
+}
+
+impl Daemon {
     /// The Human's credential, which the daemon wrote at its first start.
     pub fn human_credential(&self) -> String {
         std::fs::read_to_string(self.state.human_credential())
