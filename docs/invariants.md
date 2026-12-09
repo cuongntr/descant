@@ -1,16 +1,11 @@
 ---
 type: invariants
-status: draft
+status: active
 owner: Repository owner
 summary: The rules about mail, authorization, structure, network, secrets and workers that must always hold, each with the check that enforces it.
 ---
 
 # Invariants
-
-## Decisions needed from the owner
-
-1. **Make this file `active`:** each rule below was a proposal of FEAT-002's design and is now
-   enforced by the checks named, with the gaps marked.
 
 A rule belongs here when breaking it corrupts data, loses work, opens a security hole or breaks
 a promise to a user. `not enforced yet` is an open risk, to be closed with a test or a check.

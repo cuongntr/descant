@@ -1,15 +1,11 @@
 ---
 type: roadmap
-status: draft
+status: active
 owner: Repository owner
 summary: The order of Descant's phases and features, and what each one waits on; scope and exit criteria are in the product PRD.
 ---
 
 # Roadmap
-
-## Decisions needed from the owner
-
-1. **Make this file `active`:** it orders the phases of the product PRD and the features drafted so far.
 
 Order and dependencies only. What each phase must achieve is in the product PRD's
 [roadmap](product/prd.md#10-roadmap); whether work is done is in each feature's work items.

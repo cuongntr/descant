@@ -1,15 +1,11 @@
 ---
 type: architecture
-status: draft
+status: active
 owner: Repository owner
 summary: How Descant is built today - one binary and its roles, the crates and their dependency direction, the store, the mail lifecycle, credentials, and how each coding agent runs as a worker.
 ---
 
 # Architecture overview
-
-## Decisions needed from the owner
-
-1. **Make this file `active`:** it describes the code at the close of FEAT-002 (tag `v0.0.1`).
 
 Describes the system as it is. Terms are the [glossary](../product/glossary.md)'s; the
 decisions behind the structure are in [the register](../decisions.md). The archived
