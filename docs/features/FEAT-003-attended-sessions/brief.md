@@ -8,19 +8,21 @@ feature: FEAT-003
 
 # FEAT-003 — Attended sessions
 
-## Decisions needed from the owner
+## Decisions
 
-1. **Setup records Codex's hook trust for the Human, through Codex.** Codex runs a hook only
-   after it is trusted. Codex's source shows the route its own dialog uses: app-server
-   `hooks/list` gives each hook's hash and `config/batchWrite` records it
-   ([spike](../../research/spike-attended-sessions.md#codex-from-its-source)). Recommended: setup
-   lists the hooks it will trust, records the trust that way once the Human confirms, and
-   removal takes it out; the Human is not sent to a second dialog. The alternatives are to leave
-   it to Codex's dialog, or to start Codex with `--dangerously-bypass-hook-trust`, which changes
-   how the Human starts Codex and is rejected.
-2. **Shape this feature after FEAT-002's design is accepted.** Its design reuses FEAT-002's
-   store, control channel, credentials and tools; writing it first would build on proposals.
-   Recommended: yes.
+Decided by the owner on 2026-12-09.
+
+1. **Codex's hook trust is bypassed, not recorded.** Codex runs a hook only after it is trusted
+   ([spike](../../research/spike-attended-sessions.md#codex-from-its-source)). The Human's
+   attended Codex session runs with `--dangerously-bypass-hook-trust`; setup writes nothing into
+   Codex's hook trust (`hooks.state`). Chosen over recording the trust through Codex's
+   app-server (`hooks/list`, then `config/batchWrite`), which was recommended, and over leaving
+   it to Codex's own dialog. What follows from it, for the design to settle: the flag changes how
+   the Human starts Codex and lifts the trust check for every hook of that session, not only
+   Descant's; setup's text says so (AC-008); a Codex session started without the flag runs none
+   of Descant's hooks, and is not woken by mail.
+2. **This feature is shaped now**, FEAT-002 being closed: its design builds on the
+   [architecture overview](../../architecture/overview.md), not on FEAT-002's archived design.
 
 ## Problem
 
@@ -60,6 +62,6 @@ not have yet; setup and removal of the hooks, MCP entry, extension and registrat
 
 - Triggers: changes contracts others consume (the agents' configuration files); touches a trust
   boundary (registration); spans two stacks.
-- Documents: this brief now; a design and a plan after FEAT-002's design is accepted. The spike
+- Documents: this brief; a design and a plan, shaped now that FEAT-002 is closed. The spike
   is done.
 - Skipped: none.
