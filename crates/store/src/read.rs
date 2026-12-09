@@ -5,7 +5,9 @@
 
 use descant_domain::authorize::{Member, Membership};
 use descant_domain::batch::{MailRow, TurnRow};
-use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, ParticipantKind, TeamId, TurnId};
+use descant_domain::ids::{
+    AgentTurnId, MailId, ParticipantId, ParticipantKind, SessionId, TeamId, TurnId,
+};
 use descant_domain::mail::{Body, Mail, MailState};
 use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
@@ -319,11 +321,36 @@ fn mail(row: &Row<'_>) -> Result<Mail, StoreError> {
 
 fn open_turn(row: &Row<'_>) -> Result<OpenTurn, StoreError> {
     let agent: Option<String> = row.get(2)?;
-    Ok(OpenTurn::restore(
+    let session: Option<i64> = row.get(3)?;
+    Ok(OpenTurn::restore_for(
         TurnId::new(codec::id(row.get(0)?)?),
         ParticipantId::new(codec::id(row.get(1)?)?),
+        session.map(codec::id).transpose()?.map(SessionId::new),
         agent.map(AgentTurnId::new),
     ))
+}
+
+pub(crate) fn turn_session(conn: &Connection, id: TurnId) -> Result<Option<SessionId>, StoreError> {
+    let query = "SELECT session FROM turn WHERE id = ?1";
+    let found: Option<Option<i64>> = first(conn, query, [sql(id.get())?], |row| Ok(row.get(0)?))?;
+    Ok(found
+        .flatten()
+        .map(codec::id)
+        .transpose()?
+        .map(SessionId::new))
+}
+
+pub(crate) fn attended_by(
+    conn: &Connection,
+    p: ParticipantId,
+) -> Result<Option<SessionId>, StoreError> {
+    let query = "SELECT attended_by FROM participant WHERE id = ?1";
+    let found: Option<Option<i64>> = first(conn, query, [sql(p.get())?], |row| Ok(row.get(0)?))?;
+    Ok(found
+        .flatten()
+        .map(codec::id)
+        .transpose()?
+        .map(SessionId::new))
 }
 
 pub(crate) fn mail_row(conn: &Connection, id: MailId) -> Result<Option<MailRow>, StoreError> {
@@ -359,7 +386,7 @@ pub(crate) fn turn_row(
 /// Open turns, oldest first. No `ORDER BY` in SQL: with it SQLite scans every turn ever opened
 /// instead of the `turn_one_open` index; the few open ones are sorted here.
 pub(crate) fn open_turns(conn: &Connection) -> Result<Vec<OpenTurn>, StoreError> {
-    let query = "SELECT id, participant, agent_turn FROM turn WHERE state = 'open'";
+    let query = "SELECT id, participant, agent_turn, session FROM turn WHERE state = 'open'";
     let mut turns = all(conn, query, [], open_turn)?;
     turns.sort_by_key(OpenTurn::id);
     Ok(turns)
@@ -369,8 +396,7 @@ pub(crate) fn open_turn_of(
     conn: &Connection,
     p: ParticipantId,
 ) -> Result<Option<OpenTurn>, StoreError> {
-    let query =
-        "SELECT id, participant, agent_turn FROM turn WHERE state = 'open' AND participant = ?1";
+    let query = "SELECT id, participant, agent_turn, session FROM turn WHERE state = 'open' AND participant = ?1";
     first(conn, query, [sql(p.get())?], open_turn)
 }
 

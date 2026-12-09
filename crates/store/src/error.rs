@@ -3,7 +3,7 @@
 use std::fmt;
 
 use descant_domain::batch::Refused;
-use descant_domain::ids::MailId;
+use descant_domain::ids::{MailId, ParticipantId, SessionId};
 
 /// Why a store call failed.
 #[derive(Debug)]
@@ -16,6 +16,10 @@ pub enum StoreError {
     NotInTeam,
     /// The team is closed: it takes no new process, and cannot be closed again.
     TeamClosed,
+    /// The session is not registered, or has ended.
+    NoOpenSession(SessionId),
+    /// The participant is not a Human's, so no session can attend it.
+    NotHuman(ParticipantId),
     /// The file was written by a newer Descant; it was not changed.
     NewerDatabase {
         /// The version in the file.
@@ -50,6 +54,10 @@ impl fmt::Display for StoreError {
             }
             Self::NotInTeam => f.write_str("sender or recipient is not in the team"),
             Self::TeamClosed => f.write_str("the team is closed"),
+            Self::NoOpenSession(s) => {
+                write!(f, "session {} is not registered or has ended", s.get())
+            }
+            Self::NotHuman(p) => write!(f, "participant {} is not a Human's", p.get()),
             Self::NewerDatabase { found, supported } => write!(
                 f,
                 "the database is at version {found}, newer than this Descant ({supported})"

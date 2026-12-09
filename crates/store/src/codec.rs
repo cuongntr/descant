@@ -123,6 +123,7 @@ fn reason_to_sql(reason: UnfinishedReason) -> &'static str {
         UnfinishedReason::Abandoned(AbandonCause::DaemonRestarted) => "abandoned:daemon_restarted",
         UnfinishedReason::Abandoned(AbandonCause::WriteFailed) => "abandoned:write_failed",
         UnfinishedReason::Abandoned(AbandonCause::StartFailed) => "abandoned:start_failed",
+        UnfinishedReason::Abandoned(AbandonCause::SessionLeft) => "abandoned:session_left",
     }
 }
 
@@ -135,6 +136,7 @@ fn reason_from_sql(text: &str) -> Result<UnfinishedReason, StoreError> {
         "abandoned:daemon_restarted" => UnfinishedReason::Abandoned(AbandonCause::DaemonRestarted),
         "abandoned:write_failed" => UnfinishedReason::Abandoned(AbandonCause::WriteFailed),
         "abandoned:start_failed" => UnfinishedReason::Abandoned(AbandonCause::StartFailed),
+        "abandoned:session_left" => UnfinishedReason::Abandoned(AbandonCause::SessionLeft),
         other => return Err(StoreError::Corrupt(format!("unfinished reason {other:?}"))),
     })
 }

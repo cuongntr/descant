@@ -1,7 +1,8 @@
 //! Upgrading the file (FEAT-002/WP-003, AC-017): a file at version 1, the fixture release
 //! v0.0.0 would have written, is backed up and brought to the shipped version (WP-014's
 //! migration 2, WP-026's migration 3 and WP-018's migration 4), and to a test-only version past
-//! it, in one transaction; a file newer than the binary is refused.
+//! it, in one transaction; a file newer than the binary is refused. A file at version 4, the
+//! version v0.0.1 writes, is brought to version 5 (FEAT-003/WP-001) with no session.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -98,6 +99,52 @@ fn has_table(path: &Path, table: &str) -> bool {
             |row| row.get(0),
         )
         .unwrap()
+}
+
+/// The fixture brought to version 4 with the migrations v0.0.1 ships, as v0.0.1 leaves it.
+fn version_4(dir: &Path) -> PathBuf {
+    let path = version_1(dir);
+    let conn = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../src/migrations/0002.sql"),
+        include_str!("../src/migrations/0003.sql"),
+        include_str!("../src/migrations/0004.sql"),
+    ] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute("UPDATE meta SET value = 4 WHERE key = 'schema_version'", [])
+        .unwrap();
+    path
+}
+
+#[test]
+fn a_file_at_version_4_is_brought_to_version_5_with_no_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = version_4(dir.path());
+    let before = rows(&path);
+    assert_eq!(
+        Store::upgrade(&path, &Schema::shipped()).unwrap(),
+        Some(Upgrade { from: 4, to: 5 })
+    );
+    let store = Store::open(&path).unwrap();
+    let teams = store.teams().unwrap();
+    let view = store.team_view(teams[0].id).unwrap();
+    for p in &view.participants {
+        assert_eq!(store.attended_by(p.id).unwrap(), None, "{p:?}");
+    }
+    for turn in 1..=2 {
+        assert_eq!(store.turn_session(TurnId::new(turn)).unwrap(), None);
+    }
+    drop(store);
+    assert!(has_table(&path, "session"));
+    let conn = Connection::open(&path).unwrap();
+    let sessions: i64 = conn
+        .query_row("SELECT count(*) FROM session", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(sessions, 0);
+    let mut after = rows(&path);
+    after.get_mut("meta").unwrap()[0][1] = Value::Integer(4);
+    assert_eq!(after, before, "every row of version 4 is kept");
 }
 
 #[test]

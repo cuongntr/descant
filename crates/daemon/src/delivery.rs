@@ -147,6 +147,9 @@ fn record_unfinished(
                 "the worker did not read its input in time, and was stopped".to_owned()
             }
             AbandonCause::StartFailed => "the agent did not start the turn".to_owned(),
+            AbandonCause::SessionLeft => {
+                "the session it was opened for stopped attending".to_owned()
+            }
         },
     };
     let detail = format!(

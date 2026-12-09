@@ -1,6 +1,8 @@
 //! SQLite applies the write rule exactly as the model store of `domain`'s tests does: random
 //! sequences of batches, many built from wrongly restored values, are given to both; each must
-//! accept or refuse for the same reason, and afterwards both must hold the same rows.
+//! accept or refuse for the same reason, and afterwards both must hold the same rows. Two
+//! sessions take, leave and take over the Human's participant, with or without ending its turn
+//! (FEAT-003), and turns are opened for them, for the wrong one, and restored with the wrong one.
 
 #[path = "../../domain/tests/common/mod.rs"]
 mod model;
@@ -9,12 +11,12 @@ use std::collections::BTreeMap;
 
 use descant_domain::batch::{Batch, Refused, TurnRow};
 use descant_domain::ids::{
-    AgentTurnId, ClientId, MailId, ParticipantId, ParticipantKind, TeamId, TurnId,
+    AgentTurnId, ClientId, MailId, ParticipantId, ParticipantKind, SessionId, TeamId, TurnId,
 };
 use descant_domain::mail::MailState;
 use descant_domain::mail::{Body, Mail};
 use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement};
-use descant_store::{Delivery, DeliveryOutcome, NewMail, Sent, Store, StoreError};
+use descant_store::{Delivery, DeliveryOutcome, NewMail, NewSession, Sent, Store, StoreError};
 use proptest::prelude::*;
 
 #[derive(Debug, Clone)]
@@ -30,6 +32,16 @@ enum Op {
         reuse_turn: Option<usize>,
         drop_last: bool,
         forge: Option<(usize, Forge)>,
+        /// The session the turn is opened for: none (a worker's), session 1 or 2, or (0) the
+        /// one attending the Human's participant, if any.
+        session: Option<u64>,
+    },
+    /// Session 1 or 2 attends the Human's participant (`take`) or leaves what it attends,
+    /// ending the turn left behind when `end_turn`.
+    Attend {
+        session: u64,
+        take: bool,
+        end_turn: bool,
     },
     Bind {
         turn: usize,
@@ -41,6 +53,7 @@ enum Op {
         how: How,
         mails: Mails,
         other_worker: bool,
+        other_session: bool,
     },
 }
 
@@ -88,12 +101,27 @@ fn op() -> impl Strategy<Value = Op> {
         prop::option::weighted(0.1, 0..8usize),
         prop::bool::weighted(0.15),
         prop::option::weighted(0.2, (0..8usize, forge)),
+        prop::option::weighted(
+            0.5,
+            prop_oneof![1 => Just(1u64), 1 => Just(2), 2 => Just(0)],
+        ),
     )
-        .prop_map(|(who, reuse_turn, drop_last, forge)| Op::Open {
+        .prop_map(|(who, reuse_turn, drop_last, forge, session)| Op::Open {
             who,
             reuse_turn,
             drop_last,
             forge,
+            session,
+        });
+    let attend = (
+        1..=2u64,
+        prop::bool::weighted(0.7),
+        prop::bool::weighted(0.6),
+    )
+        .prop_map(|(session, take, end_turn)| Op::Attend {
+            session,
+            take,
+            end_turn,
         });
     let bind = (0..8usize, prop::bool::weighted(0.2))
         .prop_map(|(turn, unbound)| Op::Bind { turn, unbound });
@@ -116,16 +144,25 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Mails::DropOne),
         1 => (0..8usize).prop_map(Mails::AddAnother)
     ];
-    let end = (0..8usize, agent, how, mails, prop::bool::weighted(0.1)).prop_map(
-        |(turn, agent, how, mails, other_worker)| Op::End {
-            turn,
-            agent,
-            how,
-            mails,
-            other_worker,
-        },
-    );
-    prop_oneof![4 => send, 3 => open, 1 => bind, 3 => end]
+    let end = (
+        0..8usize,
+        agent,
+        how,
+        mails,
+        prop::bool::weighted(0.1),
+        prop::bool::weighted(0.1),
+    )
+        .prop_map(
+            |(turn, agent, how, mails, other_worker, other_session)| Op::End {
+                turn,
+                agent,
+                how,
+                mails,
+                other_worker,
+                other_session,
+            },
+        );
+    prop_oneof![4 => send, 3 => open, 1 => bind, 3 => end, 2 => attend]
 }
 
 struct Pair {
@@ -158,6 +195,19 @@ impl Pair {
             let id = sqlite.add_participant(team, "r", kind).unwrap();
             assert_eq!(id, ParticipantId::new(n));
         }
+        for n in 1..=2u64 {
+            let agent_session = format!("s{n}");
+            let id = sqlite
+                .register_session(&NewSession {
+                    agent: "codex",
+                    agent_session: Some(&agent_session),
+                    process: None,
+                    directory: "/",
+                    codex_home: None,
+                })
+                .unwrap();
+            assert_eq!(id, SessionId::new(n));
+        }
         Self {
             _dir: dir,
             path,
@@ -185,13 +235,29 @@ impl Pair {
         if model.is_ok() {
             self.expect_deliveries(&before);
         }
-        let sqlite = match self.sqlite.apply(batch) {
-            Ok(()) => Ok(()),
-            Err(StoreError::Refused(why)) => Err(why),
-            Err(other) => panic!("SQLite failed: {other}"),
-        };
+        let sqlite = refusal(self.sqlite.apply(batch));
         assert_eq!(sqlite, model, "SQLite and the model disagree on {batch:?}");
-        if let Err(why) = model {
+        self.count(model);
+    }
+
+    /// Gives the change of attendance to both stores; they must agree.
+    fn attend(&mut self, session: SessionId, take: bool, ending: &[Batch]) {
+        let before = self.model.mails.clone();
+        let target = take.then_some(HUMAN);
+        let model = self.model.attend(session, target, ending);
+        if model.is_ok() {
+            self.expect_deliveries(&before);
+        }
+        let sqlite = refusal(self.sqlite.attend(session, target, ending).map(|_| ()));
+        assert_eq!(
+            sqlite, model,
+            "SQLite and the model disagree on {session:?} attending {target:?} after {ending:?}"
+        );
+        self.count(model);
+    }
+
+    fn count(&mut self, outcome: Result<(), Refused>) {
+        if let Err(why) = outcome {
             let kind = format!("{why:?}");
             let kind = kind.split('(').next().unwrap_or_default().to_owned();
             *self.refused.entry(kind).or_default() += 1;
@@ -211,8 +277,13 @@ impl Pair {
                 reuse_turn,
                 drop_last,
                 forge,
+                session,
             } => {
-                let who = ParticipantId::new(*who);
+                // A turn for a session is mostly the Human's; for worker 3, a forgery.
+                let who = match (session, *who) {
+                    (Some(_), 1) => HUMAN,
+                    _ => ParticipantId::new(*who),
+                };
                 let mut pending = self.model.pending_for(who);
                 if *drop_last {
                     pending.pop();
@@ -244,10 +315,26 @@ impl Pair {
                     Some(i) if !turns.is_empty() => turns[i % turns.len()],
                     _ => self.sqlite.next_turn_id().unwrap(),
                 };
-                if let Ok((_, batch)) = OpenTurn::open(id, who, None, &pending) {
+                let opened = match session {
+                    None => OpenTurn::open(id, who, None, &pending),
+                    Some(s) => {
+                        let attending = self.model.attended.get(&HUMAN).copied();
+                        let session = match *s {
+                            0 => attending.unwrap_or(SessionId::new(1)),
+                            n => SessionId::new(n),
+                        };
+                        OpenTurn::open_attended(id, who, session, None, &pending)
+                    }
+                };
+                if let Ok((_, batch)) = opened {
                     self.both(&batch);
                 }
             }
+            Op::Attend {
+                session,
+                take,
+                end_turn,
+            } => self.attend_op(SessionId::new(*session), *take, *end_turn),
             Op::Bind { turn, unbound } => {
                 let Some(mut open) = self.restore(*turn, *unbound) else {
                     return;
@@ -263,10 +350,34 @@ impl Pair {
                 how,
                 mails,
                 other_worker,
+                other_session,
             } => {
-                self.end(*turn, *agent, *how, *mails, *other_worker);
+                self.end(*turn, *agent, *how, *mails, *other_worker, *other_session);
             }
         }
+    }
+
+    /// `session` takes the Human's participant (`take`) or leaves; with `end_turn`, the turns
+    /// this leaves behind end in the same change: the session's own, and, when it takes the
+    /// participant, the open turn of the session it replaces.
+    fn attend_op(&mut self, session: SessionId, take: bool, end_turn: bool) {
+        let mut ending = Vec::new();
+        if end_turn {
+            for (id, s) in self.model.turn_sessions.clone() {
+                let replaced = take && self.model.attended.get(&HUMAN) == Some(&s);
+                if (s == session || replaced) && matches!(self.model.turns[&id].1, TurnRow::Open(_))
+                {
+                    let open = self.model.open_turn(id);
+                    let offered = self.model.offered_in(id);
+                    ending.push(
+                        open.abandon(AbandonCause::SessionLeft)
+                            .return_batch(&offered)
+                            .unwrap(),
+                    );
+                }
+            }
+        }
+        self.attend(session, take, &ending);
     }
 
     /// A turn as the model holds it, or, when it is not open or `unbound`, restored wrongly as
@@ -279,7 +390,8 @@ impl Pair {
             TurnRow::Open(agent) if !unbound => agent.clone(),
             TurnRow::Open(_) | TurnRow::Completed | TurnRow::Unfinished(_) => None,
         };
-        Some(OpenTurn::restore(id, *participant, agent))
+        let session = self.model.turn_sessions.get(&id).copied();
+        Some(OpenTurn::restore_for(id, *participant, session, agent))
     }
 
     fn send(&mut self, from: u64, to: u64, client: u8, body: u8) {
@@ -308,14 +420,36 @@ impl Pair {
         }
     }
 
-    fn end(&mut self, turn: usize, agent: Agent, how: How, mails: Mails, other_worker: bool) {
+    fn end(
+        &mut self,
+        turn: usize,
+        agent: Agent,
+        how: How,
+        mails: Mails,
+        other_worker: bool,
+        other_session: bool,
+    ) {
         let Some(mut open) = self.restore(turn, false) else {
             return;
         };
         if other_worker {
             // The turn restored under the other worker.
             let other = ParticipantId::new(4 - open.participant().get());
-            open = OpenTurn::restore(open.id(), other, open.agent_turn().cloned());
+            open =
+                OpenTurn::restore_for(open.id(), other, open.session(), open.agent_turn().cloned());
+        }
+        if other_session {
+            // The turn restored with the other session, or with one when it had none.
+            let other = match open.session() {
+                Some(s) => SessionId::new(3 - s.get()),
+                None => SessionId::new(1),
+            };
+            open = OpenTurn::restore_for(
+                open.id(),
+                open.participant(),
+                Some(other),
+                open.agent_turn().cloned(),
+            );
         }
         let id = open.id();
         let mut offered = self.model.offered_in(id);
@@ -400,9 +534,33 @@ impl Pair {
         );
         for (id, row) in &self.model.turns {
             assert_eq!(sqlite.turn(*id).unwrap().as_ref(), Some(row), "{id:?}");
+            assert_eq!(
+                sqlite.turn_session(*id).unwrap(),
+                self.model.turn_sessions.get(id).copied(),
+                "the session of {id:?}"
+            );
+        }
+        for p in 1..=3 {
+            let p = ParticipantId::new(p);
+            assert_eq!(
+                sqlite.attended_by(p).unwrap(),
+                self.model.attended.get(&p).copied(),
+                "the session attending {p:?}"
+            );
         }
         let next_turn = self.model.turns.keys().last().map_or(1, |t| t.get() + 1);
         assert_eq!(sqlite.next_turn_id().unwrap(), TurnId::new(next_turn));
+    }
+}
+
+const HUMAN: ParticipantId = ParticipantId::new(2);
+
+/// A store call's result as the model gives it: the write rule's refusal, or nothing.
+fn refusal(result: Result<(), StoreError>) -> Result<(), Refused> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(StoreError::Refused(why)) => Err(why),
+        Err(other) => panic!("SQLite failed: {other}"),
     }
 }
 
@@ -434,7 +592,7 @@ fn the_sequences_reach_every_refusal() {
 
     let mut runner = TestRunner::deterministic();
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
-    for _ in 0..150 {
+    for _ in 0..300 {
         let ops = prop::collection::vec(op(), 1..50)
             .new_tree(&mut runner)
             .unwrap()
@@ -451,6 +609,8 @@ fn the_sequences_reach_every_refusal() {
         Refused::PendingLeftBehind(MailId::new(0)),
         Refused::SecondOpenTurn(ParticipantId::new(0)),
         Refused::MailLeftOffered(MailId::new(0)),
+        Refused::NotAttended(ParticipantId::new(0)),
+        Refused::OpenTurnLeft(TurnId::new(0)),
     ];
     for why in every {
         let kind = format!("{why:?}");

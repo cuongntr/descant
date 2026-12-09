@@ -1,0 +1,178 @@
+//! Attended sessions in the store (FEAT-003/WP-001): registration, attendance, takeover and a
+//! session's end, each one transaction with the batches that end the turns it leaves behind.
+
+mod common;
+
+use common::fixture;
+use descant_domain::batch::{Refused, TurnRow};
+use descant_domain::ids::{AgentTurnId, ClientId, ParticipantKind, SessionId};
+use descant_domain::mail::{Body, MailState};
+use descant_domain::turn::{AbandonCause, OpenTurn, UnfinishedReason};
+use descant_store::{NewMail, NewSession, Process, Store, StoreError};
+
+fn session(store: &mut Store, id: &str) -> SessionId {
+    store
+        .register_session(&NewSession {
+            agent: "claude-code",
+            agent_session: Some(id),
+            process: Some(Process {
+                pid: 4242,
+                start: 99,
+                boot: 0xabc,
+            }),
+            directory: "/work",
+            codex_home: None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_session_is_registered_open_and_attending_nothing() {
+    let mut f = fixture();
+    let s = session(&mut f.store, "a");
+    let got = f.store.session(s).unwrap().unwrap();
+    assert_eq!(got.agent, "claude-code");
+    assert_eq!(got.agent_session.as_deref(), Some("a"));
+    assert_eq!(
+        got.process,
+        Some(Process {
+            pid: 4242,
+            start: 99,
+            boot: 0xabc
+        })
+    );
+    assert_eq!((got.ended, got.attends), (None, None));
+    // One open session per agent and session id.
+    assert!(matches!(
+        f.store.register_session(&NewSession {
+            agent: "claude-code",
+            agent_session: Some("a"),
+            process: None,
+            directory: "/",
+            codex_home: None,
+        }),
+        Err(StoreError::Database(_))
+    ));
+}
+
+#[test]
+fn a_newer_session_takes_the_participant_and_the_older_ones_turn_ends_with_it() {
+    let mut f = fixture();
+    let (old, new) = (session(&mut f.store, "old"), session(&mut f.store, "new"));
+    assert_eq!(f.store.attend(old, Some(f.human), &[]).unwrap(), None);
+    f.store
+        .send(&NewMail {
+            team: f.team,
+            sender: f.worker,
+            recipient: f.human,
+            client_id: ClientId::new("c1"),
+            body: Body::new("hello"),
+        })
+        .unwrap();
+    let pending = f.store.pending_for(f.human).unwrap();
+    let id = f.store.next_turn_id().unwrap();
+    let (mut turn, batch) = OpenTurn::open_attended(id, f.human, old, None, &pending).unwrap();
+    f.store.apply(&batch).unwrap();
+    f.store
+        .apply(&turn.bind(AgentTurnId::new("p1")).unwrap())
+        .unwrap();
+    assert_eq!(f.store.turn_session(id).unwrap(), Some(old));
+    assert_eq!(
+        f.store.open_turn_of(f.human).unwrap().unwrap().session(),
+        Some(old)
+    );
+
+    // Without ending the older session's turn, the takeover is refused and changes nothing.
+    assert!(matches!(
+        f.store.attend(new, Some(f.human), &[]),
+        Err(StoreError::Refused(Refused::OpenTurnLeft(t))) if t == id
+    ));
+    assert_eq!(f.store.attended_by(f.human).unwrap(), Some(old));
+
+    let offered = f.store.offered_in(id).unwrap();
+    let ended = turn
+        .abandon(AbandonCause::SessionLeft)
+        .return_batch(&offered)
+        .unwrap();
+    assert_eq!(
+        f.store.attend(new, Some(f.human), &[ended]).unwrap(),
+        Some(old)
+    );
+    assert_eq!(f.store.attended_by(f.human).unwrap(), Some(new));
+    assert_eq!(f.store.session(old).unwrap().unwrap().attends, None);
+    assert_eq!(
+        f.store.turn(id).unwrap().unwrap().1,
+        TurnRow::Unfinished(UnfinishedReason::Abandoned(AbandonCause::SessionLeft))
+    );
+    let mail = f.store.pending_for(f.human).unwrap();
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].row().state, MailState::Recorded);
+    assert!(mail[0].row().redelivered);
+
+    // The displaced session's turns are refused from now on.
+    let next = f.store.next_turn_id().unwrap();
+    let (_, batch) = OpenTurn::open_attended(next, f.human, old, None, &mail).unwrap();
+    assert!(matches!(
+        f.store.apply(&batch),
+        Err(StoreError::Refused(Refused::NotAttended(p))) if p == f.human
+    ));
+}
+
+#[test]
+fn a_session_ends_and_attends_nothing_again() {
+    let mut f = fixture();
+    let s = session(&mut f.store, "a");
+    f.store.attend(s, Some(f.human), &[]).unwrap();
+    f.store.end_session(s, "SessionEnd", &[]).unwrap();
+    let got = f.store.session(s).unwrap().unwrap();
+    assert_eq!(got.attends, None);
+    assert_eq!(got.ended.map(|(_, why)| why).as_deref(), Some("SessionEnd"));
+    assert_eq!(f.store.attended_by(f.human).unwrap(), None);
+    assert!(matches!(
+        f.store.attend(s, Some(f.human), &[]),
+        Err(StoreError::NoOpenSession(id)) if id == s
+    ));
+    assert!(matches!(
+        f.store.end_session(s, "again", &[]),
+        Err(StoreError::NoOpenSession(_))
+    ));
+    // Its agent session id is free for a new session.
+    session(&mut f.store, "a");
+}
+
+#[test]
+fn only_a_humans_participant_of_an_open_team_is_attended() {
+    let mut f = fixture();
+    let s = session(&mut f.store, "a");
+    assert!(matches!(
+        f.store.attend(s, Some(f.worker), &[]),
+        Err(StoreError::NotHuman(p)) if p == f.worker
+    ));
+    assert!(matches!(
+        f.store.attend(SessionId::new(99), Some(f.human), &[]),
+        Err(StoreError::NoOpenSession(_))
+    ));
+    f.store.close_team(f.team).unwrap();
+    assert!(matches!(
+        f.store.attend(s, Some(f.human), &[]),
+        Err(StoreError::TeamClosed)
+    ));
+    assert_eq!(f.store.attended_by(f.human).unwrap(), None);
+}
+
+#[test]
+fn a_session_attends_one_team_at_a_time() {
+    let mut f = fixture();
+    let s = session(&mut f.store, "a");
+    let other = f.store.create_team("u", "lead-peer", "", "/").unwrap();
+    let other_human = f
+        .store
+        .add_participant(other, "human", ParticipantKind::Human)
+        .unwrap();
+    f.store.attend(s, Some(f.human), &[]).unwrap();
+    f.store.attend(s, Some(other_human), &[]).unwrap();
+    assert_eq!(f.store.attended_by(f.human).unwrap(), None);
+    assert_eq!(f.store.attended_by(other_human).unwrap(), Some(s));
+    f.store.attend(s, None, &[]).unwrap();
+    assert_eq!(f.store.session(s).unwrap().unwrap().attends, None);
+}

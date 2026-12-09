@@ -15,7 +15,7 @@ fn fresh() -> (tempfile::TempDir, std::path::PathBuf) {
 #[test]
 fn a_new_file_is_at_the_shipped_version_in_wal_mode() {
     let (_dir, path) = fresh();
-    assert_eq!(VERSION, 4);
+    assert_eq!(VERSION, 5);
     let conn = Connection::open(&path).unwrap();
     let version: i64 = conn
         .query_row(
@@ -177,6 +177,47 @@ fn constraints_hold_against_direct_sql() {
     .unwrap();
     assert!(refused("UPDATE record SET detail = 'y'"), "record updated");
     assert!(refused("DELETE FROM record"), "record deleted");
+    // Sessions (FEAT-003): one open session per agent and session id, named by its id or its
+    // process, attending at most one participant.
+    let session = |id: i64, agent: &str, agent_session: &str| {
+        format!(
+            "INSERT INTO session (id, agent, agent_session, directory, registered_at)
+             VALUES ({id}, '{agent}', {agent_session}, '/', 0)"
+        )
+    };
+    conn.execute(&session(1, "codex", "'s1'"), []).unwrap();
+    assert!(
+        refused(&session(2, "codex", "'s1'")),
+        "two open sessions with one id"
+    );
+    assert!(refused(&session(3, "gemini", "'s3'")), "an unknown agent");
+    assert!(
+        refused(&session(4, "claude-code", "NULL")),
+        "neither an id nor a process"
+    );
+    conn.execute(&session(5, "pi", "'s5'"), []).unwrap();
+    conn.execute(
+        "INSERT INTO participant (id, team, role, kind) VALUES (90, 1, 'human', 'human'),
+                                                              (91, 1, 'human', 'human')",
+        [],
+    )
+    .unwrap();
+    conn.execute("UPDATE participant SET attended_by = 1 WHERE id = 90", [])
+        .unwrap();
+    assert!(
+        refused("UPDATE participant SET attended_by = 1 WHERE id = 91"),
+        "one session attending two participants"
+    );
+    assert!(
+        refused("UPDATE participant SET attended_by = 77 WHERE id = 91"),
+        "attended by no session"
+    );
+    conn.execute(
+        "UPDATE session SET ended_at = 1, ended_why = 'gone' WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    conn.execute(&session(6, "codex", "'s1'"), []).unwrap();
 }
 
 #[test]

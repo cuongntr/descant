@@ -17,16 +17,19 @@
 //! against recorded transcripts (FEAT-002 design, "The turn proof").
 
 use crate::batch::{Batch, MailChange, TurnChange, TurnRow};
-use crate::ids::{AgentTurnId, ParticipantId, TurnId};
+use crate::ids::{AgentTurnId, ParticipantId, SessionId, TurnId};
 use crate::mail::{Mail, MailError};
 
-/// A turn that has been opened for a worker and has not ended.
+/// A turn that has been opened and has not ended: a worker's, or the Human's participant's
+/// for the session attending it, which the turn belongs to (FEAT-003 design, "Turns of an
+/// attended session").
 ///
 /// It is restored from the store as a plain value; restoring one grants nothing by itself.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OpenTurn {
     id: TurnId,
     participant: ParticipantId,
+    session: Option<SessionId>,
     agent_turn: Option<AgentTurnId>,
 }
 
@@ -61,6 +64,9 @@ pub enum AbandonCause {
     WriteFailed,
     /// The agent refused to start the turn or gave no turn identifier.
     StartFailed,
+    /// The session the turn was opened for stopped attending its participant: it ended, was
+    /// replaced by a newer session, or attends another team.
+    SessionLeft,
 }
 
 /// Why a turn ended unfinished.
@@ -124,6 +130,33 @@ impl OpenTurn {
         already_open: Option<&OpenTurn>,
         pending: &[Mail],
     ) -> Result<(Self, Batch), TurnError> {
+        Self::open_for(id, participant, None, already_open, pending)
+    }
+
+    /// Opens a turn for `participant`, the Human's participant of a team, for `session`, the
+    /// session attending it, and offers it `pending`, as [`OpenTurn::open`] does for a worker.
+    /// The store refuses the batch unless `session` attends `participant` when it is applied.
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenTurn::open`].
+    pub fn open_attended(
+        id: TurnId,
+        participant: ParticipantId,
+        session: SessionId,
+        already_open: Option<&OpenTurn>,
+        pending: &[Mail],
+    ) -> Result<(Self, Batch), TurnError> {
+        Self::open_for(id, participant, Some(session), already_open, pending)
+    }
+
+    fn open_for(
+        id: TurnId,
+        participant: ParticipantId,
+        session: Option<SessionId>,
+        already_open: Option<&OpenTurn>,
+        pending: &[Mail],
+    ) -> Result<(Self, Batch), TurnError> {
         if let Some(open) = already_open {
             return Err(TurnError::AlreadyOpen(open.id));
         }
@@ -135,22 +168,35 @@ impl OpenTurn {
         let turn = Self {
             id,
             participant,
+            session,
             agent_turn: None,
         };
-        let change = TurnChange::new(id, participant, None, TurnRow::Open(None));
+        let change = TurnChange::new(id, participant, session, None, TurnRow::Open(None));
         Ok((turn, Batch::new(Some(change), offers)))
     }
 
-    /// Rebuilds an open turn from the store.
+    /// Rebuilds a worker's open turn from the store.
     #[must_use]
     pub fn restore(
         id: TurnId,
         participant: ParticipantId,
         agent_turn: Option<AgentTurnId>,
     ) -> Self {
+        Self::restore_for(id, participant, None, agent_turn)
+    }
+
+    /// Rebuilds an open turn from the store, with the session it was opened for, if any.
+    #[must_use]
+    pub fn restore_for(
+        id: TurnId,
+        participant: ParticipantId,
+        session: Option<SessionId>,
+        agent_turn: Option<AgentTurnId>,
+    ) -> Self {
         Self {
             id,
             participant,
+            session,
             agent_turn,
         }
     }
@@ -161,10 +207,16 @@ impl OpenTurn {
         self.id
     }
 
-    /// The worker the turn belongs to.
+    /// The participant the turn belongs to: a worker, or the Human's participant.
     #[must_use]
     pub fn participant(&self) -> ParticipantId {
         self.participant
+    }
+
+    /// The session the turn was opened for; `None` for a worker's turn.
+    #[must_use]
+    pub fn session(&self) -> Option<SessionId> {
+        self.session
     }
 
     /// The agent's identifier for the turn, once bound.
@@ -218,7 +270,7 @@ impl OpenTurn {
 
     fn change(&self, next: TurnRow) -> TurnChange {
         let previous = Some(TurnRow::Open(self.agent_turn.clone()));
-        TurnChange::new(self.id, self.participant, previous, next)
+        TurnChange::new(self.id, self.participant, self.session, previous, next)
     }
 }
 

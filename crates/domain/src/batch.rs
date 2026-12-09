@@ -11,7 +11,7 @@
 //!
 //! No code outside `domain` can build a batch or any change in it: their fields are private.
 
-use crate::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
+use crate::ids::{AgentTurnId, MailId, ParticipantId, SessionId, TurnId};
 use crate::mail::MailState;
 use crate::turn::UnfinishedReason;
 
@@ -19,18 +19,24 @@ use crate::turn::UnfinishedReason;
 /// refused batch changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// The turn's row is not what the change names as previous, or not of that participant.
+    /// The turn's row is not what the change names as previous, or not of that participant and
+    /// session.
     TurnRow(TurnId),
     /// The mail's row is not exactly what the change names as previous.
     MailRow(MailId),
-    /// A turn was to be opened for a participant that is not a worker.
+    /// A turn was to be opened, for no session, for a participant that is not a worker.
     NotAWorker(ParticipantId),
+    /// A turn was to be opened for a session that does not attend the participant.
+    NotAttended(ParticipantId),
     /// A turn was to be opened while this mail to its worker would stay recorded.
     PendingLeftBehind(MailId),
     /// The participant would have two open turns.
     SecondOpenTurn(ParticipantId),
     /// This mail would stay offered in a turn that is not open.
     MailLeftOffered(MailId),
+    /// A change of attendance would leave this turn open for a session that no longer attends
+    /// its participant.
+    OpenTurnLeft(TurnId),
 }
 
 /// Changes to apply together, all or none.
@@ -45,6 +51,7 @@ pub struct Batch {
 pub struct TurnChange {
     turn: TurnId,
     participant: ParticipantId,
+    session: Option<SessionId>,
     previous: Option<TurnRow>,
     next: TurnRow,
 }
@@ -113,12 +120,14 @@ impl TurnChange {
     pub(crate) fn new(
         turn: TurnId,
         participant: ParticipantId,
+        session: Option<SessionId>,
         previous: Option<TurnRow>,
         next: TurnRow,
     ) -> Self {
         Self {
             turn,
             participant,
+            session,
             previous,
             next,
         }
@@ -130,10 +139,16 @@ impl TurnChange {
         self.turn
     }
 
-    /// The worker whose turn it is.
+    /// The participant whose turn it is: a worker, or the Human's participant.
     #[must_use]
     pub fn participant(&self) -> ParticipantId {
         self.participant
+    }
+
+    /// The session the turn was opened for; `None` for a worker's turn.
+    #[must_use]
+    pub fn session(&self) -> Option<SessionId> {
+        self.session
     }
 
     /// What the row must hold for the change to apply; `None` when the change opens the turn

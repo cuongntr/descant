@@ -32,8 +32,14 @@ numeric_id!(
     MailId
 );
 numeric_id!(
-    /// A turn Descant opened for a worker, unique across the store.
+    /// A turn Descant opened for a worker, or for the Human's participant while a session
+    /// attends it; unique across the store.
     TurnId
+);
+numeric_id!(
+    /// An attended session: a coding-agent session of the Human's that Descant's hooks, server
+    /// or extension registered (FEAT-003). Unique across the store.
+    SessionId
 );
 numeric_id!(
     /// A participant of one team: the Human or a worker.
@@ -78,7 +84,8 @@ impl ClientId {
     }
 }
 
-/// What a participant is. Only a worker has turns.
+/// What a participant is. A worker has turns; the Human's participant has them only while a
+/// session attends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParticipantKind {
     /// The person who founded the team.

@@ -4,7 +4,7 @@ mod common;
 
 use common::Store;
 use descant_domain::batch::{MailRow, Refused, TurnRow};
-use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
+use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, SessionId, TurnId};
 use descant_domain::mail::{Mail, MailError, MailState};
 use descant_domain::turn::{
     AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement, TurnError, UnfinishedReason,
@@ -13,6 +13,8 @@ use descant_domain::turn::{
 const WORKER: ParticipantId = ParticipantId::new(1);
 const HUMAN: ParticipantId = ParticipantId::new(2);
 const T10: TurnId = TurnId::new(10);
+const S1: SessionId = SessionId::new(1);
+const S2: SessionId = SessionId::new(2);
 
 fn end(outcome: Outcome, agent_turn: Option<&str>) -> ReportedEnd {
     ReportedEnd {
@@ -171,13 +173,84 @@ fn ending_a_turn_while_mail_is_still_offered_in_it_is_refused() {
 }
 
 #[test]
-fn the_human_has_no_turns() {
+fn the_human_has_no_turns_without_a_session() {
     let mut store = Store::default();
     store.record(MailId::new(1), HUMAN);
     let pending = store.pending_for(HUMAN);
     let (_, batch) = OpenTurn::open(T10, HUMAN, None, &pending).unwrap();
     assert_eq!(store.apply(&batch), Err(Refused::NotAWorker(HUMAN)));
+    // A session that does not attend the Human's participant gets no turn either.
+    let (_, batch) = OpenTurn::open_attended(T10, HUMAN, S1, None, &pending).unwrap();
+    assert_eq!(store.apply(&batch), Err(Refused::NotAttended(HUMAN)));
     assert_eq!(store.mails[&MailId::new(1)].state, MailState::Recorded);
+}
+
+/// A store where session 1 attends the Human's participant, with mail 1 to the Human offered in
+/// turn 10, opened for that session and bound to the prompt `p1`.
+fn with_attended_turn() -> (Store, OpenTurn) {
+    let mut store = Store::default();
+    store.record(MailId::new(1), HUMAN);
+    store.attend(S1, Some(HUMAN), &[]).unwrap();
+    let pending = store.pending_for(HUMAN);
+    let (mut turn, batch) = OpenTurn::open_attended(T10, HUMAN, S1, None, &pending).unwrap();
+    store.apply(&batch).unwrap();
+    store
+        .apply(&turn.bind(AgentTurnId::new("p1")).unwrap())
+        .unwrap();
+    (store, turn)
+}
+
+#[test]
+fn an_attended_humans_turn_acknowledges_only_by_completing() {
+    let (mut store, turn) = with_attended_turn();
+    assert_eq!(turn.session(), Some(S1));
+    let offered = store.offered_in(T10);
+    let Settlement::Completed(proof) = turn.settle(&end(Outcome::Completed, Some("p1"))) else {
+        panic!("its own prompt completes it")
+    };
+    store.apply(&proof.acknowledge(&offered).unwrap()).unwrap();
+    assert_eq!(row(&store, 1).state, MailState::Acknowledged(T10));
+}
+
+#[test]
+fn a_session_leaving_ends_its_turn_unfinished_and_cannot_leave_it_open() {
+    let (mut store, turn) = with_attended_turn();
+    let before = store.clone();
+    assert_eq!(store.attend(S1, None, &[]), Err(Refused::OpenTurnLeft(T10)));
+    // Replaced by another session, too.
+    assert_eq!(
+        store.attend(S2, Some(HUMAN), &[]),
+        Err(Refused::OpenTurnLeft(T10))
+    );
+    assert_eq!(store, before);
+    let ended = turn
+        .abandon(AbandonCause::SessionLeft)
+        .return_batch(&store.offered_in(T10))
+        .unwrap();
+    store.attend(S2, Some(HUMAN), &[ended]).unwrap();
+    assert_eq!(
+        store.turns[&T10].1,
+        TurnRow::Unfinished(UnfinishedReason::Abandoned(AbandonCause::SessionLeft))
+    );
+    let mail = row(&store, 1);
+    assert_eq!((mail.state, mail.redelivered), (MailState::Recorded, true));
+    assert_eq!(store.attended.get(&HUMAN), Some(&S2));
+}
+
+#[test]
+fn a_humans_turn_restored_with_another_session_settles_nothing() {
+    let (mut store, turn) = with_attended_turn();
+    let twin = OpenTurn::restore_for(turn.id(), HUMAN, Some(S2), turn.agent_turn().cloned());
+    let offered = store.offered_in(T10);
+    let Settlement::Completed(proof) = twin.settle(&end(Outcome::Completed, Some("p1"))) else {
+        panic!("its own prompt completes it")
+    };
+    let before = store.clone();
+    assert_eq!(
+        store.apply(&proof.acknowledge(&offered).unwrap()),
+        Err(Refused::TurnRow(T10))
+    );
+    assert_eq!(store, before);
 }
 
 #[test]

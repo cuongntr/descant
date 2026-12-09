@@ -2,14 +2,21 @@
 //! same as the model store in `crates/domain/tests/common`, so both refuse a batch with several
 //! faults for the same reason:
 //!
-//! 1. the turn's row is exactly the change's previous row, of the same participant
+//! 1. the turn's row is exactly the change's previous row, of the same participant and session
 //!    ([`Refused::TurnRow`]);
-//! 2. a turn opens only for a worker ([`Refused::NotAWorker`]);
-//! 3. that worker has no other open turn ([`Refused::SecondOpenTurn`]);
+//! 2. a turn opens, for no session, only for a worker ([`Refused::NotAWorker`]), and for a
+//!    session only for the participant that session attends ([`Refused::NotAttended`],
+//!    FEAT-003);
+//! 3. that participant has no other open turn ([`Refused::SecondOpenTurn`]);
 //! 4. each mail's row is exactly its change's previous row, as the batch left it so far
 //!    ([`Refused::MailRow`]);
-//! 5. a turn opens with every mail then pending for its worker ([`Refused::PendingLeftBehind`]);
+//! 5. a turn opens with every mail then pending for its participant
+//!    ([`Refused::PendingLeftBehind`]);
 //! 6. no mail stays offered in a turn that is not open ([`Refused::MailLeftOffered`]).
+//!
+//! A change of attendance ([`attendance_holds`]) applies its batches under these rules, then
+//! leaves no turn open for a session that no longer attends its participant
+//! ([`Refused::OpenTurnLeft`]).
 //!
 //! The caller runs this inside a transaction and commits only on `Ok`; on `Err` the
 //! transaction is dropped and rolls back, so a refused batch changes nothing.
@@ -68,7 +75,9 @@ fn write_turn(conn: &Connection, change: &TurnChange) -> Result<Option<Participa
     let expected = change
         .previous()
         .map(|row| (change.participant(), row.clone()));
-    if current != expected {
+    if current != expected
+        || (current.is_some() && read::turn_session(conn, change.turn())? != change.session())
+    {
         return Err(Refused::TurnRow(change.turn()).into());
     }
     let (state, agent, reason) = codec::turn_to_sql(change.next());
@@ -81,21 +90,52 @@ fn write_turn(conn: &Connection, change: &TurnChange) -> Result<Option<Participa
         .execute((turn, state, agent, reason))?;
         return Ok(None);
     }
-    let worker = change.participant();
-    if !matches!(
-        read::participant_of(conn, worker)?,
-        Some((_, ParticipantKind::Worker))
-    ) {
-        return Err(Refused::NotAWorker(worker).into());
+    let owner = change.participant();
+    match change.session() {
+        None => {
+            if !matches!(
+                read::participant_of(conn, owner)?,
+                Some((_, ParticipantKind::Worker))
+            ) {
+                return Err(Refused::NotAWorker(owner).into());
+            }
+        }
+        Some(session) => {
+            if read::attended_by(conn, owner)? != Some(session) {
+                return Err(Refused::NotAttended(owner).into());
+            }
+        }
     }
-    if read::open_turn_of(conn, worker)?.is_some() {
-        return Err(Refused::SecondOpenTurn(worker).into());
+    if read::open_turn_of(conn, owner)?.is_some() {
+        return Err(Refused::SecondOpenTurn(owner).into());
     }
+    let session = change.session().map(|s| sql(s.get())).transpose()?;
     conn.prepare_cached(
-        "INSERT INTO turn (id, participant, state, agent_turn, reason) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO turn (id, participant, session, state, agent_turn, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
-    .execute((turn, sql(worker.get())?, state, agent, reason))?;
-    Ok(Some(worker))
+    .execute((turn, sql(owner.get())?, session, state, agent, reason))?;
+    Ok(Some(owner))
+}
+
+/// After a change of attendance: the first turn left open for a session that does not attend
+/// its participant (any more), which refuses the change.
+pub(crate) fn attendance_holds(conn: &Connection) -> Result<(), StoreError> {
+    let left: Option<i64> = conn
+        .prepare_cached(
+            "SELECT t.id FROM turn t JOIN participant p ON p.id = t.participant
+             WHERE t.state = 'open' AND t.session IS NOT NULL
+               AND t.session IS NOT p.attended_by
+             ORDER BY t.id LIMIT 1",
+        )?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    match left {
+        Some(id) => {
+            Err(Refused::OpenTurnLeft(descant_domain::ids::TurnId::new(codec::id(id)?)).into())
+        }
+        None => Ok(()),
+    }
 }
 
 fn write_mail(conn: &Connection, change: &MailChange) -> Result<(), StoreError> {

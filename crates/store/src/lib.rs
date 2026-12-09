@@ -14,6 +14,7 @@ mod codec;
 mod error;
 mod read;
 mod schema;
+mod session;
 mod write;
 
 use std::path::Path;
@@ -31,6 +32,7 @@ pub use read::{
     TeamView, Worker,
 };
 pub use schema::{Schema, Upgrade, VERSION};
+pub use session::{NewSession, Session};
 
 /// The state database.
 #[derive(Debug)]
