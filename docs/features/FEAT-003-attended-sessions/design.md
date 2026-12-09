@@ -309,8 +309,13 @@ is `// descant loader`. Setup touches only such entries. If an agent's file alre
 agent, naming the entry, and changes nothing for it.
 
 **One caller at a time.** Setup and removal hold an exclusive lock on `setup.lock` in the state
-directory for their whole run, so two of them never change the same files, backups or
-`setup.json` at once; a second one waits for the first, or with `--no-wait` refuses.
+directory for their whole run, so two of them never change the same backups or `setup.json` at
+once; a second one waits for the first, or with `--no-wait` refuses. Two Descants with different
+state directories (`DESCANT_STATE_DIR`) may share an agent's home, so each setup and removal also
+holds an advisory lock (`flock`) on the directory holding each agent file it changes, from its
+read to its rename; the directory, unlike a file replaced by rename, keeps its identity. Each
+Descant records ownership in its own `setup.json`, so an entry another one added is *present
+before* to it and is never removed by it.
 
 **What setup added.** Removal takes out only what setup added, not everything that looks like
 Descant's: an entry of Descant's form that was already there (left by an earlier install, or
@@ -340,8 +345,13 @@ check for every hook of that session. It changes nothing (AC-003, AC-012). With 
    spike), and no file lock is shared with them, so setup and removal **refuse an agent while
    any process of it runs for the Human** (found as the daemon finds workers' processes), naming
    the processes and asking for its sessions to be closed; workers Descant started are stopped
-   first, with the Human's agreement in the same confirmation. The file is still read again
-   before the rename, and a change found then refuses it. `~/.claude.json` goes through `claude
+   first, with the Human's agreement in the same confirmation. Just before the rename setup
+   checks again that no process of the agent runs, and reads the file again; either finding
+   refuses the file. What this leaves is a write by a program other than the agent and Descant,
+   such as the Human's editor, in the microseconds between that read and the rename: no lock
+   shared with such a program exists, so this window is stated in setup's text and accepted. A
+   test starts an agent process and writes the file in turn at each point before the final
+   read, and each is refused. `~/.claude.json` goes through `claude
    mcp add`, which is Claude Code's own writer. Every change is idempotent: adding an entry that is there, or taking out one that is
    not, does nothing. So setup or removal interrupted at any point, then run again, finishes the
    work, and `health` reports an agent whose setup is partial: some of its entries present and
