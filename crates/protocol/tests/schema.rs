@@ -74,6 +74,9 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "team.close",
         "status",
         "view",
+        "session.register",
+        "session.end",
+        "team.attend",
     ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
@@ -101,6 +104,9 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::Inbox(_)
         | Call::TeamClose(_)
         | Call::Status(_)
-        | Call::View(_) => {}
+        | Call::View(_)
+        | Call::SessionRegister(_)
+        | Call::SessionEnd(_)
+        | Call::TeamAttend(_) => {}
     };
 }

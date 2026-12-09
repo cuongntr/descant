@@ -8,16 +8,24 @@
 
 use std::fmt;
 
-use crate::ids::{MailId, ParticipantId, ParticipantKind, TeamId};
+use crate::ids::{MailId, ParticipantId, ParticipantKind, SessionId, TeamId};
 use crate::score::{RoleName, Score};
 
-/// Who a credential belongs to.
+/// Who a call comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
     /// The Human: one principal, a participant in every team it founds.
     Human,
     /// A worker: one participant of one team.
     Worker(Membership),
+    /// An attended session (FEAT-003): it acts as the Human's participant of the team it
+    /// attends, and of no other.
+    Session {
+        /// The session.
+        session: SessionId,
+        /// The Human's participant it attends, if any.
+        attends: Option<Membership>,
+    },
 }
 
 /// What a call asks for. Every method of the control channel maps to one.
@@ -27,6 +35,8 @@ pub enum Action<'a> {
     Open,
     /// A method of the daemon itself.
     Daemon(DaemonAction),
+    /// A method of an attended session about itself (FEAT-003).
+    Session(SessionAction<'a>),
     /// A method within one team.
     Team {
         /// The team the call names, if any.
@@ -47,6 +57,20 @@ pub enum DaemonAction {
     FoundTeam,
     /// Close a team.
     CloseTeam,
+}
+
+/// What an attended session asks about itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAction<'a> {
+    /// Register, if the daemon does not know the session yet.
+    Register,
+    /// End: the session stops attending.
+    End,
+    /// Attend one of the Human's open teams.
+    Attend {
+        /// The team as the caller named it.
+        team: &'a str,
+    },
 }
 
 /// What a participant asks to do within its team.
@@ -137,14 +161,18 @@ pub struct Reach {
 pub enum Refusal {
     /// No credential, or one that belongs to no participant.
     NotRegistered,
-    /// A method of the daemon itself, called with a worker's credential.
+    /// A method of the daemon itself, called with a worker's credential or by a session.
     HumanOnly(DaemonAction),
+    /// A method of an attended session, called by the Human or a worker.
+    SessionOnly,
     /// The call names a team the caller is not in.
     NotAMember(String),
     /// The call names a closed team.
     TeamClosed(String),
     /// The call names no team and the caller is in none.
     InNoTeam,
+    /// The calling session attends nothing since a newer one took its place in this team.
+    Replaced(String),
     /// The call names no team and the caller is in several.
     TeamNeeded(Vec<String>),
     /// No participant or role of the team matches the recipient.
@@ -214,9 +242,14 @@ impl fmt::Display for Refusal {
                 };
                 write!(
                     f,
-                    "only the Human may {what}; a worker's credential is not registered for it"
+                    "only the Human may {what}, from the command line; a worker's credential or \
+                     a session is not registered for it"
                 )
             }
+            Self::SessionOnly => f.write_str(
+                "only an attended session, through Descant's hooks, server or extension, calls \
+                 this method",
+            ),
             Self::NotAMember(team) => write!(f, "you are not in a team named `{team}`"),
             Self::TeamClosed(team) => write!(
                 f,
@@ -225,6 +258,11 @@ impl fmt::Display for Refusal {
             Self::InNoTeam => {
                 f.write_str("you are in no team; found one with `descant team found <score>`")
             }
+            Self::Replaced(team) => write!(
+                f,
+                "another session now attends team `{team}` in this one's place; attend it again \
+                 to take it back"
+            ),
             Self::TeamNeeded(teams) => write!(
                 f,
                 "you are in several teams; name one with `--team` ({})",
@@ -289,13 +327,15 @@ impl Refusal {
         match self {
             Self::NotRegistered
             | Self::HumanOnly(_)
+            | Self::SessionOnly
             | Self::RouteNotAllowed { .. }
             | Self::StartNotAllowed { .. }
             | Self::NotItsStarter { .. }
             | Self::AmbiguousRecipient { .. }
             | Self::RoleFull { .. }
             | Self::TeamFull { .. }
-            | Self::InNoTeam => self.to_string(),
+            | Self::InNoTeam
+            | Self::Replaced(_) => self.to_string(),
             Self::NotAMember(_) => "the call named a team the caller is not in".into(),
             Self::TeamClosed(_) => "the call named a closed team".into(),
             Self::TeamNeeded(_) => "the call named no team, and the caller is in several".into(),
@@ -311,15 +351,32 @@ impl Refusal {
     }
 }
 
-/// Decides a method of the daemon itself: the Human's alone.
+/// Decides a method of the daemon itself: the Human's alone, except that an attended session,
+/// which is the Human, founds a team (FEAT-003 design, "Attending").
 ///
 /// # Errors
 ///
-/// [`Refusal::HumanOnly`] for a worker.
+/// [`Refusal::HumanOnly`] for a worker, and for a session asking anything but founding.
 pub fn authorize_daemon(principal: &Principal, action: DaemonAction) -> Result<(), Refusal> {
+    match (principal, action) {
+        (Principal::Human, _) | (Principal::Session { .. }, DaemonAction::FoundTeam) => Ok(()),
+        (
+            Principal::Session { .. },
+            DaemonAction::Inspect | DaemonAction::Stop | DaemonAction::CloseTeam,
+        )
+        | (Principal::Worker(_), _) => Err(Refusal::HumanOnly(action)),
+    }
+}
+
+/// Decides a method of an attended session about itself: the session's alone.
+///
+/// # Errors
+///
+/// [`Refusal::SessionOnly`] for the Human and for a worker.
+pub fn authorize_session(principal: &Principal) -> Result<SessionId, Refusal> {
     match principal {
-        Principal::Human => Ok(()),
-        Principal::Worker(_) => Err(Refusal::HumanOnly(action)),
+        Principal::Session { session, .. } => Ok(*session),
+        Principal::Human | Principal::Worker(_) => Err(Refusal::SessionOnly),
     }
 }
 

@@ -3,8 +3,10 @@
 //! (D-007); `tests/schema.rs` fails when the two differ.
 //!
 //! A connection opens with [`Call::Hello`], which carries the client's [`PROTOCOL_VERSION`];
-//! Phase 1 requires an exact match. Every later call carries a participant [`Credential`] in
-//! its params ([`Authenticated`]); one without is refused as [`Refusal::NotRegistered`]. Each
+//! Phase 1 requires an exact match. Every later call carries in its params ([`Authenticated`])
+//! a participant [`Credential`] or, from an attended session's hooks, server or extension, a
+//! [`SessionCaller`] (FEAT-003, D-004, D-010); one with neither, or both, is refused as
+//! [`Refusal::NotRegistered`]. Each
 //! method maps to the `domain` [`Action`] it asks for in one exhaustive match
 //! ([`Call::action`]), so a method cannot be added without an authorization decision (proposed
 //! invariant 3). A refused call is a JSON-RPC error whose `data.refusal` is a stable [`Refusal`]
@@ -19,7 +21,7 @@ pub mod schema;
 mod secret;
 pub mod tools;
 
-use descant_domain::authorize::{self, Action, DaemonAction, TeamAction};
+use descant_domain::authorize::{self, Action, DaemonAction, SessionAction, TeamAction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +29,7 @@ pub use paths::{MustExist, StateDir, StateDirError, UnsafeState, config_file};
 pub use secret::{Credential, MailText};
 
 /// The protocol version this build speaks. Client and daemon must be equal in Phase 1.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The JSON-RPC error code of every refusal; the reason is in `data.refusal`.
 pub const REFUSAL_CODE: i64 = -32000;
@@ -106,6 +108,18 @@ pub enum Call {
     /// nothing. The Human only. Answered with [`Inbox`].
     #[serde(rename = "inbox")]
     Inbox(Authenticated<NoArgs>),
+    /// Registers the calling session if the daemon does not know it yet, as any call of a
+    /// session does. An attended session only. Answered with [`SessionState`].
+    #[serde(rename = "session.register")]
+    SessionRegister(Authenticated<NoArgs>),
+    /// The calling session has ended: it stops attending, and its open turn ends unfinished.
+    /// An attended session only. Answered with [`SessionState`].
+    #[serde(rename = "session.end")]
+    SessionEnd(Authenticated<NoArgs>),
+    /// The calling session attends one of the Human's open teams, taking it from the session
+    /// attending it, if any. An attended session only. Answered with [`SessionState`].
+    #[serde(rename = "team.attend")]
+    TeamAttend(Authenticated<AttendArgs>),
 }
 
 impl Call {
@@ -126,6 +140,9 @@ impl Call {
             Self::Stop(_) => "stop",
             Self::TeamDescribe(_) => "team.describe",
             Self::Inbox(_) => "inbox",
+            Self::SessionRegister(_) => "session.register",
+            Self::SessionEnd(_) => "session.end",
+            Self::TeamAttend(_) => "team.attend",
         }
     }
 
@@ -142,6 +159,11 @@ impl Call {
             Self::TeamClose(_) => Action::Daemon(DaemonAction::CloseTeam),
             Self::DaemonStop(_) => Action::Daemon(DaemonAction::Stop),
             Self::TeamFound(_) => Action::Daemon(DaemonAction::FoundTeam),
+            Self::SessionRegister(_) => Action::Session(SessionAction::Register),
+            Self::SessionEnd(_) => Action::Session(SessionAction::End),
+            Self::TeamAttend(call) => Action::Session(SessionAction::Attend {
+                team: &call.args.team,
+            }),
             Self::Send(call) => Action::Team {
                 team: call.args.team.as_deref(),
                 action: TeamAction::Send { to: &call.args.to },
@@ -168,25 +190,120 @@ impl Call {
         }
     }
 
-    /// The caller's credential; `None` for `hello` and for a call that carries none.
+    /// Who the call says it comes from; [`Caller::Nobody`] for `hello`, and for a call that
+    /// carries neither a credential nor a session, or both.
     #[must_use]
-    pub fn credential(&self) -> Option<&Credential> {
+    pub fn caller(&self) -> Caller<'_> {
         match self {
-            Self::Hello(_) => None,
+            Self::Hello(_) => Caller::Nobody,
             Self::DaemonStatus(call)
             | Self::DaemonStop(call)
             | Self::Health(call)
             | Self::Inbox(call)
-            | Self::Status(call) => call.credential.as_ref(),
-            Self::TeamClose(call) => call.credential.as_ref(),
-            Self::View(call) => call.credential.as_ref(),
-            Self::TeamFound(call) => call.credential.as_ref(),
-            Self::Send(call) => call.credential.as_ref(),
-            Self::Start(call) => call.credential.as_ref(),
-            Self::Stop(call) => call.credential.as_ref(),
-            Self::TeamDescribe(call) => call.credential.as_ref(),
+            | Self::Status(call)
+            | Self::SessionRegister(call)
+            | Self::SessionEnd(call) => call.caller(),
+            Self::TeamClose(call) => call.caller(),
+            Self::View(call) => call.caller(),
+            Self::TeamFound(call) => call.caller(),
+            Self::Send(call) => call.caller(),
+            Self::Start(call) => call.caller(),
+            Self::Stop(call) => call.caller(),
+            Self::TeamDescribe(call) => call.caller(),
+            Self::TeamAttend(call) => call.caller(),
         }
     }
+}
+
+/// Who a call says it comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller<'a> {
+    /// No one: `hello`, or a call with neither a credential nor a session, or with both.
+    Nobody,
+    /// A participant, by its credential.
+    Credential(&'a Credential),
+    /// An attended session (FEAT-003).
+    Session(&'a SessionCaller),
+}
+
+impl<T> Authenticated<T> {
+    /// Who these params say the call comes from.
+    #[must_use]
+    pub fn caller(&self) -> Caller<'_> {
+        match (&self.credential, &self.session) {
+            (Some(credential), None) => Caller::Credential(credential),
+            (None, Some(session)) => Caller::Session(session),
+            (None, None) | (Some(_), Some(_)) => Caller::Nobody,
+        }
+    }
+}
+
+/// An attended session as its hook, server or extension names it on every call (FEAT-003
+/// design, "Attending"). The session's identity comes from its agent, never from a tool's
+/// parameters (AC-007): the hook input's or `_meta`'s session id, pi's session manager, or, for
+/// Claude Code's MCP server, which is given none, the `claude` process it runs under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionCaller {
+    /// The registration key, read from `attended.key` in the state directory.
+    pub key: Credential,
+    /// The session's agent.
+    pub agent: SessionAgent,
+    /// The agent's own session id; left out only by Claude Code's MCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The pid of the agent's process the session runs in: Claude Code's `claude` process, or
+    /// pi's. Left out for Codex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<u32>,
+    /// The session's working directory, an absolute path.
+    pub directory: String,
+    /// The `CODEX_HOME` the session's hooks run under; Codex only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_home: Option<String>,
+}
+
+/// The agent of an attended session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum SessionAgent {
+    /// Claude Code.
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
+    /// Codex.
+    #[serde(rename = "codex")]
+    Codex,
+    /// pi.
+    #[serde(rename = "pi")]
+    Pi,
+}
+
+impl SessionAgent {
+    /// The agent's name on the wire and in the store.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::Pi => "pi",
+        }
+    }
+}
+
+/// The params of `team.attend`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AttendArgs {
+    /// One of the Human's open teams, by name.
+    pub team: String,
+}
+
+/// The answer of `session.register`, `session.end` and `team.attend`: the session, and the team
+/// it attends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionState {
+    /// The session's id in Descant.
+    pub session: u64,
+    /// The team it attends, by name; `None` when it attends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attends: Option<String>,
 }
 
 /// The params of `hello`.
@@ -202,10 +319,13 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "Authenticated_{T}")]
 pub struct Authenticated<T> {
-    /// The caller's credential, read from its credential file. A call without one is refused
-    /// as [`Refusal::NotRegistered`].
+    /// The caller's credential, read from its credential file. A call with neither this nor
+    /// a session, or with both, is refused as [`Refusal::NotRegistered`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<Credential>,
+    /// The attended session making the call, instead of a credential (FEAT-003).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionCaller>,
     /// The method's own params.
     #[serde(flatten)]
     pub args: T,
@@ -755,10 +875,12 @@ impl From<&authorize::Refusal> for Refusal {
     fn from(refusal: &authorize::Refusal) -> Self {
         use authorize::Refusal as R;
         match refusal {
-            R::NotRegistered | R::HumanOnly(_) => Self::NotRegistered,
-            R::NotAMember(_) | R::TeamClosed(_) | R::InNoTeam | R::TeamNeeded(_) => {
-                Self::NotAMember
-            }
+            R::NotRegistered | R::HumanOnly(_) | R::SessionOnly => Self::NotRegistered,
+            R::NotAMember(_)
+            | R::TeamClosed(_)
+            | R::InNoTeam
+            | R::Replaced(_)
+            | R::TeamNeeded(_) => Self::NotAMember,
             R::UnknownRecipient(_) => Self::UnknownRecipient,
             R::AmbiguousRecipient { .. } => Self::AmbiguousRecipient,
             R::UnknownRole(_) => Self::UnknownRole,

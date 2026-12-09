@@ -17,6 +17,8 @@ CREATE TABLE session (
     registered_at INTEGER NOT NULL,
     ended_at      INTEGER,
     ended_why     TEXT,
+    -- The team a newer session took this one's place in, while this one attends nothing since.
+    replaced_in   INTEGER REFERENCES team (id),
     CHECK ((pid IS NULL) = (pid_start IS NULL) AND (pid IS NULL) = (pid_boot IS NULL)),
     CHECK (agent_session IS NOT NULL OR pid IS NOT NULL),
     CHECK ((ended_at IS NULL) = (ended_why IS NULL))

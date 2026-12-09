@@ -28,6 +28,7 @@ fn a_hello_is_a_json_rpc_request() {
 fn the_credential_rides_in_the_params() {
     let call = Call::DaemonStatus(Authenticated {
         credential: Some(Credential::new("ab")),
+        session: None,
         args: NoArgs {},
     });
     let wire = serde_json::to_value(Request {
@@ -55,6 +56,7 @@ fn a_refusal_carries_its_stable_code() {
 fn secrets_never_show_in_debug_output() {
     let args = Authenticated {
         credential: Some(Credential::new("0123456789abcdef")),
+        session: None,
         args: SendArgs {
             team: None,
             to: "lead".into(),
@@ -90,7 +92,7 @@ fn a_call_may_come_without_a_credential_and_is_then_no_ones() {
     let request: Request = serde_json::from_value(json!({"jsonrpc": "2.0", "id": 4,
         "method": "start", "params": {"role": "peer"}}))
     .unwrap();
-    assert_eq!(request.call.credential(), None);
+    assert_eq!(request.call.caller(), descant_protocol::Caller::Nobody);
     assert_eq!(
         request.call.action(),
         descant_domain::authorize::Action::Team {
@@ -98,4 +100,25 @@ fn a_call_may_come_without_a_credential_and_is_then_no_ones() {
             action: descant_domain::authorize::TeamAction::Start { role: "peer" },
         }
     );
+}
+
+#[test]
+fn a_session_calls_instead_of_a_credential_and_never_with_one() {
+    let session = json!({"key": "k", "agent": "claude-code", "session_id": "abc",
+        "process": 4242, "directory": "/work"});
+    let request: Request = serde_json::from_value(json!({"jsonrpc": "2.0", "id": 5,
+        "method": "team.attend", "params": {"session": session, "team": "lead-peer"}}))
+    .unwrap();
+    let descant_protocol::Caller::Session(caller) = request.call.caller() else {
+        panic!("{:?}", request.call.caller())
+    };
+    assert_eq!(caller.agent, descant_protocol::SessionAgent::ClaudeCode);
+    assert_eq!(caller.session_id.as_deref(), Some("abc"));
+    assert_eq!(caller.process, Some(4242));
+    assert_eq!(format!("{:?}", caller.key), "Credential(..)");
+    let both: Request = serde_json::from_value(json!({"jsonrpc": "2.0", "id": 6,
+        "method": "send", "params": {"session": session, "credential": "c", "to": "peer",
+        "client_id": "x", "body": "b"}}))
+    .unwrap();
+    assert_eq!(both.call.caller(), descant_protocol::Caller::Nobody);
 }

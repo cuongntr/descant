@@ -10,6 +10,7 @@ mod config;
 mod credential;
 mod delivery;
 mod server;
+mod sessions;
 mod state;
 mod status;
 mod workers;

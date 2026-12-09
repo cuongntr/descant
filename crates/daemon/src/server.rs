@@ -45,6 +45,8 @@ struct Shared {
     writer: Writer,
     workers: Arc<Workers>,
     human: [u8; 32],
+    /// `attended.key`, read again at each call of a session, so removal revokes it.
+    attended_key: std::path::PathBuf,
     stop: watch::Sender<bool>,
 }
 
@@ -84,6 +86,7 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
         writer,
         workers: Arc::clone(&workers),
         human,
+        attended_key: state.attended_key(),
         stop,
     });
     let mut terminate =
@@ -244,12 +247,13 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
 /// stop of a worker is carried out after, by `workers`.
 async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
     let human = shared.human;
+    let attended_key = shared.attended_key.clone();
     let stop = matches!(call, Call::DaemonStop(_));
     let workers = Arc::clone(&shared.workers);
     let Some((served, heard)) = shared
         .writer
         .run(move |store| {
-            let served = calls::serve(store, &human, id, &call);
+            let served = calls::serve(store, &human, &attended_key, id, &call);
             // Which workers run, read in the same writer step as the store: a stop is written
             // before its worker is let go, so the two cannot disagree.
             let heard =

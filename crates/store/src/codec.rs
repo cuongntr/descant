@@ -42,6 +42,7 @@ pub(crate) fn record_kind_to_sql(kind: RecordKind) -> &'static str {
         RecordKind::Abandoned => "abandoned",
         RecordKind::PermissionDenied => "permission_denied",
         RecordKind::Close => "close",
+        RecordKind::Attendance => "attendance",
     }
 }
 
@@ -54,6 +55,7 @@ pub(crate) fn record_kind_from_sql(text: &str) -> Result<RecordKind, StoreError>
         "abandoned" => Ok(RecordKind::Abandoned),
         "permission_denied" => Ok(RecordKind::PermissionDenied),
         "close" => Ok(RecordKind::Close),
+        "attendance" => Ok(RecordKind::Attendance),
         other => Err(StoreError::Corrupt(format!("record kind {other:?}"))),
     }
 }

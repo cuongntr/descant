@@ -5,23 +5,25 @@
 //! tells of a refusal the record does not hold.
 
 use descant_agents::Agent;
+use std::path::Path;
+
 use descant_domain::authorize::{
-    self, Action, Allowed, Membership, Principal, Refusal, TeamAction,
+    self, Action, Allowed, Membership, Principal, Refusal, SessionAction, TeamAction,
 };
-use descant_domain::ids::{ClientId, MailId, ParticipantId, TeamId};
+use descant_domain::ids::{ClientId, MailId, ParticipantId, SessionId, TeamId};
 use descant_domain::mail::Body;
 use descant_domain::score::{Isolation, Permissions, RoleName, Score};
 use descant_domain::team;
 use descant_protocol::{
-    Call, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail, MailPage,
-    PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, StartArgs, Stopping,
-    TeamDescription, TeamHealth, TeamSummary, View, ViewArgs, rpc_error,
+    Call, Caller, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail,
+    MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, SessionState,
+    StartArgs, Stopping, TeamDescription, TeamHealth, TeamSummary, View, ViewArgs, rpc_error,
 };
 use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
 use crate::workers::StartPlan;
 use crate::{config, crash_point};
-use crate::{credential, status};
+use crate::{credential, sessions, status};
 
 /// What serving a call decided, on the writer's thread. Starting and stopping a worker go
 /// on outside it, in `workers`, and are answered from there.
@@ -62,16 +64,34 @@ pub(crate) struct TeamFacts {
     pub(crate) view: Option<TeamView>,
 }
 
-/// What a call after `hello` decided.
-pub(crate) fn serve(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Served {
-    match decide(store, human, id, call) {
+/// What a call after `hello` decided. `attended_key` is the file of the attended sessions'
+/// registration key, read at each of their calls.
+pub(crate) fn serve(
+    store: &mut Store,
+    human: &[u8; 32],
+    attended_key: &Path,
+    id: u64,
+    call: &Call,
+) -> Served {
+    match decide(store, human, attended_key, id, call) {
         Ok(served) => served,
         Err(e) => Served::Answer(internal(id, &format!("the state database: {e}"))),
     }
 }
 
-fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<Served, StoreError> {
-    let Some(principal) = principal(store, human, call.credential())? else {
+fn decide(
+    store: &mut Store,
+    human: &[u8; 32],
+    attended_key: &Path,
+    id: u64,
+    call: &Call,
+) -> Result<Served, StoreError> {
+    let principal = match call.caller() {
+        Caller::Nobody => None,
+        Caller::Credential(presented) => principal(store, human, presented)?,
+        Caller::Session(session) => sessions::principal(store, attended_key, session)?,
+    };
+    let Some(principal) = principal else {
         return Ok(Served::Answer(refused(id, &Refusal::NotRegistered)));
     };
     match call.action() {
@@ -80,6 +100,7 @@ fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<S
             rpc_error::INVALID_REQUEST,
             "hello was already said on this connection",
         ))),
+        Action::Session(action) => session_call(store, id, &principal, action),
         Action::Daemon(action) => match authorize::authorize_daemon(&principal, action) {
             Err(refusal) => Ok(Served::Answer(refused(id, &refusal))),
             Ok(()) if matches!(call, Call::Health(_)) => {
@@ -90,32 +111,90 @@ fn decide(store: &mut Store, human: &[u8; 32], id: u64, call: &Call) -> Result<S
             }
             Ok(()) if let Call::TeamClose(close) = call => close_team(store, id, &close.args.team),
             Ok(()) if let Call::View(view_call) = call => view(store, id, &view_call.args),
+            Ok(())
+                if let (Call::TeamFound(found), Principal::Session { session, .. }) =
+                    (call, &principal) =>
+            {
+                found_team(store, id, &found.args, Some(*session)).map(Served::Answer)
+            }
             Ok(()) => daemon_call(store, id, call).map(Served::Answer),
         },
         Action::Team { team, action } => {
-            let by_human = matches!(principal, Principal::Human);
-            let mine = match principal {
-                Principal::Human => store.human_memberships()?,
-                Principal::Worker(membership) => vec![membership],
+            let (mine, by_human) = match &principal {
+                Principal::Human => (store.human_memberships()?, true),
+                Principal::Worker(membership) => (vec![membership.clone()], false),
+                Principal::Session { attends, .. } => (attends.iter().cloned().collect(), true),
             };
             let membership = match authorize::choose_team(team, &mine) {
                 Ok(membership) => membership,
-                Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
+                Err(refusal) => {
+                    let refusal = replaced(store, &principal)?.unwrap_or(refusal);
+                    return Ok(Served::Answer(refused(id, &refusal)));
+                }
             };
             team_call(store, id, membership, by_human, action, call)
         }
     }
 }
 
-/// Who a credential belongs to; `None` when there is no credential or it is no one's.
+/// [`Refusal::Replaced`] for a session that attends nothing since a newer one took its place.
+fn replaced(store: &Store, principal: &Principal) -> Result<Option<Refusal>, StoreError> {
+    let Principal::Session {
+        session,
+        attends: None,
+    } = principal
+    else {
+        return Ok(None);
+    };
+    Ok(store
+        .session(*session)?
+        .and_then(|s| s.replaced_in)
+        .map(Refusal::Replaced))
+}
+
+/// A method only an attended session calls.
+fn session_call(
+    store: &mut Store,
+    id: u64,
+    principal: &Principal,
+    action: SessionAction<'_>,
+) -> Result<Served, StoreError> {
+    let session = match authorize::authorize_session(principal) {
+        Ok(session) => session,
+        Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
+    };
+    match action {
+        SessionAction::Register => {}
+        SessionAction::End => sessions::end(store, session, "it ended")?,
+        SessionAction::Attend { team } => {
+            let mine = store.human_memberships()?;
+            let membership = match authorize::choose_team(Some(team), &mine) {
+                Ok(membership) => membership,
+                Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
+            };
+            sessions::attend(store, session, Some(membership.participant))?;
+        }
+    }
+    Ok(Served::Answer(Response::result(
+        id,
+        &session_state(store, session)?,
+    )))
+}
+
+/// What a session's call answers: the session and the team it attends.
+fn session_state(store: &Store, session: SessionId) -> Result<SessionState, StoreError> {
+    Ok(SessionState {
+        session: session.get(),
+        attends: store.attended_membership(session)?.map(|m| m.name),
+    })
+}
+
+/// Who a credential belongs to; `None` when it is no one's.
 fn principal(
     store: &Store,
     human: &[u8; 32],
-    presented: Option<&Credential>,
+    presented: &Credential,
 ) -> Result<Option<Principal>, StoreError> {
-    let Some(presented) = presented else {
-        return Ok(None);
-    };
     if credential::matches(presented, human) {
         return Ok(Some(Principal::Human));
     }
@@ -164,8 +243,15 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         Call::Health(_) | Call::Status(_) | Call::TeamClose(_) | Call::View(_) => {
             unreachable!("served by `decide`, which hands the rest to `workers`")
         }
-        Call::TeamFound(found) => found_team(store, id, &found.args),
-        Call::Hello(_) | Call::Send(_) | Call::Start(_) | Call::Stop(_) | Call::TeamDescribe(_) => {
+        Call::TeamFound(found) => found_team(store, id, &found.args, None),
+        Call::Hello(_)
+        | Call::Send(_)
+        | Call::Start(_)
+        | Call::Stop(_)
+        | Call::TeamDescribe(_)
+        | Call::SessionRegister(_)
+        | Call::SessionEnd(_)
+        | Call::TeamAttend(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }
@@ -563,7 +649,13 @@ fn send_mail(
     ))
 }
 
-fn found_team(store: &mut Store, id: u64, args: &FoundArgs) -> Result<Response, StoreError> {
+/// `team.found`; from `session`, the session then attends the team.
+fn found_team(
+    store: &mut Store,
+    id: u64,
+    args: &FoundArgs,
+    session: Option<SessionId>,
+) -> Result<Response, StoreError> {
     let invalid = |message: String| Response::fault(Some(id), rpc_error::INVALID_PARAMS, message);
     let rules = match descant_score::check(&args.score_text) {
         Ok(rules) => rules,
@@ -595,6 +687,9 @@ fn found_team(store: &mut Store, id: u64, args: &FoundArgs) -> Result<Response, 
         founder.as_str(),
         &args.directory,
     )?;
+    if let Some(session) = session {
+        sessions::attend(store, session, Some(participant))?;
+    }
     Ok(Response::result(
         id,
         &FoundResult {

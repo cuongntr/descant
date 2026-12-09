@@ -196,6 +196,12 @@ impl StateDir {
         self.root.join("human.credential")
     }
 
+    /// The registration key of attended sessions, which setup writes (FEAT-003, D-010).
+    #[must_use]
+    pub fn attended_key(&self) -> PathBuf {
+        self.root.join("attended.key")
+    }
+
     /// The directory of the running workers' credential files.
     #[must_use]
     pub fn workers(&self) -> PathBuf {

@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     CloseResult, DaemonStatus, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION, Request,
-    Response, SendResult, StartResult, Status, StopResult, Stopping, TeamDescription, View, tools,
+    Response, SendResult, SessionState, StartResult, Status, StopResult, Stopping, TeamDescription,
+    View, tools,
 };
 
 /// The schema document.
@@ -72,6 +73,18 @@ pub fn document() -> Value {
         (
             "inbox".to_owned(),
             generator.subschema_for::<Inbox>().to_value(),
+        ),
+        (
+            "session.register".to_owned(),
+            generator.subschema_for::<SessionState>().to_value(),
+        ),
+        (
+            "session.end".to_owned(),
+            generator.subschema_for::<SessionState>().to_value(),
+        ),
+        (
+            "team.attend".to_owned(),
+            generator.subschema_for::<SessionState>().to_value(),
         ),
     ]);
     let tools = tools::document(&mut generator);

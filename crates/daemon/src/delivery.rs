@@ -138,7 +138,18 @@ fn record_unfinished(
     worker: ParticipantId,
     turn: &UnfinishedTurn,
 ) -> Result<(), StoreError> {
-    let why = match turn.reason() {
+    record_ended(store, team, worker, turn.id(), turn.reason())
+}
+
+/// Appends to `team`'s record that `participant`'s turn `turn` ended unfinished for `reason`.
+pub(crate) fn record_ended(
+    store: &mut Store,
+    team: TeamId,
+    worker: ParticipantId,
+    turn: TurnId,
+    reason: UnfinishedReason,
+) -> Result<(), StoreError> {
+    let why = match reason {
         UnfinishedReason::Reported(outcome) => format!("the agent reported it {outcome:?}"),
         UnfinishedReason::Abandoned(cause) => match cause {
             AbandonCause::ProcessExited => "the worker's process ended".to_owned(),
@@ -154,7 +165,7 @@ fn record_unfinished(
     };
     let detail = format!(
         "turn {} ended unfinished: {why}; its mail is offered again",
-        turn.id().get()
+        turn.get()
     );
     store.append_record(team, Some(worker), RecordKind::Abandoned, &detail)
 }

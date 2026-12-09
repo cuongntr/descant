@@ -157,6 +157,7 @@ impl Tool {
                 let TeamParams {} = serde_json::from_value(arguments).map_err(fault)?;
                 Call::TeamDescribe(Authenticated {
                     credential: Some(credential),
+                    session: None,
                     args: TeamArgs { team: None },
                 })
             }
@@ -164,6 +165,7 @@ impl Tool {
                 let params: SendParams = serde_json::from_value(arguments).map_err(fault)?;
                 Call::Send(Authenticated {
                     credential: Some(credential),
+                    session: None,
                     args: SendArgs {
                         team: None,
                         to: params.to,
@@ -176,6 +178,7 @@ impl Tool {
                 let params: StartParams = serde_json::from_value(arguments).map_err(fault)?;
                 Call::Start(Authenticated {
                     credential: Some(credential),
+                    session: None,
                     args: StartArgs {
                         team: None,
                         role: Some(params.role),

@@ -350,6 +350,7 @@ impl Client {
 fn authenticated<T>(credential: &Credential, args: T) -> Authenticated<T> {
     Authenticated {
         credential: Some(credential.clone()),
+        session: None,
         args,
     }
 }

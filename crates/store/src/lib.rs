@@ -99,6 +99,8 @@ pub enum RecordKind {
     PermissionDenied,
     /// The Human closed the team.
     Close,
+    /// An attended session began or stopped attending the team (FEAT-003).
+    Attendance,
 }
 
 impl Store {

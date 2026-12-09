@@ -62,6 +62,41 @@
         }
       ]
     },
+    "Authenticated_AttendArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "One of the Human's open teams, by name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "team"
+      ],
+      "type": "object"
+    },
     "Authenticated_CloseArgs": {
       "description": "Params that carry the caller's credential, besides the method's own.",
       "properties": {
@@ -74,7 +109,18 @@
               "type": "null"
             }
           ],
-          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
         },
         "team": {
           "description": "The team, by name: always named.",
@@ -98,7 +144,7 @@
               "type": "null"
             }
           ],
-          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
         },
         "directory": {
           "description": "The directory the team's workers run in: an absolute path, the caller's working\ndirectory.",
@@ -118,6 +164,17 @@
         "score_text": {
           "description": "The score itself, as TOML; the team is decided by it from now on.",
           "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
         }
       },
       "required": [
@@ -139,7 +196,18 @@
               "type": "null"
             }
           ],
-          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
         }
       },
       "type": "object"
@@ -164,7 +232,18 @@
               "type": "null"
             }
           ],
-          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
         },
         "team": {
           "description": "The team, by name; may be left out when the caller is in exactly one.",
@@ -204,7 +283,7 @@
               "type": "null"
             }
           ],
-          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
         },
         "model": {
           "description": "The model a new worker runs, instead of what `config.toml` sets for its role; only the\nHuman names one, and the worker keeps it for each start again.",
@@ -229,6 +308,17 @@
             "null"
           ]
         },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
         "team": {
           "description": "The team, by name; may be left out when the caller is in exactly one.",
           "type": [
@@ -251,13 +341,24 @@
               "type": "null"
             }
           ],
-          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
         },
         "participant": {
           "description": "The worker to stop.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
         },
         "team": {
           "description": "The team, by name; may be left out when the caller is in exactly one.",
@@ -284,7 +385,18 @@
               "type": "null"
             }
           ],
-          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
         },
         "team": {
           "description": "The team, by name; may be left out when the caller is in exactly one.",
@@ -317,7 +429,18 @@
               "type": "null"
             }
           ],
-          "description": "The caller's credential, read from its credential file. A call without one is refused\nas [`Refusal::NotRegistered`]."
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
         },
         "team": {
           "description": "The team whose older mail is asked for, by name.",
@@ -1115,6 +1238,57 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "Registers the calling session if the daemon does not know it yet, as any call of a\nsession does. An attended session only. Answered with [`SessionState`].",
+          "properties": {
+            "method": {
+              "const": "session.register",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_NoArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The calling session has ended: it stops attending, and its open turn ends unfinished.\nAn attended session only. Answered with [`SessionState`].",
+          "properties": {
+            "method": {
+              "const": "session.end",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_NoArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The calling session attends one of the Human's open teams, taking it from the session\nattending it, if any. An attended session only. Answered with [`SessionState`].",
+          "properties": {
+            "method": {
+              "const": "team.attend",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_AttendArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -1222,6 +1396,94 @@
       "required": [
         "mail",
         "repeated"
+      ],
+      "type": "object"
+    },
+    "SessionAgent": {
+      "description": "The agent of an attended session.",
+      "oneOf": [
+        {
+          "const": "claude-code",
+          "description": "Claude Code.",
+          "type": "string"
+        },
+        {
+          "const": "codex",
+          "description": "Codex.",
+          "type": "string"
+        },
+        {
+          "const": "pi",
+          "description": "pi.",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionCaller": {
+      "description": "An attended session as its hook, server or extension names it on every call (FEAT-003\ndesign, \"Attending\"). The session's identity comes from its agent, never from a tool's\nparameters (AC-007): the hook input's or `_meta`'s session id, pi's session manager, or, for\nClaude Code's MCP server, which is given none, the `claude` process it runs under.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/SessionAgent",
+          "description": "The session's agent."
+        },
+        "codex_home": {
+          "description": "The `CODEX_HOME` the session's hooks run under; Codex only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directory": {
+          "description": "The session's working directory, an absolute path.",
+          "type": "string"
+        },
+        "key": {
+          "$ref": "#/$defs/Credential",
+          "description": "The registration key, read from `attended.key` in the state directory."
+        },
+        "process": {
+          "description": "The pid of the agent's process the session runs in: Claude Code's `claude` process, or\npi's. Left out for Codex.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "description": "The agent's own session id; left out only by Claude Code's MCP server.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "agent",
+        "directory"
+      ],
+      "type": "object"
+    },
+    "SessionState": {
+      "description": "The answer of `session.register`, `session.end` and `team.attend`: the session, and the team\nit attends.",
+      "properties": {
+        "attends": {
+          "description": "The team it attends, by name; `None` when it attends none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "description": "The session's id in Descant.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session"
       ],
       "type": "object"
     },
@@ -1562,7 +1824,7 @@
   ],
   "description": "One line of the control channel: a request or a response.",
   "title": "Descant control channel",
-  "x-protocol": 2,
+  "x-protocol": 3,
   "x-results": {
     "daemon.status": {
       "$ref": "#/$defs/DaemonStatus"
@@ -1582,6 +1844,12 @@
     "send": {
       "$ref": "#/$defs/SendResult"
     },
+    "session.end": {
+      "$ref": "#/$defs/SessionState"
+    },
+    "session.register": {
+      "$ref": "#/$defs/SessionState"
+    },
     "start": {
       "$ref": "#/$defs/StartResult"
     },
@@ -1590,6 +1858,9 @@
     },
     "stop": {
       "$ref": "#/$defs/StopResult"
+    },
+    "team.attend": {
+      "$ref": "#/$defs/SessionState"
     },
     "team.close": {
       "$ref": "#/$defs/CloseResult"
