@@ -24,6 +24,9 @@ Decided by the owner on 2026-12-09.
    of Descant's hooks, and is not woken by mail.
 2. **This feature is shaped now**, FEAT-002 being closed: its design builds on the
    [architecture overview](../../architecture/overview.md), not on FEAT-002's archived design.
+3. **AC-006 moves to Phase 3, and AC-008 states mail's reach**
+   ([CHG-001](changes/CHG-001-wake-limit-simpler-setup-early-release.md)): permission prompts of
+   attended sessions in the waiting view belong to Phase 3, Attention.
 
 ## Problem
 
@@ -34,13 +37,14 @@ the first claim of goal G-001 is unmet.
 
 ## Scope
 
-**In:** REQ-001; REQ-004; REQ-003, REQ-013, REQ-024 and REQ-038 for attended sessions of pi,
+**In:** REQ-001; REQ-004; REQ-003, REQ-013 and REQ-038 for attended sessions, and REQ-024 for mail to them of pi,
 Claude Code and Codex; waking an idle attended session; registering an attended session as a
 participant, as the [spike](../../research/spike-attended-sessions.md) showed it can be done for
 each agent; founding a team from an attended session, through a tool FEAT-002's tool set does
 not have yet; setup and removal of the hooks, MCP entry, extension and registration key.
 
-**Out:** everything FEAT-002 delivers; everything in its Out list.
+**Out:** everything FEAT-002 delivers; everything in its Out list; permission prompts of attended
+sessions in the waiting view (Phase 3).
 
 ## Acceptance
 
@@ -54,9 +58,8 @@ not have yet; setup and removal of the hooks, MCP entry, extension and registrat
 | AC-003 | REQ-004 | For each agent, setup without confirmation changes no file; setup then removal leaves each touched file equal to its backup, apart from keys the agent itself rewrote, which removal lists. |
 | AC-004 | REQ-013 | For each agent, an attended turn interrupted by the person (Escape, or for Claude Code the next prompt), and the session closed mid-turn, leave the mail offered in that turn unacknowledged and redelivered with the mark. |
 | AC-005 | REQ-038 | With the daemon stopped, an attended session of each agent starts and completes a turn as if Descant were absent; its tool call reports the team unreachable. |
-| AC-006 | REQ-024 | A permission prompt open in an attended session is shown in the waiting view as waiting on the Human within 60 seconds. |
 | AC-007 | REQ-011, REQ-039 | A session without the registration key cannot register; one registered session cannot act as another through the tools. |
-| AC-008 | REQ-028, REQ-039 | Setup's text states in plain words that Descant runs as the Human's user, that level `none` prevents nothing, which code setup installs into each agent and where, and what a credential does not protect. |
+| AC-008 | REQ-028, REQ-039 | Setup's text states in plain words that Descant runs as the Human's user, that level `none` prevents nothing, which code setup installs into each agent and where, what a credential does not protect, and that mail to the Human's session is read by it as input and can lead it to act with the Human's rights and agent configuration, also in turns a wake starts with no person present. |
 | AC-009 | REQ-013 | Mail to the Human that FEAT-002 left pending is taken by the Human's attended session in a turn and acknowledged only when that turn completes. |
 
 ## Route

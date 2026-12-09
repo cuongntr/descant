@@ -4,7 +4,7 @@ status: active
 owner: Repository owner
 summary: An attended session takes the Human's seat in one team, gets mail only at the start of its own turns through hooks or the pi extension, and is woken while idle; setup installs it.
 feature: FEAT-003
-review: FAIL by Codex (GPT-6, third independent review) at 439416c; findings fixed in d41c46d, not reviewed again; accepted by the owner on 2026-12-09
+review: FAIL by Codex (GPT-6, third independent review) at 439416c; findings fixed in d41c46d, not reviewed again; accepted by the owner on 2026-12-09; changed by CHG-001
 ---
 
 # FEAT-003 — Attended sessions — Design
@@ -20,7 +20,9 @@ which observed at the tested versions every behaviour this design relies on.
 
 Decided by the owner on 2026-12-09: decisions 1 to 4 as recommended, the spike of decision 5
 before the plan, and decisions 6 and 7, which came from the design's independent reviews, as
-recommended. The owner also accepted that setup refuses an agent while it runs. With this
+recommended. [CHG-001](changes/CHG-001-wake-limit-simpler-setup-early-release.md), approved by
+the owner after an architect's review, added decision 8, simplified setup, made setup warn
+rather than refuse while an agent runs, and moved permission prompts to Phase 3. With this
 design accepted, D-009 and D-010 are in force, and D-004, INV-008 and the product PRD's journey
 "Start a first team" read as decisions 6 and 7 word them.
 
@@ -91,6 +93,13 @@ design accepted, D-009 and D-010 are in force, and D-004, INV-008 and the produc
    and pi workers read no user settings or extensions, and a Codex worker runs with hooks
    disabled and checks its one MCP server (below). Both are written into the register and the
    invariants when the owner accepts this design.
+8. **A session is woken at most ten times in a row without the person (CHG-001).** An attended
+   session acts as the Human in its team, with the Human's own agent configuration, and a wake
+   starts its turn with no person present; a worker's reply wakes it, its reply wakes the worker,
+   and nothing else ends the exchange while the person is away. A turn the person started resets
+   the count. Past ten, mail waits for the person's next prompt. Rejected: no limit, which spends
+   the Human's quota unwatched; a limit per score, which no score needs yet. Cost to change
+   later: low, a number.
 
 ## Boundaries
 
@@ -248,6 +257,16 @@ A wake that starts a turn with nothing left pending is harmless: the turn opens 
 sends mail during a turn that started with none, for each agent, and checks the wake comes at
 that turn's end and not before.
 
+**Wakes without the person** (decision 8). The daemon counts, per session, the wakes given since
+the last turn the person started, in memory. A turn is the person's when it starts with no wake
+outstanding for the session: a Claude Code waiter answered *wake*, a `codex queue` run, or a pi
+`triggerTurn`, each outstanding until the session's next turn start. At ten the daemon gives no
+more wakes to that session; mail waits for the person's next prompt, which resets the count, and
+the waiting view says *not woken: ten wakes in a row without the person*. A daemon start resets
+the count, as the session is then unknown and not woken until it shows a turn. A test exchanges
+mail between an attended session and a worker that always replies, and checks the tenth wake is
+the last.
+
 ### When the daemon is down
 
 Every hook, the server and the extension connect with a timeout of one second and treat any
@@ -256,23 +275,10 @@ an ordinary one (REQ-038, AC-005), and a tool call answers `daemon_unreachable`.
 anything anywhere when the daemon is down. Mail sent meanwhile is refused by the tool, never
 queued.
 
-### Attention
+### The waiting view
 
-A permission prompt open in an attended session is shown in the waiting view as waiting on the
-Human (AC-006): Claude Code's `PermissionRequest` hook (immediate; its `Notification` comes six
-seconds later), Codex's `PermissionRequest` hook, and for pi the extension's `ui_prompt_start`
-for any extension's confirmation. A prompt is closed only by a signal about it or about its
-turn: `PostToolUse` or `PostToolUseFailure` for the same tool call, the turn's `Stop` or
-`Interrupt`, the next `UserPromptSubmit`, or the session's end (Claude Code, Codex);
-`ui_prompt_end` (pi). Any other event leaves it open. A Claude Code prompt refused with Escape
-gives no signal (turn-events note), so it stays shown until the next prompt: the view errs
-toward showing the Human something to do. The daemon keeps this in memory only, so after a
-daemon start it does not know whether a prompt is open; while a session is *unknown* (above),
-the waiting view shows it as *state unknown since the daemon started: it may be waiting on a
-prompt*, waiting on the Human, until its next event. A test restarts the daemon with each
-agent's permission prompt open.
-
-New items of the waiting view, beside FEAT-002's:
+Permission prompts of attended sessions are not in this feature: they move to Phase 3, Attention
+(CHG-001). New items of the waiting view, beside FEAT-002's:
 
 | State | Reason | Acting party |
 |---|---|---|
@@ -280,8 +286,8 @@ New items of the waiting view, beside FEAT-002's:
 | mail recorded for the Human, a session attends, the session busy | taken in a turn after the current one | the Human |
 | mail recorded for the Human, a Claude Code session attends, no waiter left (idle past its timeout, or busy since a turn with no end) | not woken: taken at the person's next prompt | the Human |
 | mail offered in an attended session's open turn | in that turn | the Human |
-| an attended session waits on a permission prompt | its prompt is open | the Human |
-| an attended session of unknown state, since the daemon started | it may be working or waiting on a prompt | the Human |
+| mail recorded for the Human, a session attends, ten wakes given without the person | not woken: taken at the person's next prompt | the Human |
+| mail recorded for the Human, a session attends, the session unknown since the daemon started | not woken: the session's state is unknown | the Human |
 
 With no session attending, mail to the Human waits as before: `descant inbox` shows it.
 
@@ -305,39 +311,23 @@ and pi workers already read none of the Human's user settings, user MCP servers 
 
 ### Setup and removal
 
-**What is Descant's.** Every entry setup adds is recognisable as Descant's by its content alone:
-a hook whose command is `<descant> hook <agent> <event>`, an MCP server named `descant` whose
-command is a `descant` binary with the arguments `mcp --attended`, and a loader whose first line
-is `// descant loader`. Setup touches only such entries. If an agent's file already holds a
-`descant` MCP server or a `descant.js` that is not Descant's in this sense, setup refuses that
-agent, naming the entry, and changes nothing for it.
+**What is Descant's.** Every entry setup writes names its state directory explicitly
+(`--state-dir <path>` in each hook's and the server's arguments, the path in the loader), so a
+session always reaches the Descant that set it up. An entry is Descant's when it has Descant's
+form and names this state directory: a hook whose command is `<descant> hook <agent> <event>
+--state-dir <this>`, an MCP server named `descant` whose command is a `descant` binary with the
+arguments `mcp --attended --state-dir <this>`, and a loader whose first line is `// descant
+loader` and which names this state directory. Setup adds only such entries and removal takes out
+every one of them, whoever wrote it. If an agent's file holds a `descant` MCP server or a
+`descant.js` that is not of this form, or Descant's entries naming another state directory
+(a second Descant, `DESCANT_STATE_DIR`, for tests and development), setup refuses that agent,
+naming the entry, and changes nothing for it. Two Descants setting up one agent's home at the
+same moment are not guarded against: only tests and development run a second one.
 
 **One caller at a time.** Setup and removal hold an exclusive lock on `setup.lock` in the state
 directory for their whole run, so two of them never change the same backups or `setup.json` at
-once; a second one waits for the first, or with `--no-wait` refuses. **One Descant per agent home.** Every entry setup writes names its state directory
-explicitly (`--state-dir <path>` in each hook's and the server's arguments, the path in the
-loader), so a session always reaches the Descant that set it up. An agent's home can hold the
-entries of one state directory only: setup refuses an agent whose home holds Descant's entries
-for another state directory, naming it, and changes nothing there; removal takes out only
-entries naming its own. So two Descants (`DESCANT_STATE_DIR`, for tests and development) never
-share an agent's home. For each agent, setup and removal hold an advisory lock (`flock`) on the agent's home
-directory (`~/.claude` or `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, pi's agent directory) from before
-the check of whose entries the home holds until the last of that agent's files is changed, so
-the check and every change for one agent are one step for any Descant: a second Descant waits,
-then sees the first's entries and refuses. A directory, unlike a file replaced by rename, keeps
-its identity while it is locked.
-
-**What setup added.** Removal takes out only what setup added, not everything that looks like
-Descant's: an entry of Descant's form that was already there (left by an earlier install, or
-written by the Human) stays. `setup.json` records, per entry, *intended* before the file is
-changed, together with whether the entry was in the file at that moment, read just then, and
-*added* after; an entry found already present is recorded *present before* and never added. An
-interrupted setup leaves an entry *intended* with its state before the change, so the next setup
-or removal knows whether it was setup's without looking at older backups. Removal takes out
-entries recorded *added*, and *intended* ones recorded as absent before; it records each as
-*intended removal* before it takes it out, so an interrupted removal finishes the same way. Tests
-interrupt setup after the Human removed and setup re-added an entry, and after a full setup and
-removal cycle.
+once; a second one waits for the first, or with `--no-wait` refuses. `setup.json` lists the files
+setup changed and their backups, for removal's comparison.
 
 `descant setup` lists, for each agent it finds (on `PATH`, or with its home present), every file
 it would change and how, the backup it would make, and the statements AC-008 requires: Descant
@@ -350,37 +340,33 @@ check for every hook of that session. It changes nothing (AC-003, AC-012). With 
 2. copies each file it will change, the first time only, to `setup-backup/` in the state
    directory, before its first change;
 3. makes the changes one at a time, each written to a new file that replaces the old by rename
-   (or, for `~/.claude.json`, through `claude mcp add`), and records each in `setup.json` once it
-   is made. Agents rewrite their own files while they run (Codex wrote `config.toml` during the
-   spike), and no file lock is shared with them, so setup and removal **refuse an agent while
-   any process of it runs for the Human** (found as the daemon finds workers' processes), naming
-   the processes and asking for its sessions to be closed; workers Descant started are stopped
-   first, with the Human's agreement in the same confirmation. Just before the rename setup
-   checks again that no process of the agent runs, and reads the file again; either finding
-   refuses the file. What this leaves is a write by a program other than the agent and Descant,
-   such as the Human's editor, in the microseconds between that read and the rename: no lock
-   shared with such a program exists, so this window is stated in setup's text and accepted. A
-   test starts an agent process and writes the file in turn at each point before the final
-   read, and each is refused. `~/.claude.json` goes through `claude
-   mcp add`, which is Claude Code's own writer. Every change is idempotent: adding an entry that is there, or taking out one that is
+   (or, for `~/.claude.json`, through `claude mcp add`, Claude Code's own writer). Agents
+   rewrite their own files while they run (Codex wrote `config.toml` during the spike), and no
+   file lock is shared with them, so just before each rename setup reads the file again and, if
+   it changed since setup parsed it, refuses that file and says to run setup again. What this
+   leaves is a write in the moment between that read and the rename, stated in setup's text and
+   accepted. A test writes the file between setup's first read and its final one, and the file is
+   refused. Setup and removal **warn while a process of the agent runs for the Human** (found as
+   the daemon finds workers' processes), naming the processes, and say that sessions started
+   before setup run none of its entries until they are started again. Every change is idempotent: adding an entry that is there, or taking out one that is
    not, does nothing. So setup or removal interrupted at any point, then run again, finishes the
    work, and `health` reports an agent whose setup is partial: some of its entries present and
    not others.
 
 | Agent | File (each agent's home variable respected) | Change |
 |---|---|---|
-| Claude Code | `settings.json` in its user configuration | hook entries for `SessionStart`, `UserPromptSubmit`, `Stop` (one synchronous, one asynchronous with `asyncRewake`), `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `SessionEnd`, each running `<descant> hook claude-code <event>` by absolute path |
-| Claude Code | `~/.claude.json`, through `claude mcp add --scope user` | the server `descant`: `<descant> mcp --attended` |
-| Codex | `config.toml` | `[mcp_servers.descant]` with `command`, `args = ["mcp", "--attended"]`, `default_tools_approval_mode = "approve"` |
-| Codex | `hooks.json` | hook entries for `SessionStart`, `UserPromptSubmit`, `Stop`, `Interrupt`, `PermissionRequest`, `PostToolUse`, `SessionEnd`, running `<descant> hook codex <event>` |
+| Claude Code | `settings.json` in its user configuration | hook entries for `SessionStart`, `UserPromptSubmit`, `Stop` (one synchronous, one asynchronous with `asyncRewake`), `SessionEnd`, each running `<descant> hook claude-code <event> --state-dir <path>` by absolute path |
+| Claude Code | `~/.claude.json`, through `claude mcp add --scope user` | the server `descant`: `<descant> mcp --attended --state-dir <path>` |
+| Codex | `config.toml` | `[mcp_servers.descant]` with `command`, `args = ["mcp", "--attended", "--state-dir", "<path>"]`, `default_tools_approval_mode = "approve"` |
+| Codex | `hooks.json` | hook entries for `SessionStart`, `UserPromptSubmit`, `Stop`, `Interrupt`, `SessionEnd`, running `<descant> hook codex <event> --state-dir <path>` |
 | pi | `extensions/descant.js` in its agent directory | a loader of `pi/descant-pi.js` in the state directory, which setup writes from its binary as well, so pi has Descant's tools before any daemon has run; each daemon start writes it again, so an upgrade needs no new setup |
 
 `descant setup --remove` lists the entries that are Descant's, as above, in each agent's files,
 and changes nothing; with `--yes` it takes out exactly those (`claude mcp remove --scope user
 descant` for the server), the key and the loader, then compares each file with its backup and lists every key that differs:
 the agent's own rewrites, such as Claude Code's counters in `~/.claude.json` (AC-003). Setup run
-twice changes nothing the second time. Tests interrupt setup and removal after each change, and
-run both on files that already hold entries of the Human's named like Descant's.
+twice changes nothing the second time. Tests interrupt setup and removal after each change and
+run them again.
 
 ### Where the code goes
 
@@ -393,7 +379,7 @@ run both on files that already hold entries of the Human's named like Descant's.
 | new crate `attended` | the hook command (`descant hook <agent> <event>`) and setup and removal; it depends on `client`, `protocol` and `agents` |
 | `mcp` | the attended mode: the key, and the session from Codex's `_meta` or Claude Code's parent process |
 | `daemon` | a `sessions` module: registration, attendance, delivery and settling for sessions, waiters, Codex's wake, liveness of sessions' processes |
-| `adapters/pi` | the attended mode of the extension: the key, the session id, `before_agent_start`, `agent_settled`, the waiting call, `ui_prompt_*` |
+| `adapters/pi` | the attended mode of the extension: the key, the session id, `before_agent_start`, `agent_settled`, the waiting call |
 | `cli` | `descant hook`, `descant setup`, and `mcp --attended` wiring |
 
 `xtask/src/deps.rs` gains `attended -> client, protocol, agents` and `cli -> attended`.
@@ -402,7 +388,7 @@ run both on files that already hold entries of the Human's named like Descant's.
 
 | Contract | Change | Consumers | Compatibility | Check |
 |---|---|---|---|---|
-| Control channel | protocol 3: `session.register`, `session.turn_start`, `session.turn_end`, `session.wait`, `session.attention`, `session.end`, `team.found` and `team.attend` from a session; a call may carry a session (the key, the agent, and its session id or, for Claude Code's server, its parent process) instead of a credential | the hook command, `descant mcp --attended`, the pi extension | exact version match, as now; FEAT-002's methods unchanged | the committed schema; tests of each method's authorization |
+| Control channel | protocol 3: `session.register`, `session.turn_start`, `session.turn_end`, `session.wait`, `session.end`, `team.found` and `team.attend` from a session; a call may carry a session (the key, the agent, and its session id or, for Claude Code's server, its parent process) instead of a credential | the hook command, `descant mcp --attended`, the pi extension | exact version match, as now; FEAT-002's methods unchanged | the committed schema; tests of each method's authorization |
 | Agent tools | an attended set: `team`, `send`, `start`, `found {score, name?}`, `attend {team}`; the worker set unchanged | the three agents' attended sessions | the same names, parameters and refusal codes on all three (REQ-006); no new refusal code | AC-002 and AC-007 on each agent |
 | The Human's agent files | written by setup, removed by removal, as listed above | the three agents | removal leaves each file equal to its backup apart from the agent's own rewrites, which it lists | AC-003 |
 | Hook command | `descant hook <agent> <event>`, reading the agent's hook JSON on stdin | Claude Code, Codex | exits 0 with no output whenever Descant is absent or fails | tests on recorded hook inputs; AC-005 |
@@ -433,6 +419,12 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
 - `--dangerously-bypass-hook-trust` (brief decision 1) lifts Codex's trust check for every hook of
   a session started with it, including hooks other than Descant's; setup states this.
 - Mail bodies stay out of logs; a hook prints a batch only to the agent.
+- Mail is input to the Human's own session, which acts with the Human's rights in its team and
+  with the Human's agent configuration (MCP servers, permission modes, credentials): a worker's
+  mail can lead it to start workers, send mail as the Human, or use the Human's tools, also in a
+  turn a wake starts with no person present. Descant does not filter mail. Setup states this
+  (AC-008); decision 8 bounds the turns started without the person; the agent's own permission
+  prompts still apply to its tools.
 
 ## Risks
 
@@ -441,7 +433,7 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
 | RISK-001 | A Claude Code session idle for longer than the waiter's timeout is no longer woken | decision 6: the bound is stated; the daemon sees the waiter's call close, the waiting view says *not woken*, and the person's next prompt takes the mail |
 | RISK-002 | A later Codex version runs hooks elsewhere (the earlier spike saw a shared managed app-server; the 2026-12-09 spike saw the interactive process) or drops the flag | Codex sessions end by `SessionEnd` or by being replaced, which hold either way; the real attended tests run Codex with the flag at each tested version |
 | RISK-003 | An agent version changes its hook input, its transcript or its extension events | hook inputs and transcripts are recorded fixtures per tested version (REQ-041); a hook, or the pi extension, that cannot read an input exits 0 (or carries on) and reports the failure to the daemon with `session.fault` when it can reach it; the daemon keeps the latest per agent and event, and `health` reports it as a problem with the agent's version and the fix |
-| RISK-004 | Setup corrupts a file, or loses a change the agent makes to it while setup runs | `~/.claude.json` is changed only through `claude mcp add` and `remove`; the others are parsed and written with their formatting kept, read again before each rename and redone when changed; a file that cannot be parsed is refused; a test writes the file between setup's read and its rename |
+| RISK-004 | Setup corrupts a file, or loses a change the agent makes to it while setup runs | `~/.claude.json` is changed only through `claude mcp add` and `remove`; the others are parsed and written with their formatting kept, read again before each rename and refused when changed; a file that cannot be parsed is refused; a test writes the file between setup's read and its rename |
 | RISK-005 | A later version writes `additionalContext` to its transcript differently, so no attended turn completes | the mark is searched for as text anywhere in the transcript, not in one field; recorded transcripts per tested version are fixtures of the `Stop` hook's check |
 
 ## Verification
@@ -450,13 +442,13 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
   agent, against a daemon of the tree under test; every session method's authorization; a
   session's turn interrupted at each point (next prompt, `Interrupt`, aborted run, session end,
   process gone, daemon restart, a missing mark), each leaving the mail unacknowledged and
-  redelivered (AC-004 in part, AC-009); takeover and leaving; the waiting items (AC-006 in part);
+  redelivered (AC-004 in part, AC-009); takeover and leaving; the waiting items; the wake limit;
   setup and removal on copies of each agent's files, dry runs changing nothing (AC-003, AC-012);
   a Codex worker started with setup's server present; a hook with the daemon down (AC-005 in
   part). The domain's property and compile-fail tests extended to the Human's turns (INV-001).
 - **With the real agents**, behind the `DESCANT_REAL_*` settings, each attended session driven in
   a pseudo-terminal like a person, with the agent's home in a temporary directory set up by
-  `descant setup --yes`, AC-001 from a state directory with no daemon ever started: AC-001, AC-002, AC-004, AC-005, AC-006, AC-010, AC-011. The Human's own
+  `descant setup --yes`, AC-001 from a state directory with no daemon ever started: AC-001, AC-002, AC-004, AC-005, AC-010, AC-011. The Human's own
   agent files are compared before and after.
 - `cargo xtask exit` gains these criteria and the setup check on a clean container for AC-008's
   text.
