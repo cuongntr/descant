@@ -12,14 +12,14 @@ What and why: [brief.md](brief.md), whose two decisions bind this design. The sy
 on: [architecture overview](../../architecture/overview.md). What each agent signals and accepts:
 the [spike](../../research/spike-attended-sessions.md) and the turn-event notes
 ([Claude Code](../../research/turn-events-claude-code.md), [Codex](../../research/turn-events-codex.md),
-[pi](../../research/turn-events-pi.md)). Where this design relies on behaviour nobody has
-observed yet, it says so and [Open questions](#open-questions) names the check.
+[pi](../../research/turn-events-pi.md)), and the [spike on attended delivery](../../research/spike-attended-delivery.md),
+which observed at the tested versions every behaviour this design relies on.
 
 ## Decisions needed from the owner
 
-The owner agreed to decisions 1 to 4 on 2026-12-09, and chose to run the spike of decision 5
-before the plan. This design is accepted, and D-009 and D-010 put in force, once the spike's
-results are in it and it has passed its review.
+The owner agreed to decisions 1 to 4 on 2026-12-09 and had the spike of decision 5 run before
+the plan; its results are in this design. What remains is the owner's acceptance of the design,
+after its independent review, which puts D-009 and D-010 in force.
 
 1. **An attended session takes the Human's seat in a team (proposed D-009).** The Human already
    has one participant in each team it founds. A session that founds or attends a team acts as
@@ -57,13 +57,10 @@ results are in it and it has passed its review.
    `--dangerously-bypass-hook-trust` (setup edits no shell file). pi: one file in its
    extensions folder that loads the extension the daemon writes from its binary, so an upgrade
    of Descant needs no new setup. Every file is backed up once before its first change.
-5. **A short spike before the plan.** Five behaviours this design needs were not observed, or
-   were observed on older versions ([Open questions](#open-questions)). Two of them decide
-   whether a promise holds: whether Claude Code keeps a waiting `Stop` hook alive through a long
-   idle, which is how an idle Claude Code session is woken; and whether
-   `--dangerously-bypass-hook-trust` reaches the hooks Codex runs in its managed app-server,
-   which brief decision 1 relies on. Recommended: run it with the three agents now (it spends a
-   few turns of each one's quota), and accept this design subject to its result.
+5. **The spike, run on 2026-12-09** ([note](../../research/spike-attended-delivery.md)): every
+   behaviour this design relies on was observed at the tested versions, among them a Claude Code
+   session woken after an idle of an hour and Codex running untrusted hooks with
+   `--dangerously-bypass-hook-trust`. Nothing left to decide.
 
 ## Boundaries
 
@@ -155,9 +152,13 @@ turn, Descant wakes it for a turn:
 
 - **Claude Code:** a second `Stop` hook entry, asynchronous with `asyncRewake`, starts with every
   turn's end and waits on the daemon. When mail is pending it exits with code 2, and its message,
-  `Descant: new mail.`, starts a new turn, whose `UserPromptSubmit` gets the batch. Each session
-  has one waiter that counts: a newer one ends the older one, so a mail wakes a session once.
-  While the daemon is down the waiter retries; it ends at its timeout.
+  starts a new turn, whose `UserPromptSubmit` gets the batch (observed after an idle of an hour,
+  with a `timeout` of two hours). Claude Code shows the message to the model as a `Stop` hook's
+  feedback, so it reads as one: `Descant: new mail for you; it is attached to this turn.` Each
+  session has one waiter that counts: a newer one releases the older one, and the waiter of a
+  session that ended is released, since a waiter outlives `/clear`; so a mail wakes a session
+  once. While the daemon is down the waiter retries; it ends at its timeout, after which the
+  session is woken again only once one of its turns ends.
 - **Codex:** the daemon runs `codex queue --thread <session id> --message "Descant: new mail."`,
   with the `CODEX_HOME` the session's hooks ran under and the `codex` its `PATH` finds. Codex
   starts the message as a new turn when the session is next idle, never inside a running turn. At
@@ -296,11 +297,11 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
 
 | ID | Risk | Response |
 |---|---|---|
-| RISK-001 | Claude Code ends a waiting `Stop` hook at its timeout, so an idle session stops being woken after it | the spike measures the longest wait; if it is bounded, the waiting view says the session was not woken and the Human's next prompt takes the mail; the promise in AC-001 is then revised with the owner |
-| RISK-002 | `--dangerously-bypass-hook-trust` does not reach hooks run by Codex's managed app-server | the spike checks it; if it fails, brief decision 1 goes back to the owner, with recording trust through Codex's app-server as the alternative |
+| RISK-001 | A Claude Code session idle for longer than the waiter's timeout is no longer woken | the waiter's `timeout` is long (24 hours); the waiting view shows mail pending for an attended session as taken by its next turn, and `health` reports an attended session whose waiter ended |
+| RISK-002 | A later Codex version runs hooks elsewhere (the earlier spike saw a shared managed app-server; the 2026-12-09 spike saw the interactive process) or drops the flag | Codex sessions end by `SessionEnd` or by being replaced, which hold either way; the real attended tests run Codex with the flag at each tested version |
 | RISK-003 | An agent version changes its hook input, its transcript or its extension events | hook inputs and transcripts are recorded fixtures per tested version (REQ-041); a hook that cannot read its input exits 0 and `health` reports it |
 | RISK-004 | Setup corrupts a file the agent rewrites while it runs (`~/.claude.json`) | that file is changed only through `claude mcp add` and `remove`; the others are parsed and written with their formatting kept, and setup refuses a file it cannot parse |
-| RISK-005 | The batch's mark is not written to an agent's transcript, so no attended turn ever completes | the spike checks both transcripts; if one lacks it, that agent's turn completes on `Stop` alone, with the hook's own write as the step, and the gap is stated |
+| RISK-005 | A later version writes `additionalContext` to its transcript differently, so no attended turn completes | the mark is searched for as text anywhere in the transcript, not in one field; recorded transcripts per tested version are fixtures of the `Stop` hook's check |
 
 ## Verification
 
@@ -335,12 +336,12 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
 
 ## Open questions
 
-All answered by the spike of decision 5, before the plan.
+All answered by the [spike](../../research/spike-attended-delivery.md) on 2026-12-09.
 
-| ID | Question | Who answers | Blocks |
-|---|---|---|---|
-| Q-101 | Does Claude Code 2.1.339 keep an asynchronous `Stop` hook with `asyncRewake` alive through an idle of an hour or more, given a long `timeout`, and wake the session when it exits 2? | the spike | waking Claude Code |
-| Q-102 | Do hooks in Codex's user `hooks.json` run, untrusted, in an interactive Codex 0.163.0 session started with `--dangerously-bypass-hook-trust`, when the session runs on the managed app-server? | the spike | brief decision 1 |
-| Q-103 | Is a hook's `additionalContext` written to the session's transcript in Claude Code and in Codex, so the batch's mark can be found? | the spike | completion of attended turns |
-| Q-104 | In Claude Code 2.1.339, are the hooks and the MCP server still children of the same `claude` process, and does `/clear` keep that process? | the spike | Claude Code's server identity |
-| Q-105 | In pi 1.8.0, does a message returned from `before_agent_start` reach the model in that run, and does `sendMessage` with `triggerTurn` start a run while idle? | the spike | pi's delivery and wake |
+| ID | Question | Answer |
+|---|---|---|
+| Q-101 | Does Claude Code keep an asynchronous `Stop` hook with `asyncRewake` alive through a long idle, and wake the session when it exits 2? | yes, after 3746 s of idle |
+| Q-102 | Do the hooks of Codex's user `hooks.json` run, untrusted, in a session started with `--dangerously-bypass-hook-trust`? | yes, all of them, and nothing is written into the hook trust |
+| Q-103 | Is a hook's `additionalContext` written to the session's transcript, so the batch's mark can be found? | yes, in Claude Code and in Codex |
+| Q-104 | Are Claude Code's hooks and MCP server children of one `claude` process, and does `/clear` keep it? | yes to both |
+| Q-105 | Does pi give the model a message returned from `before_agent_start`, and start a run on `sendMessage` with `triggerTurn` while idle? | yes to both |
