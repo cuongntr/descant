@@ -124,7 +124,9 @@ founded or named.
 - The tool `attend` names one of the Human's open teams; the session attends it.
 - A session that founds or attends another team stops attending the first. A session that
   attends a team another session attends takes its place: the other one's open turn ends
-  unfinished and its later calls are `not_a_member`, with a message naming the team. The newer
+  unfinished and its later calls are `not_a_member`, with a message naming the team. The change
+  of attendance and the end of the displaced session's turn are one transaction on the writer's
+  thread, so no completion of that turn can be settled after it. The newer
   session wins because the older one may be gone without having said so (a killed terminal).
 - A session stops attending when it ends: Claude Code's `SessionEnd` hook, Codex's, pi's
   `session_shutdown`, or, for Claude Code and pi, the session's process found gone. A session
@@ -298,6 +300,10 @@ command is a `descant` binary with the arguments `mcp --attended`, and a loader 
 is `// descant loader`. Setup touches only such entries. If an agent's file already holds a
 `descant` MCP server or a `descant.js` that is not Descant's in this sense, setup refuses that
 agent, naming the entry, and changes nothing for it.
+
+**One caller at a time.** Setup and removal hold an exclusive lock on `setup.lock` in the state
+directory for their whole run, so two of them never change the same files, backups or
+`setup.json` at once; a second one waits for the first, or with `--no-wait` refuses.
 
 **What setup added.** Removal takes out only what setup added, not everything that looks like
 Descant's: an entry of Descant's form that was already there (left by an earlier install, or

@@ -13,7 +13,14 @@ waits on another. WP-001 to WP-007 build the thinnest slice that runs end to end
 after `descant setup --yes`, an ordinary Claude Code session founds a team, starts a worker, and
 the worker's reply wakes the session and is acknowledged only by its completed turn. Codex and pi
 then reuse that slice (WP-008 to WP-010), attention and the sub-agent report follow, and the real
-journeys with the three agents close it. The living docs are changed at the feature's close, as
+journeys with the three agents close it.
+
+The control channel is at protocol 3 from WP-002 until the feature ships; no release is made in
+between. Every package that adds a method, a field or a waiting item to it updates the committed
+schema and regenerates the pi extension's types and bundle in the same change, so `cargo xtask
+verify` holds at each package's end, and is labelled `contract`.
+
+The living docs are changed at the feature's close, as
 the design's [list](design.md#what-changes-in-the-living-docs) says; WP-014's acceptance
 includes it.
 
@@ -38,7 +45,7 @@ decision 7 words them.
 ### WP-002 — Sessions register and attend over the control channel
 
 - outcome: protocol 3: a call may carry a session (the registration key, the agent and its session id, or for Claude Code's server its parent process) instead of a credential; `session.register`, `session.end`, and `team.found` and `team.attend` from a session; a session's calls are authorized as the Human's participant of the team it attends; takeover, leaving and the session's end as the design says
-- acceptance: a call with no key, a wrong key, or a key removed since is `not_registered`; one session cannot act as another (AC-007); a session that attends nothing gets `not_a_member` for `send` and `start`; a newer session takes an older one's place and the older one's open turn ends unfinished; a Claude Code or pi session started anew in the same process keeps its attendance; each is in the team's record; the committed schema at protocol 3, with the pi extension's generated types and bundle rebuilt from it (`cargo xtask verify` fails on a stale bundle), and the existing pi worker tests passing against the protocol-3 daemon
+- acceptance: a call with no key, a wrong key, or a key removed since is `not_registered`; one session cannot act as another (AC-007); a session that attends nothing gets `not_a_member` for `send` and `start`; a newer session takes an older one's place and the older one's open turn ends unfinished; a Claude Code or pi session started anew in the same process keeps its attendance; each is in the team's record; a takeover changes attendance and ends the displaced session's turn in one transaction, tested with the daemon killed around it and with a completion of that turn racing the takeover (the completion settles nothing); the committed schema at protocol 3, with the pi extension's generated types and bundle rebuilt from it (`cargo xtask verify` fails on a stale bundle), and the existing pi worker tests passing against the protocol-3 daemon
 - reads: design.md#attending, design.md#security, design.md#contracts, ../../decisions.md
 - depends: WP-001
 - risk: auth, contract
@@ -65,12 +72,12 @@ decision 7 words them.
 - acceptance: mail sent while the session is idle wakes it once, and the wake turn takes the batch; mail sent during a turn that started with none wakes the session at that turn's end and not before; after `/clear` the earlier session's waiter wakes nothing; after a daemon restart no wake comes until the session shows a turn, and the view says why; a waiter's call closing makes the view say *not woken*
 - reads: design.md#waking, design.md#attention
 - depends: WP-003
-- risk: integration
+- risk: contract, integration
 
 ### WP-006 — Setup and removal for Claude Code
 
 - outcome: `descant setup` lists what it would change and the statements AC-008 requires, changing nothing; with `--yes` it writes the registration key, backs up each file once, and adds Descant's hooks to Claude Code's user `settings.json` and its server through `claude mcp add --scope user`, recording in `setup.json` what it added; `descant setup --remove` lists, and with `--yes` takes out, exactly what setup added; both refuse while a Claude Code process of the Human's runs
-- acceptance: AC-012 and AC-003 for Claude Code on a temporary configuration directory; setup twice changes nothing the second time; setup and removal interrupted after each change and run again finish the work; an entry of Descant's form that was there before stays after removal; a `descant` server that is not Descant's makes setup refuse the agent; a write to `settings.json` between setup's read and its rename refuses the file; setup's text holds each statement of AC-008; a Claude Code worker started with setup applied runs none of the entries (INV-008)
+- acceptance: AC-012 and AC-003 for Claude Code on a temporary configuration directory; setup twice changes nothing the second time; two setups, and a setup and a removal, started together run one after the other, including when the first is interrupted; setup and removal interrupted after each change and run again finish the work; an entry of Descant's form that was there before stays after removal; a `descant` server that is not Descant's makes setup refuse the agent; a write to `settings.json` between setup's read and its rename refuses the file; setup's text holds each statement of AC-008; a Claude Code worker started with setup applied runs none of the entries (INV-008)
 - reads: design.md#setup-and-removal, design.md#security, ../../research/turn-events-claude-code.md#changes-to-the-humans-agent-home
 - depends: WP-003, WP-004
 - risk: data
@@ -89,7 +96,7 @@ decision 7 words them.
 - acceptance: on recorded Codex hook inputs: completed, interrupted, ended and missing-mark turns as in WP-003; mail during a turn wakes at its end; a failing or slow `codex queue` (a stand-in on `PATH`) is run once and the view says so; the daemon killed just before and just after running it queues no second wake for that session
 - reads: design.md#turns-of-an-attended-session, design.md#waking, ../../research/spike-attended-delivery.md#result
 - depends: WP-005
-- risk: integration
+- risk: contract, integration
 
 ### WP-009 — Setup and removal for Codex, and Codex workers beside it
 
@@ -113,12 +120,12 @@ decision 7 words them.
 - acceptance: AC-006 without the real agents: the item within 60 seconds of the signal; an unrelated event of the same session leaves it open; `PostToolUse` of the same call, the turn's end and the next prompt close it; a daemon restart with a prompt open shows the unknown-state item
 - reads: design.md#attention
 - depends: WP-008, WP-010
-- risk: none
+- risk: contract
 
 ### WP-012 — `health` reports attended sessions' sub-agents and partial setups
 
 - outcome: `health` reports, per agent, whether an attended session can start sub-agents by the agent's own means, and an agent whose setup is partial; the report of sub-agents does not make `health` fail
-- acceptance: AC-011 on temporary agent homes: Claude Code with and without `Agent` and `Task` denied, Codex with and without sub-agents off, pi with none; a partial setup is named with its fix and fails `health`; the `health` answer's new fields are in the committed schema, the protocol version rises with them, and the CLI, the pi extension's generated types and its bundle are updated with it
+- acceptance: AC-011 on temporary agent homes: Claude Code with and without `Agent` and `Task` denied, Codex with and without sub-agents off, pi with none; a partial setup is named with its fix and fails `health`; the `health` answer's new fields are in the committed schema at protocol 3, and the CLI, the pi extension's generated types and its bundle are updated with it
 - reads: design.md#sub-agents-of-attended-sessions, design.md#setup-and-removal, design.md#contracts
 - depends: WP-009, WP-010
 - risk: contract
@@ -128,7 +135,7 @@ decision 7 words them.
 - outcome: tests behind the three `DESCANT_REAL_*` settings drive an interactive session of each agent in a pseudo-terminal, each set up by `descant setup --yes` in temporary homes (Codex started with `--dangerously-bypass-hook-trust`)
 - acceptance: AC-002 (each attended session exchanges mail with a worker of each other agent and is woken while idle); AC-004 and AC-005 for Codex and pi; AC-006 with a real Claude Code and Codex prompt; AC-010 (the Human's session as `council` chair, members on the three agents); AC-009 with a real session; the Human's own agent files unchanged
 - reads: design.md#verification, ../../research/spike-attended-delivery.md
-- depends: WP-007, WP-009, WP-011
+- depends: WP-007, WP-009, WP-011, WP-012
 - risk: integration
 
 ### WP-014 — Exit suite for this feature
