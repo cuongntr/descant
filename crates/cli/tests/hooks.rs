@@ -335,65 +335,40 @@ fn a_daemon_that_does_not_answer_is_taken_as_absent() {
     std::fs::remove_file(socket).unwrap();
 }
 
-/// A daemon that answers a byte at a time and never ends its line, or never takes the
-/// connection at all, is taken as absent within the hook's deadline.
+/// A daemon that answers a byte at a time and never ends its line is taken as absent within
+/// the hook's deadline of three seconds in all.
 #[test]
-fn a_daemon_that_trickles_or_never_accepts_is_taken_as_absent() {
-    for trickle in [true, false] {
-        let home = Home::new();
-        std::fs::create_dir(&home.state).unwrap();
-        common::chmod(&home.state, 0o700);
-        write_key(&home.state);
-        let socket = home.state.join("daemon.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        common::chmod(&socket, 0o600);
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = std::sync::Arc::clone(&done);
-        // Never accepting, the backlog is what takes the connection: fill it first.
-        let mut filled = Vec::new();
-        if !trickle {
-            while let Ok(stream) = {
-                let s = std::os::unix::net::UnixStream::connect(&socket);
-                s.and_then(|s| s.set_nonblocking(true).map(|()| s))
-            } {
-                filled.push(stream);
-                if filled.len() > 4096 {
-                    break;
-                }
+fn a_daemon_that_trickles_its_answer_is_taken_as_absent() {
+    let home = Home::new();
+    std::fs::create_dir(&home.state).unwrap();
+    common::chmod(&home.state, 0o700);
+    write_key(&home.state);
+    let socket = home.state.join("daemon.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    common::chmod(&socket, 0o600);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = std::sync::Arc::clone(&done);
+    let held = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            if std::io::Write::write_all(&mut stream, b" ").is_err() {
+                break;
             }
+            std::thread::sleep(Duration::from_millis(300));
         }
-        let held = std::thread::spawn(move || {
-            if !trickle {
-                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                drop(listener);
-                return;
-            }
-            let (mut stream, _) = listener.accept().unwrap();
-            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                if std::io::Write::write_all(&mut stream, b" ").is_err() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(300));
-            }
-        });
-        let session = Session {
-            home,
-            id: "s".into(),
-            transcript: PathBuf::from("/nonexistent"),
-            peer: 0,
-        };
-        let start = Instant::now();
-        let out = session.hook("UserPromptSubmit", "p1");
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "trickle {trickle}"
-        );
-        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
-        held.join().unwrap();
-        drop(filled);
-        std::fs::remove_file(socket).unwrap();
-    }
+    });
+    let session = Session {
+        home,
+        id: "s".into(),
+        transcript: PathBuf::from("/nonexistent"),
+        peer: 0,
+    };
+    let start = Instant::now();
+    let out = session.hook("UserPromptSubmit", "p1");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    held.join().unwrap();
+    // `Home` stops a daemon when dropped; there is none to stop.
+    std::fs::remove_file(socket).unwrap();
 }

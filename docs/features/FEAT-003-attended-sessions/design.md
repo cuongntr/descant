@@ -277,7 +277,10 @@ and after a failed or held wake, and check the count resets once.
 
 Every hook, the server and the extension connect with a timeout of one second and treat any
 failure as Descant being absent: the hook prints nothing and exits 0, so the session goes on as
-an ordinary one (REQ-038, AC-005), and a tool call answers `daemon_unreachable`. No hook writes
+an ordinary one (REQ-038, AC-005), and a tool call answers `daemon_unreachable`. A hook waits at
+most one second for each answer and three seconds in all, connecting included, so no daemon,
+however stuck, holds a session longer; a turn whose answer came too late is not lost, since its
+mark is then not in the transcript. No hook writes
 anything anywhere when the daemon is down. Mail sent meanwhile is refused by the tool, never
 queued.
 
