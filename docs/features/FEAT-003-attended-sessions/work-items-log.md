@@ -375,7 +375,7 @@ ACCEPTANCE:
   FEAT-002's exit suite and WP-007's journey on the released tree — pass — docs/research/exit-suite-feat-002-2026-12-10.md (cli/real_attended_claude_code 2 passed)
            seen failing: the run before at c96a6d2, one pi test, the model calling no tool, also failing at v0.0.1; fixed in 2f0a132
   install check on clean Linux and macOS — pass — install-check jobs on ubuntu-24.04 (containers), ubuntu-24.04-arm, macos-15
-  AC-008's text for Claude Code from the installed binary — pass — tools/install-check.sh reads  from the installed binary and checks every statement, with nothing changed
+  AC-008's text for Claude Code from the installed binary — pass — tools/install-check.sh reads `descant setup` from the installed binary and checks every statement, with nothing changed
   notes say Codex and pi sessions are not attended yet — pass — CHANGELOG.md 0.0.2, the draft release's notes
 OUTSIDE THE PACKAGE: crates/daemon/tests/real_pi.rs asks the pi worker up to five times (FEAT-002's test, made robust to the model); xtask exit no longer overwrites a record of the same day
 DECISIONS: version 0.0.2; the release stays a draft for the owner to publish, as the workflow does
