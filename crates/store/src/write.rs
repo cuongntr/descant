@@ -118,18 +118,29 @@ fn write_turn(conn: &Connection, change: &TurnChange) -> Result<Option<Participa
     Ok(Some(owner))
 }
 
-/// A batch given with a change of attendance must end its turn unfinished because the session
-/// left; a completion, or any other change, is refused.
-pub(crate) fn left_behind(batch: &Batch) -> Result<(), StoreError> {
+/// A batch given with a change of attendance must end, unfinished because the session left, a
+/// turn that change leaves behind: one still open for a session in `leaving`, the sessions that
+/// stop attending. A completion, a batch for any other turn, or one that changes no turn is
+/// refused.
+pub(crate) fn left_behind(
+    conn: &Connection,
+    batch: &Batch,
+    leaving: &[descant_domain::ids::SessionId],
+) -> Result<(), StoreError> {
     use descant_domain::turn::{AbandonCause, UnfinishedReason};
-    match batch.turn() {
-        Some(change)
-            if *change.next()
-                == TurnRow::Unfinished(UnfinishedReason::Abandoned(AbandonCause::SessionLeft)) =>
-        {
-            Ok(())
-        }
-        other => Err(Refused::NotLeftBehind(other.map(TurnChange::turn)).into()),
+    let left = TurnRow::Unfinished(UnfinishedReason::Abandoned(AbandonCause::SessionLeft));
+    let Some(change) = batch.turn() else {
+        return Err(Refused::NotLeftBehind(None).into());
+    };
+    let open = matches!(
+        read::turn_row(conn, change.turn())?,
+        Some((_, TurnRow::Open(_)))
+    );
+    let session = read::turn_session(conn, change.turn())?;
+    if *change.next() == left && open && session.is_some_and(|s| leaving.contains(&s)) {
+        Ok(())
+    } else {
+        Err(Refused::NotLeftBehind(Some(change.turn())).into())
     }
 }
 

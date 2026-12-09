@@ -4,8 +4,10 @@
 mod common;
 
 use common::fixture;
-use descant_domain::batch::{Refused, TurnRow};
-use descant_domain::ids::{AgentTurnId, ClientId, ParticipantKind, SessionId};
+use descant_domain::batch::{Batch, Refused, TurnRow};
+use descant_domain::ids::{
+    AgentTurnId, ClientId, ParticipantId, ParticipantKind, SessionId, TurnId,
+};
 use descant_domain::mail::{Body, MailState};
 use descant_domain::turn::{
     AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement, UnfinishedReason,
@@ -57,6 +59,30 @@ fn a_session_is_registered_open_and_attending_nothing() {
     ));
 }
 
+/// Given `batch`, both `taker` taking `participant` and the end of `ender` are refused as not
+/// ending a turn they leave behind, naming `turn`.
+fn not_left_behind(
+    store: &mut Store,
+    (taker, participant): (SessionId, ParticipantId),
+    ender: SessionId,
+    batch: &Batch,
+    turn: TurnId,
+) {
+    let attend = store
+        .attend(taker, Some(participant), std::slice::from_ref(batch))
+        .map(|_| ());
+    let end = store.end_session(ender, "SessionEnd", std::slice::from_ref(batch));
+    for refused in [attend, end] {
+        assert!(
+            matches!(
+                refused,
+                Err(StoreError::Refused(Refused::NotLeftBehind(Some(t)))) if t == turn
+            ),
+            "{refused:?}"
+        );
+    }
+}
+
 #[test]
 fn a_newer_session_takes_the_participant_and_the_older_ones_turn_ends_with_it() {
     let mut f = fixture();
@@ -101,23 +127,36 @@ fn a_newer_session_takes_the_participant_and_the_older_ones_turn_ends_with_it() 
         panic!("its own prompt completes it")
     };
     let completed = proof.acknowledge(&offered).unwrap();
-    for refused in [
-        f.store
-            .attend(new, Some(f.human), std::slice::from_ref(&completed)),
-        f.store
-            .end_session(old, "SessionEnd", std::slice::from_ref(&completed))
-            .map(|()| None),
-    ] {
-        assert!(matches!(
-            refused,
-            Err(StoreError::Refused(Refused::NotLeftBehind(Some(t)))) if t == id
-        ));
-    }
+    not_left_behind(&mut f.store, (new, f.human), old, &completed, id);
     assert_eq!(
         f.store.offered_in(id).unwrap().len(),
         1,
         "nothing was acknowledged"
     );
+    // Nor ends a turn it does not leave behind: a worker's.
+    f.store
+        .send(&NewMail {
+            team: f.team,
+            sender: f.human,
+            recipient: f.worker,
+            client_id: ClientId::new("c2"),
+            body: Body::new("work"),
+        })
+        .unwrap();
+    let w = f.store.next_turn_id().unwrap();
+    let pending = f.store.pending_for(f.worker).unwrap();
+    let (worker_turn, batch) = OpenTurn::open(w, f.worker, None, &pending).unwrap();
+    f.store.apply(&batch).unwrap();
+    let worker_offered = f.store.offered_in(w).unwrap();
+    let unrelated = worker_turn
+        .abandon(AbandonCause::SessionLeft)
+        .return_batch(&worker_offered)
+        .unwrap();
+    not_left_behind(&mut f.store, (new, f.human), new, &unrelated, w);
+    assert!(matches!(
+        f.store.turn(w).unwrap(),
+        Some((_, TurnRow::Open(_)))
+    ));
     let ended = turn
         .abandon(AbandonCause::SessionLeft)
         .return_batch(&offered)

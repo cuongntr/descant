@@ -242,6 +242,21 @@ fn a_session_leaving_ends_its_turn_unfinished_and_cannot_leave_it_open() {
         Err(Refused::NotLeftBehind(Some(T10)))
     );
     assert_eq!(store, before);
+    // Nor ends a turn it does not leave behind: a worker's.
+    store.record(MailId::new(5), WORKER);
+    let w = TurnId::new(20);
+    let (worker_turn, batch) = OpenTurn::open(w, WORKER, None, &store.pending_for(WORKER)).unwrap();
+    store.apply(&batch).unwrap();
+    let unrelated = worker_turn
+        .abandon(AbandonCause::SessionLeft)
+        .return_batch(&store.offered_in(w))
+        .unwrap();
+    let with_worker = store.clone();
+    assert_eq!(
+        store.attend(S2, Some(HUMAN), &[unrelated, ended.clone()]),
+        Err(Refused::NotLeftBehind(Some(w)))
+    );
+    assert_eq!(store, with_worker);
     store.attend(S2, Some(HUMAN), &[ended]).unwrap();
     assert_eq!(
         store.turns[&T10].1,

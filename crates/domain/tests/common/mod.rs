@@ -114,16 +114,13 @@ impl Store {
         ending: &[Batch],
     ) -> Result<(), Refused> {
         let mut next = self.clone();
+        // The sessions that stop attending: this one, and the one it replaces.
+        let replaced = participant
+            .and_then(|p| self.attended.get(&p).copied())
+            .filter(|other| *other != session);
+        let leaving: Vec<SessionId> = std::iter::once(session).chain(replaced).collect();
         for batch in ending {
-            let left = TurnRow::Unfinished(UnfinishedReason::Abandoned(AbandonCause::SessionLeft));
-            match batch.turn() {
-                Some(change) if *change.next() == left => {}
-                other => {
-                    return Err(Refused::NotLeftBehind(
-                        other.map(descant_domain::batch::TurnChange::turn),
-                    ));
-                }
-            }
+            next.left_behind(batch, &leaving)?;
             next.apply(batch)?;
         }
         next.attended.retain(|_, s| *s != session);
@@ -133,6 +130,22 @@ impl Store {
         next.attendance_holds()?;
         *self = next;
         Ok(())
+    }
+
+    /// `batch` ends, unfinished because the session left, a turn still open for a session in
+    /// `leaving`; as the store's write rule checks it.
+    pub fn left_behind(&self, batch: &Batch, leaving: &[SessionId]) -> Result<(), Refused> {
+        let left = TurnRow::Unfinished(UnfinishedReason::Abandoned(AbandonCause::SessionLeft));
+        let Some(change) = batch.turn() else {
+            return Err(Refused::NotLeftBehind(None));
+        };
+        let open = matches!(self.turns.get(&change.turn()), Some((_, TurnRow::Open(_))));
+        let session = self.turn_sessions.get(&change.turn());
+        if *change.next() == left && open && session.is_some_and(|s| leaving.contains(s)) {
+            Ok(())
+        } else {
+            Err(Refused::NotLeftBehind(Some(change.turn())))
+        }
     }
 
     /// No turn is open for a session that does not attend its participant.

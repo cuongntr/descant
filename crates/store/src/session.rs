@@ -2,8 +2,9 @@
 //! attends, and their end. A change of attendance is one transaction with the batches that end
 //! the turns it leaves behind, and is refused if any turn stays open for a session that no
 //! longer attends its participant ([`Refused::OpenTurnLeft`](descant_domain::batch::Refused)).
-//! Each of those batches must end its turn unfinished because the session left: a takeover or
-//! a session's end never completes the turn it leaves behind (`Refused::NotLeftBehind`).
+//! Each of those batches must end, unfinished because the session left, a turn still open for
+//! a session that stops attending: a takeover or a session's end never completes the turn it
+//! leaves behind, nor ends any other (`Refused::NotLeftBehind`).
 
 use descant_domain::batch::Batch;
 use descant_domain::ids::{ParticipantId, ParticipantKind, SessionId};
@@ -108,14 +109,15 @@ impl Store {
                 return Err(StoreError::TeamClosed);
             }
         }
-        for batch in ending {
-            write::left_behind(batch)?;
-            write::apply(&tx, batch)?;
-        }
         let replaced = match participant {
             Some(p) => read::attended_by(&tx, p)?.filter(|other| *other != session),
             None => None,
         };
+        let leaving: Vec<SessionId> = std::iter::once(session).chain(replaced).collect();
+        for batch in ending {
+            write::left_behind(&tx, batch, &leaving)?;
+            write::apply(&tx, batch)?;
+        }
         let s = sql(session.get())?;
         tx.execute(
             "UPDATE participant SET attended_by = NULL WHERE attended_by = ?1",
@@ -149,7 +151,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         open_session(&tx, session)?;
         for batch in ending {
-            write::left_behind(batch)?;
+            write::left_behind(&tx, batch, &[session])?;
             write::apply(&tx, batch)?;
         }
         let s = sql(session.get())?;

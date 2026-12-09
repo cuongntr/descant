@@ -38,13 +38,7 @@ enum Op {
     },
     /// Session 1 or 2 attends the Human's participant (`take`) or leaves what it attends,
     /// ending the turn left behind when `end_turn`.
-    Attend {
-        session: u64,
-        take: bool,
-        end_turn: bool,
-        /// The turns left behind are given completed instead, which must be refused.
-        complete: bool,
-    },
+    Attend(Attend),
     Bind {
         turn: usize,
         unbound: bool,
@@ -57,6 +51,26 @@ enum Op {
         other_worker: bool,
         other_session: bool,
     },
+}
+
+/// Session 1 or 2 attends the Human's participant (`take`) or leaves what it attends, ending
+/// the turns left behind when `end_turn`.
+#[derive(Debug, Clone, Copy)]
+struct Attend {
+    session: u64,
+    take: bool,
+    end_turn: bool,
+    forged: Option<Ending>,
+}
+
+/// A forged ending given with a change of attendance, which must be refused.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    /// The turns left behind are given completed instead.
+    Completed,
+    /// An open turn this change does not leave behind (a worker's, or another session's) is also
+    /// given, ended as if left behind.
+    Unrelated,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -115,17 +129,23 @@ fn op() -> impl Strategy<Value = Op> {
             forge,
             session,
         });
+    let forged = prop::option::weighted(
+        0.4,
+        prop_oneof![3 => Just(Ending::Completed), 2 => Just(Ending::Unrelated)],
+    );
     let attend = (
         1..=2u64,
         prop::bool::weighted(0.7),
         prop::bool::weighted(0.6),
-        prop::bool::weighted(0.25),
+        forged,
     )
-        .prop_map(|(session, take, end_turn, complete)| Op::Attend {
-            session,
-            take,
-            end_turn,
-            complete,
+        .prop_map(|(session, take, end_turn, forged)| {
+            Op::Attend(Attend {
+                session,
+                take,
+                end_turn,
+                forged,
+            })
         });
     let bind = (0..8usize, prop::bool::weighted(0.2))
         .prop_map(|(turn, unbound)| Op::Bind { turn, unbound });
@@ -334,12 +354,7 @@ impl Pair {
                     self.both(&batch);
                 }
             }
-            Op::Attend {
-                session,
-                take,
-                end_turn,
-                complete,
-            } => self.attend_op(SessionId::new(*session), *take, *end_turn, *complete),
+            Op::Attend(op) => self.attend_op(*op),
             Op::Bind { turn, unbound } => {
                 let Some(mut open) = self.restore(*turn, *unbound) else {
                     return;
@@ -365,13 +380,40 @@ impl Pair {
     /// `session` takes the Human's participant (`take`) or leaves; with `end_turn`, the turns
     /// this leaves behind end in the same change: the session's own, and, when it takes the
     /// participant, the open turn of the session it replaces.
-    fn attend_op(&mut self, session: SessionId, take: bool, end_turn: bool, complete: bool) {
+    fn attend_op(&mut self, op: Attend) {
+        let Attend {
+            session,
+            take,
+            end_turn,
+            forged,
+        } = op;
+        let complete = matches!(forged, Some(Ending::Completed));
+        let unrelated = matches!(forged, Some(Ending::Unrelated));
+        let session = SessionId::new(session);
         let mut ending = Vec::new();
+        let leaves = |model: &model::Store, id: TurnId| {
+            model
+                .turn_sessions
+                .get(&id)
+                .is_some_and(|s| *s == session || (take && model.attended.get(&HUMAN) == Some(s)))
+        };
+        if unrelated {
+            let other = self.model.turns.iter().find_map(|(id, (_, row))| {
+                (matches!(row, TurnRow::Open(_)) && !leaves(&self.model, *id)).then_some(*id)
+            });
+            if let Some(id) = other {
+                let open = self.model.open_turn(id);
+                let offered = self.model.offered_in(id);
+                ending.push(
+                    open.abandon(AbandonCause::SessionLeft)
+                        .return_batch(&offered)
+                        .unwrap(),
+                );
+            }
+        }
         if end_turn {
-            for (id, s) in self.model.turn_sessions.clone() {
-                let replaced = take && self.model.attended.get(&HUMAN) == Some(&s);
-                if (s == session || replaced) && matches!(self.model.turns[&id].1, TurnRow::Open(_))
-                {
+            for id in self.model.turn_sessions.keys().copied().collect::<Vec<_>>() {
+                if leaves(&self.model, id) && matches!(self.model.turns[&id].1, TurnRow::Open(_)) {
                     let open = self.model.open_turn(id);
                     let offered = self.model.offered_in(id);
                     // With `complete`, the turn is given completed instead: a forgery.
