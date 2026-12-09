@@ -156,8 +156,13 @@ fn a_call_needs_the_humans_credential_and_one_of_its_teams() {
         "{answer}"
     );
     // The CLI without the credential file.
-    std::fs::remove_file(home.state.join("human.credential")).unwrap();
+    let file = home.state.join("human.credential");
+    let credential = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
     assert!(send(Some("lead-peer")).contains("not_registered"));
+    // Put back, so that the daemon can be stopped as the Human when the test ends.
+    std::fs::write(&file, credential).unwrap();
+    common::chmod(&file, 0o600);
 }
 
 /// The founder's row of the design's table ("Shipped scores"), written out again here: from the
