@@ -346,3 +346,21 @@ EVIDENCE: the WP-006 evidence block, plus the tests added in the check rounds: t
 CHECK: three Codex rounds; round 3's finding fixed in the package by the owner's choice, without a fourth round
 NOT ADOPTED: none
 ```
+
+```text
+ITEM: FEAT-003/WP-007
+RESULT: ready to accept
+COMMIT: 0f36f2e (with 22a07ad, the pseudo-terminal)
+TREE: 559a39a03d1efde9f12727e56cbfbd80d749a275
+VERIFIED: full — cargo xtask verify — pass; real — DESCANT_REAL_CLAUDE_TOKEN_FILE=… cargo test -p descant-cli --test real_attended_claude_code real_ — pass, 70 s, Claude Code 2.1.339, haiku
+ACCEPTANCE:
+  AC-001 — pass — first_team: found, start and send typed in the session, from a state directory with no daemon; the worker's reply woke the idle session (Stop hook feedback holding PONG-7) and its turn acknowledged it
+           seen failing: run 2, before the check was fixed (the wake itself worked)
+  AC-004 (Claude Code) — pass — interrupted_by_the_next_prompt: offered mail stays unacknowledged after Escape and is given again (given_again in the transcript) and acknowledged by the next completed turn; closed_mid_turn: the session's process closed with mail offered leaves it unacknowledged, and a new session that attends the team acknowledges it
+  AC-005 (Claude Code) — pass — with_the_daemon_stopped: a new session's turn completes; the team tool's answer is daemon_unreachable
+  the Human's files — pass — ~/.claude/settings.json byte for byte; ~/.claude.json names neither the server nor the test's directories (the Human's running sessions rewrite it, so it is not compared byte for byte)
+OUTSIDE THE PACKAGE: none
+DECISIONS: Claude Code strips CLAUDE_CODE_OAUTH_TOKEN from its MCP servers' environment, so the daemon found starts and its workers have no token: a claude on PATH reads the token file and runs the real one, standing in for the person's login in their Claude Code home; permission mode set to default so a Write holds a turn at its prompt; the auto-updater off in the test's home
+NOT DONE: the criteria in cargo xtask exit (the package that adds FEAT-003 to it)
+RISK ACCEPTED: none; independent check not required for risk integration
+```

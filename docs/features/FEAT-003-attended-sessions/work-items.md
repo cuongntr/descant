@@ -16,7 +16,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-004 | done | 12621c5 on tree ab8617c86f71da0bcfb4c02317b5c7e1dbb54b51: cargo xtask verify passed; tests in crates/cli/tests/attended_mcp.rs and mcp.rs, pi extension test; three check rounds, the last finding fixed by the owner's choice |
 | WP-005 | done | a2313c7 on tree 548687790434f3fb679a0b796ce92ed65266f343: cargo xtask verify passed; cli tests/waking.rs (9), daemon waking unit tests, domain waiting test; three check rounds, the last fixed by the owner's choice |
 | WP-006 | done | done — d56b34a — full verification pass at tree e873214d1091bb4ee073954a5941f9f3d21f8bb0 — check: three Codex rounds, round 3 fixed by the owner's choice |
-| WP-007 | todo |  |
+| WP-007 | done | done — 0f36f2e — full verification and the real test pass at tree 559a39a03d1efde9f12727e56cbfbd80d749a275 — check: not required (integration) |
 | WP-008 | todo |  |
 | WP-009 | todo |  |
 | WP-010 | todo |  |
