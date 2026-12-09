@@ -512,6 +512,7 @@ dependencies = [
  "descant-protocol",
  "descant-score",
  "descant-tui",
+ "rustix",
  "serde_json",
  "tempfile",
 ]

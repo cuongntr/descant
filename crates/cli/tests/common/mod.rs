@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod mcp;
+pub mod pty;
 pub mod session;
 
 use std::io::{BufRead, BufReader, Write};
