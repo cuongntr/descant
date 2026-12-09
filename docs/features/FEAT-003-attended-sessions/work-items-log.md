@@ -140,3 +140,71 @@ OWNER DECISION: round-3 finding 1 (3 s in all vs the design's one-second connect
 ACCEPTANCE: as in the handing-back block above, all pass
 RISK ACCEPTED: none
 ```
+
+```text
+ITEM: FEAT-003/WP-004
+RESULT: ready for the independent check (risk auth, contract)
+COMMIT: 9f1bbbf
+TREE: 1c97dc43d4b31f7d9050b2d2797618d25113835c
+VERIFIED: full — cargo xtask verify — pass on this tree (pi extension regenerated, rebuilt and tested; offline PASSED)
+ACCEPTANCE:
+  the same tool names, parameters and refusal codes for Claude Code's and Codex's identification (REQ-006) — pass — cli tests/attended_mcp.rs both_agents_sessions_have_the_same_tools_and_refusals (tools/list compared whole; not_a_member, closed and unknown team, unknown score; unknown_role and unknown_recipient while attending)
+           seen failing: n/a, new
+  team from a session attending nothing lists the Human's open teams — pass — same test (a closed team left out); SessionState.open_teams
+           seen failing: n/a, new
+  found with no daemon founds the team in the session's directory and the session attends it, Claude Code (hooks before any daemon, registered by its process, its id at its next hook) and Codex — pass — a_claude_code_session_founds_a_team_with_no_daemon_running (SessionStart hook with no daemon, then found; a worker started from the session runs in the session's directory; a later hook call with id and the same claude process attends the team), a_codex_session_founds_a_team_with_no_daemon_running (`sessionId` and `x-codex-turn-metadata.session_id`)
+           seen failing: both failed while the started daemon took the environment's state directory instead of the server's --state-dir
+  every other tool with no daemon answers daemon_unreachable — pass — both found tests check team, send, start, attend first and that no daemon socket appeared
+           seen failing: n/a
+  first-call registration with the key and a live parent of the agent; no key, wrong key, parent not of that agent are not_registered — pass — a_session_is_registered_only_with_the_key_and_its_agents_process (parent the test process, parent a script `claudette`, a wrong key naming the claude process, no key file; then both register, as sessions 1 and 2 only); daemon tests/sessions.rs and supervisor a_process_names_its_program_while_it_runs
+           seen failing: n/a, new
+  a worker's server lists exactly team, send, start, and the pi worker with the rebuilt extension, against a list written in the test — pass — cli tests/mcp.rs a_worker_answers_the_human_through_its_tools; adapters/pi/test/extension.test.ts "the tools are the schema's" (["send","start","team"] sorted)
+           seen failing: the pi assertion failed once on order, corrected to compare sorted names
+OUTSIDE THE PACKAGE: supervisor program_of (Linux comm, macOS pbi_name); cli tests: the Mcp helper moved to tests/common/mcp.rs; a separate commit fixed a FEAT-002 test that left a daemon running after each suite (teams.rs put the Human's credential back)
+DECISIONS: x-tools stays the worker set and x-attended-tools is new, so the pi extension's worker tools do not change; the Codex session id is read from `_meta.sessionId` or `_meta.x-codex-turn-metadata.session_id`; `team` from a session registers first and answers the SessionState when it attends nothing; `descant daemon start`'s messages go to stderr when started by the attended server; the daemon child is given DESCANT_STATE_DIR explicitly
+NOT DONE: none
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-003/WP-004
+CHECK: SEND BACK
+ROUND: 1 of 3
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: 1c97dc43d4b31f7d9050b2d2797618d25113835c, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/mcp/src/lib.rs:172 — found started the daemon before checking the score, unlike `descant team found` — fixed in 6e0ab1a, with a test that fails without it | crates/mcp/src/lib.rs:145 — any client can name a Codex session in `_meta`; non-string ids fell back to Claude Code — malformed ids now not_registered (6e0ab1a); the rest not adopted: design decision 3 and Security make the registration key the authority, readable by any process of the Human's, so a caller with the key is the Human and naming another of the Human's sessions gives it nothing the key does not | crates/daemon/src/sessions.rs:149 — a process is taken for Claude Code by its name, which a process can set — not adopted for the same reason: the design names the session by "the `claude` process", and a stronger proof of the program is a requirement the design does not make
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-004
+CHECK: SEND BACK
+ROUND: 2 of 3
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: ab30f706f649c2514c885a3357a0bd5ca8aee89c, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/mcp/src/lib.rs:208 — attended calls waited 30 s for a daemon, the design says connect within one second — fixed in ed23d80: connect and hello within 1 s, then the usual time for the call (a `start` runs the agent); found's probe within 1 s too | crates/mcp/src/lib.rs:213 — `team`'s registering call mapped a dropped connection to no refusal code — fixed: daemon_unreachable as every call | crates/cli/src/main.rs:226 — the environment was read before `--state-dir`, so the server exited with no HOME — fixed; three tests, each seen failing on the previous tree
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-004
+CHECK: SEND BACK
+ROUND: 3 of 3 (round 1: found started the daemon before checking the score, malformed _meta ids; round 2: 30 s wait for the daemon, team's registering call without daemon_unreachable, --state-dir after the environment; all fixed)
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: f7b9f8e5074ab36da0c8095590b5dba1216b603b, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/cli/src/daemon.rs:99 — after found takes an unanswering daemon as absent and starts a child, the start's loop waited 30 s for hello, so a daemon holding the state lock but not answering stalled found 30 s — the owner chose to fix it in this package: fixed in 12621c5, test found_does_not_wait_on_a_daemon_that_does_not_answer (seen failing at 32 s without it)
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-004
+CLOSED: 12621c5 (series 9f1bbbf, 6e0ab1a, ed23d80, 12621c5)
+TREE: ab8617c86f71da0bcfb4c02317b5c7e1dbb54b51
+VERIFIED: full — cargo xtask verify — pass on this tree
+EVIDENCE: the WP-004 evidence block, plus the tests added in the check rounds: a score with findings starts no daemon; malformed _meta ids; a daemon that does not answer, one that stops after hello, --state-dir with no environment, found against a daemon holding the state
+CHECK: three Codex rounds; round 3's finding fixed in the package by the owner's choice, without a fourth round
+NOT ADOPTED: round 1's two findings on forged identity (_meta, a process named claude): the design's key is the authority (decision 3, Security)
+```

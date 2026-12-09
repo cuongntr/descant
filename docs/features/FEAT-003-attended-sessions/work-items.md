@@ -13,7 +13,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-001 | done | done — 39e621f — full verification pass at tree 2060aa18 — check: PASS by Codex GPT-6 (round 4) |
 | WP-002 | done | 31a1b45, tree 29a110ab, cargo xtask verify pass; owner fixed the round-3 finding in the package |
 | WP-003 | done | a8587c1, tree 7d0e6642, cargo xtask verify pass; owner decided the round-3 findings |
-| WP-004 | doing |  |
+| WP-004 | done | 12621c5 on tree ab8617c86f71da0bcfb4c02317b5c7e1dbb54b51: cargo xtask verify passed; tests in crates/cli/tests/attended_mcp.rs and mcp.rs, pi extension test; three check rounds, the last finding fixed by the owner's choice |
 | WP-005 | todo |  |
 | WP-006 | todo |  |
 | WP-007 | todo |  |
