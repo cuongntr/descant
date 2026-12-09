@@ -325,3 +325,24 @@ RAN: read the diff; no reruns
 FINDINGS: crates/attended/src/setup.rs:643 — removal dropped a group with a `matcher` whose last hook was Descant's — fixed: only a group of setup's form (its list alone) goes (removal_keeps_the_humans_group_around_an_entry) | setup.rs:1006 — a listing with no setup.lock yet could see a first setup half done — fixed: a listing that finds the lock file appeared after its reads lists again under the lock (a_listing_overtaken_by_a_first_setup_lists_again) | setup.rs:228 — `claude mcp remove` ran without checking the server again — fixed: the server is read again just before `claude mcp add` and `remove`, and a change refuses (a_server_changed_while_setup_runs_is_left_alone) | setup.rs:310 — the listing omitted backups when entries were there — fixed: each backup not yet made is listed (entries_all_there_before_setup_are_backed_up_and_listed)
 CAUSE: code-error
 ```
+
+```text
+ITEM: FEAT-003/WP-006
+CHECK: SEND BACK
+ROUND: 3 of 3 (round 1: five findings, fixed in 0afdb2c; round 2: a Human's group, a first-run listing, the server checked again, backups listed — fixed in 6434765)
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: ba524f910a84a0618999fe706ece6db740b47ff1, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/attended/src/setup.rs:147 — a listing looked for setup.lock before reading the backups and the key, so a first setup ending meanwhile could make it mix two states — the owner chose to fix it in this package, without a fourth round: fixed in d56b34a, a listing with no lock file is made into a buffer and made again under the lock if the lock file appeared by its end (a_whole_listing_overtaken_by_a_first_setup_is_made_again)
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-006
+CLOSED: d56b34a (series d75d9e0, 0afdb2c, 6434765, d56b34a)
+TREE: e873214d1091bb4ee073954a5941f9f3d21f8bb0
+VERIFIED: full — cargo xtask verify — pass on this tree
+EVIDENCE: the WP-006 evidence block, plus the tests added in the check rounds: the Human's empty containers and files, recognition by agent and event, backups when every entry was there, removal's listing as found, listings under the lock, a Human's group with a matcher, the server checked again before claude's writer, a listing overtaken by a first setup
+CHECK: three Codex rounds; round 3's finding fixed in the package by the owner's choice, without a fourth round
+NOT ADOPTED: none
+```
