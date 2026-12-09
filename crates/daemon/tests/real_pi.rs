@@ -437,8 +437,9 @@ fn a_real_pi_worker_completes_a_turn_and_runs_none_of_the_humans_configuration()
 
 /// AC-024 for pi: a worker whose role refuses permissions is asked to create a file; no file
 /// appears, the refusal is in the team's record and its turn completes. A model may decline by
-/// itself and call no tool, so it is asked again, up to three times, until it calls one; no
-/// turn may create the file. A worker whose role allows them creates it.
+/// itself and call no tool, so it is asked again, up to five times, until it calls one; no
+/// turn may create the file. A worker whose role allows them creates it, asked again the same
+/// way while it replies without calling the tool.
 #[test]
 fn a_real_pi_worker_creates_a_file_only_when_its_role_allows_it() {
     let Some(real) = Real::new("a_real_pi_worker_creates_a_file") else {
@@ -455,13 +456,13 @@ fn a_real_pi_worker_creates_a_file_only_when_its_role_allows_it() {
     };
     let refuser = human.start(&mut c, "refuser");
     let allower = human.start(&mut c, "allower");
-    let allowed_mail = human.send(&mut c, allower, "allow", &ask("allowed.txt"));
+    let allowed_mail = human.send(&mut c, allower, "allow-1", &ask("allowed.txt"));
     let was_refused = || {
         real.records(RecordKind::PermissionDenied)
             .iter()
             .any(|d| d.contains("which was refused"))
     };
-    for attempt in 1..=3 {
+    for attempt in 1..=5 {
         let mail = human.send(&mut c, refuser, &attempt.to_string(), &ask("refused.txt"));
         assert_eq!(real.wait_acknowledged(mail).get(), refuser);
         assert!(!real.project.join("refused.txt").exists());
@@ -480,6 +481,18 @@ fn a_real_pi_worker_creates_a_file_only_when_its_role_allows_it() {
         "{answers:?}"
     );
     assert_eq!(real.wait_acknowledged(allowed_mail).get(), allower);
+    for attempt in 2..=5 {
+        if real.project.join("allowed.txt").exists() {
+            break;
+        }
+        let mail = human.send(
+            &mut c,
+            allower,
+            &format!("allow-{attempt}"),
+            &ask("allowed.txt"),
+        );
+        assert_eq!(real.wait_acknowledged(mail).get(), allower);
+    }
     assert!(real.project.join("allowed.txt").exists());
     drop(c);
     drop(daemon);
