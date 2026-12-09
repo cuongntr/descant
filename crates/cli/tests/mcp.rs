@@ -327,12 +327,21 @@ fn a_worker_started_after_the_binary_is_replaced_can_run_its_tools() {
     std::fs::copy(env!("CARGO_BIN_EXE_descant"), &installed).unwrap();
     let args = top.join("args");
     recording_claude(&home, &args);
-    let started = Command::new(&installed)
-        .args(["daemon", "start"])
-        .env("DESCANT_STATE_DIR", &home.state)
-        .env("PATH", home.path())
-        .output()
-        .unwrap();
+    // A file copied a moment ago may still be open for writing in a process another test forked
+    // meanwhile, and cannot be run until that one has run its own program.
+    let started = loop {
+        match Command::new(&installed)
+            .args(["daemon", "start"])
+            .env("DESCANT_STATE_DIR", &home.state)
+            .env("PATH", home.path())
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            started => break started.unwrap(),
+        }
+    };
     assert!(started.status.success(), "{}", common::stderr(&started));
     let fresh = install.join("descant.new");
     std::fs::copy(env!("CARGO_BIN_EXE_descant"), &fresh).unwrap();

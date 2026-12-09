@@ -245,6 +245,17 @@ fn a_codex_session_founds_a_team_with_no_daemon_running() {
     assert_eq!(mcp.tools(), ATTENDED);
     unreachable_without_found(&mut mcp, &home);
 
+    // A score with findings founds nothing and starts no daemon, as from the CLI.
+    std::fs::write(work.join("bad.toml"), "[score]\nname = 1\n").unwrap();
+    let refused = mcp
+        .call("found", &json!({"score": "bad.toml"}))
+        .unwrap_err();
+    assert!(
+        refused["message"].as_str().unwrap().contains("finding"),
+        "{refused}"
+    );
+    assert!(!home.state.join("daemon.sock").exists());
+
     let founded = mcp.call("found", &json!({"score": "lead-peer"})).unwrap();
     assert_eq!(founded["team"], "lead-peer", "{founded}");
     started_here(&home);
@@ -361,6 +372,16 @@ fn a_session_is_registered_only_with_the_key_and_its_agents_process() {
 
     // The key read at each call: written again, both register at their next call.
     write_key(&home.state, KEY);
+    // A `_meta` that names a session by something not an id names none.
+    for meta in [
+        json!({"sessionId": ""}),
+        json!({"sessionId": 7}),
+        json!({"x-codex-turn-metadata": {"session_id": null}}),
+    ] {
+        codex.meta = meta;
+        assert_eq!(codex.refused("team", &json!({})), "not_registered");
+    }
+    codex.meta = json!({"sessionId": CODEX_SESSION});
     let state = claude.call("team", &json!({})).unwrap();
     assert_eq!(state["open_teams"], json!(["lead-peer"]), "{state}");
     let codex_state = codex.call("team", &json!({})).unwrap();
@@ -369,7 +390,8 @@ fn a_session_is_registered_only_with_the_key_and_its_agents_process() {
         json!(["lead-peer"]),
         "{codex_state}"
     );
-    // The two sessions are the first and the second the daemon registered.
+    // The two sessions are the first and the second the daemon registered: no refused call
+    // registered one.
     let mut sessions = [&state["session"], &codex_state["session"]].map(|s| s.as_u64().unwrap());
     sessions.sort_unstable();
     assert_eq!(sessions, [1, 2]);

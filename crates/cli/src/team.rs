@@ -83,7 +83,18 @@ pub(crate) struct Founding;
 
 impl descant_mcp::Founding for Founding {
     fn read_score(&self, score: &str) -> Result<(String, String), String> {
-        read(score)
+        let (name, text) = read(score)?;
+        // Checked here first, as `descant team found` checks it: a score with findings founds
+        // nothing and starts no daemon.
+        if let Err(findings) = descant_score::check(&text) {
+            let said: Vec<String> = findings.iter().map(|f| format!("{score}:{f}")).collect();
+            return Err(format!(
+                "score `{score}` has {} finding(s):\n{}",
+                findings.len(),
+                said.join("\n")
+            ));
+        }
+        Ok((name, text))
     }
 
     fn start_daemon(&self, state: &StateDir) -> Result<(), String> {

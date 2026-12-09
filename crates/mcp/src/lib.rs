@@ -90,7 +90,7 @@ impl Daemon for Connected {
 /// score as `descant team found` does, and starting the daemon, which only `found` does.
 pub trait Founding {
     /// The score `score` names, a shipped score's name or a score file's path: its name and
-    /// text.
+    /// text, once checked.
     ///
     /// # Errors
     ///
@@ -142,10 +142,20 @@ impl<'a> Attended<'a> {
                       `descant setup` sets it up"
                 .to_owned(),
         })?;
-        let codex = meta
+        let codex = match meta
             .get("sessionId")
             .or_else(|| meta.get("x-codex-turn-metadata")?.get("session_id"))
-            .and_then(Value::as_str);
+        {
+            None => None,
+            Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
+            // Named, but not by an id: no session, rather than Claude Code's by the parent.
+            Some(_) => {
+                return Err(ToolError {
+                    refusal: Some(Refusal::NotRegistered),
+                    message: "the call's `_meta` names its session by no id".to_owned(),
+                });
+            }
+        };
         let caller = match codex {
             Some(id) => SessionCaller {
                 key: Credential::new(&key),
