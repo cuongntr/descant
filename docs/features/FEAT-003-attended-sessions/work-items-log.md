@@ -364,3 +364,21 @@ DECISIONS: Claude Code strips CLAUDE_CODE_OAUTH_TOKEN from its MCP servers' envi
 NOT DONE: the criteria in cargo xtask exit (the package that adds FEAT-003 to it)
 RISK ACCEPTED: none; independent check not required for risk integration
 ```
+
+```text
+ITEM: FEAT-003/WP-015
+RESULT: ready to accept
+COMMIT: 50d47c9 (tag v0.0.2 at 99519ae)
+TREE: 712371001aec65b06a2dac54854ea11164f3acce
+VERIFIED: full — cargo xtask exit (verify, then every target with the real Claude Code 2.1.339, Codex 0.163.0, pi 1.8.0) — pass at 2f0a132, tree 2190bc77; release run 48360497748 — pass
+ACCEPTANCE:
+  FEAT-002's exit suite and WP-007's journey on the released tree — pass — docs/research/exit-suite-feat-002-2026-12-10.md (cli/real_attended_claude_code 2 passed)
+           seen failing: the run before at c96a6d2, one pi test, the model calling no tool, also failing at v0.0.1; fixed in 2f0a132
+  install check on clean Linux and macOS — pass — install-check jobs on ubuntu-24.04 (containers), ubuntu-24.04-arm, macos-15
+  AC-008's text for Claude Code from the installed binary — pass — tools/install-check.sh reads  from the installed binary and checks every statement, with nothing changed
+  notes say Codex and pi sessions are not attended yet — pass — CHANGELOG.md 0.0.2, the draft release's notes
+OUTSIDE THE PACKAGE: crates/daemon/tests/real_pi.rs asks the pi worker up to five times (FEAT-002's test, made robust to the model); xtask exit no longer overwrites a record of the same day
+DECISIONS: version 0.0.2; the release stays a draft for the owner to publish, as the workflow does
+NOT DONE: publishing the draft release (the owner's)
+RISK ACCEPTED: none
+```

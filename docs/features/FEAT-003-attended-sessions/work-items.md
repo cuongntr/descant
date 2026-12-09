@@ -23,4 +23,4 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-012 | todo |  |
 | WP-013 | todo |  |
 | WP-014 | todo |  |
-| WP-015 | doing |  |
+| WP-015 | done | done — v0.0.2 at 99519ae — exit suite with real agents pass, release run 48360497748 install check pass on three platforms — draft for the owner to publish |
