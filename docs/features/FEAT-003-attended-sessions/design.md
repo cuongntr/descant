@@ -1,9 +1,10 @@
 ---
 type: design
-status: draft
+status: active
 owner: Repository owner
 summary: An attended session takes the Human's seat in one team, gets mail only at the start of its own turns through hooks or the pi extension, and is woken while idle; setup installs it.
 feature: FEAT-003
+review: FAIL by Codex (GPT-6, third independent review) at 439416c; findings fixed in d41c46d, not reviewed again; accepted by the owner on 2026-12-09
 ---
 
 # FEAT-003 — Attended sessions — Design
@@ -15,12 +16,13 @@ the [spike](../../research/spike-attended-sessions.md) and the turn-event notes
 [pi](../../research/turn-events-pi.md)), and the [spike on attended delivery](../../research/spike-attended-delivery.md),
 which observed at the tested versions every behaviour this design relies on.
 
-## Decisions needed from the owner
+## Decisions
 
-The owner agreed to decisions 1 to 4 on 2026-12-09 and had the spike of decision 5 run before
-the plan; its results are in this design. Decisions 6 and 7 came from the design's first
-independent review; the second review's findings changed no decision. Accepting the design puts D-009 and D-010 in force and makes the changes of
-decision 7.
+Decided by the owner on 2026-12-09: decisions 1 to 4 as recommended, the spike of decision 5
+before the plan, and decisions 6 and 7, which came from the design's independent reviews, as
+recommended. The owner also accepted that setup refuses an agent while it runs. With this
+design accepted, D-009 and D-010 are in force, and D-004, INV-008 and the product PRD's journey
+"Start a first team" read as decisions 6 and 7 word them.
 
 1. **An attended session takes the Human's seat in a team (proposed D-009).** The Human already
    has one participant in each team it founds. A session that founds or attends a team acts as

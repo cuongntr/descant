@@ -168,7 +168,9 @@ The Human installs Descant and runs setup, which lists exactly what it would cha
 detected coding agent's configuration and changes nothing until confirmed. From an ordinary
 session in their usual agent, the Human founds a team from a shipped score. Descant starts the
 workers the score allows, each on the agent and model the Human's configuration names for its
-role. The session can now message its team, and replies wake it.
+role. The session can now message its team, and replies wake it: a pi or Codex session whenever
+it is idle; a Claude Code session within the hours after its last turn that the tested version
+allows, after which mail waits for the person's next prompt.
 
 ### Run a conversation-only team
 
