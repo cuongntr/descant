@@ -62,21 +62,7 @@ impl Store {
     /// [`StoreError::Database`], also when an open session of the agent has this session id or
     /// the values break the table's checks.
     pub fn register_session(&mut self, new: &NewSession<'_>) -> Result<SessionId, StoreError> {
-        self.conn.execute(
-            "INSERT INTO session (agent, agent_session, pid, pid_start, pid_boot, directory,
-                                  codex_home, registered_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch())",
-            (
-                new.agent,
-                new.agent_session,
-                new.process.map(|p| p.pid),
-                new.process.map(|p| sql(p.start)).transpose()?,
-                new.process.map(|p| format!("{:032x}", p.boot)),
-                new.directory,
-                new.codex_home,
-            ),
-        )?;
-        Ok(SessionId::new(codec::id(self.conn.last_insert_rowid())?))
+        insert(&self.conn, new)
     }
 
     /// Makes `session` attend `participant`, a Human's participant, or nothing. In one
@@ -100,94 +86,39 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        open_session(&tx, session)?;
-        if let Some(p) = participant {
-            if !matches!(
-                read::participant_of(&tx, p)?,
-                Some((_, ParticipantKind::Human))
-            ) {
-                return Err(StoreError::NotHuman(p));
-            }
-            if team_closed(&tx, p)? {
-                return Err(StoreError::TeamClosed);
-            }
-        }
-        let replaced = match participant {
-            Some(p) => read::attended_by(&tx, p)?.filter(|other| *other != session),
-            None => None,
-        };
-        // The sessions that stop attending something: this one, unless it attends `participant`
-        // already, and the one it replaces.
-        let current: Option<i64> = tx
-            .prepare_cached("SELECT id FROM participant WHERE attended_by = ?1")?
-            .query_row([sql(session.get())?], |row| row.get(0))
-            .optional()?;
-        let current = current.map(codec::id).transpose()?.map(ParticipantId::new);
-        let moves = current.is_some() && current != participant;
-        let leaving: Vec<SessionId> = moves
-            .then_some(session)
-            .into_iter()
-            .chain(replaced)
-            .collect();
-        for batch in ending {
-            write::left_behind(&tx, batch, &leaving)?;
-            write::apply(&tx, batch)?;
-        }
-        let s = sql(session.get())?;
-        let agent = agent_of(&tx, session)?;
-        if moves && let Some(left) = current {
-            let why = if participant.is_some() {
-                "it attends another team"
-            } else {
-                "it left"
-            };
-            record(
-                &tx,
-                left,
-                &format!(
-                    "session {} ({agent}) stopped attending: {why}",
-                    session.get()
-                ),
-            )?;
-        }
-        tx.execute(
-            "UPDATE participant SET attended_by = NULL WHERE attended_by = ?1",
-            [s],
-        )?;
-        if let Some(p) = participant {
-            if let Some(other) = replaced {
-                let team = team_of(&tx, p)?;
-                tx.execute(
-                    "UPDATE session SET replaced_in = ?2 WHERE id = ?1",
-                    (sql(other.get())?, sql(team.get())?),
-                )?;
-                let theirs = agent_of(&tx, other)?;
-                record(
-                    &tx,
-                    p,
-                    &format!(
-                        "session {} ({theirs}) was replaced by session {} ({agent})",
-                        other.get(),
-                        session.get()
-                    ),
-                )?;
-            }
-            tx.execute(
-                "UPDATE participant SET attended_by = ?2 WHERE id = ?1",
-                (sql(p.get())?, s),
-            )?;
-            if current != participant {
-                record(
-                    &tx,
-                    p,
-                    &format!("session {} ({agent}) attends", session.get()),
-                )?;
-            }
-        }
-        tx.execute("UPDATE session SET replaced_in = NULL WHERE id = ?1", [s])?;
-        write::attendance_holds(&tx)?;
+        let replaced = attend_in(&tx, session, participant, ending)?;
         tx.commit()?;
         Ok(replaced)
+    }
+
+    /// Registers `new`, the session its process runs now in `earlier`'s place (Claude Code's
+    /// `/clear`, pi's `/new`), and in the same transaction makes it attend what `earlier`
+    /// attended, applies `ending` as [`Store::attend`] does, and ends `earlier`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::register_session`] and [`Store::attend`].
+    pub fn succeed(
+        &mut self,
+        earlier: SessionId,
+        new: &NewSession<'_>,
+        ending: &[Batch],
+    ) -> Result<SessionId, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        open_session(&tx, earlier)?;
+        let session = insert(&tx, new)?;
+        match attended(&tx, earlier)? {
+            Some(p) => {
+                attend_in(&tx, session, Some(p), ending)?;
+            }
+            // Nothing is left behind, so no batch belongs here.
+            None => end_turns(&tx, ending, &[])?,
+        }
+        end_in(&tx, earlier, "a new session started in its process", &[])?;
+        tx.commit()?;
+        Ok(session)
     }
 
     /// Ends `session` for `why`: it stops attending, in one transaction with `ending`, the
@@ -206,33 +137,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        open_session(&tx, session)?;
-        for batch in ending {
-            write::left_behind(&tx, batch, &[session])?;
-            write::apply(&tx, batch)?;
-        }
-        let s = sql(session.get())?;
-        let attended: Option<i64> = tx
-            .prepare_cached("SELECT id FROM participant WHERE attended_by = ?1")?
-            .query_row([s], |row| row.get(0))
-            .optional()?;
-        if let Some(p) = attended {
-            let agent = agent_of(&tx, session)?;
-            record(
-                &tx,
-                ParticipantId::new(codec::id(p)?),
-                &format!("session {} ({agent}) ended: {why}", session.get()),
-            )?;
-        }
-        tx.execute(
-            "UPDATE participant SET attended_by = NULL WHERE attended_by = ?1",
-            [s],
-        )?;
-        tx.execute(
-            "UPDATE session SET ended_at = unixepoch(), ended_why = ?2 WHERE id = ?1",
-            (s, why),
-        )?;
-        write::attendance_holds(&tx)?;
+        end_in(&tx, session, why, ending)?;
         tx.commit()?;
         Ok(())
     }
@@ -340,6 +245,30 @@ impl Store {
             .transpose()
     }
 
+    /// Gives an open session named by its session id alone its process, once a call carries
+    /// both; a session that has a process keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn set_session_process(
+        &mut self,
+        session: SessionId,
+        process: Process,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE session SET pid = ?2, pid_start = ?3, pid_boot = ?4
+             WHERE id = ?1 AND pid IS NULL AND ended_at IS NULL",
+            (
+                sql(session.get())?,
+                process.pid,
+                sql(process.start)?,
+                format!("{:032x}", process.boot),
+            ),
+        )?;
+        Ok(())
+    }
+
     /// Gives an open session named by its process alone its agent session id, once a hook
     /// carries both.
     ///
@@ -441,8 +370,17 @@ fn team_of(conn: &Connection, p: ParticipantId) -> Result<TeamId, StoreError> {
     Ok(TeamId::new(codec::id(team)?))
 }
 
-/// Appends `detail` to the record of `p`'s team, about `p`.
+/// Appends `detail` to the record of `p`'s team, about `p`, as attendance.
 fn record(conn: &Connection, p: ParticipantId, detail: &str) -> Result<(), StoreError> {
+    record_kind(conn, p, RecordKind::Attendance, detail)
+}
+
+fn record_kind(
+    conn: &Connection,
+    p: ParticipantId,
+    kind: RecordKind,
+    detail: &str,
+) -> Result<(), StoreError> {
     let team = team_of(conn, p)?;
     conn.prepare_cached(
         "INSERT INTO record (team, participant, kind, detail) VALUES (?1, ?2, ?3, ?4)",
@@ -450,7 +388,7 @@ fn record(conn: &Connection, p: ParticipantId, detail: &str) -> Result<(), Store
     .execute((
         sql(team.get())?,
         sql(p.get())?,
-        codec::record_kind_to_sql(RecordKind::Attendance),
+        codec::record_kind_to_sql(kind),
         detail,
     ))?;
     Ok(())
@@ -465,4 +403,172 @@ fn team_closed(conn: &Connection, p: ParticipantId) -> Result<bool, StoreError> 
         .query_row([sql(p.get())?], |row| row.get(0))
         .optional()?
         .unwrap_or(false))
+}
+
+/// [`Store::attend`] within `tx`.
+fn attend_in(
+    tx: &Connection,
+    session: SessionId,
+    participant: Option<ParticipantId>,
+    ending: &[Batch],
+) -> Result<Option<SessionId>, StoreError> {
+    open_session(tx, session)?;
+    if let Some(p) = participant {
+        if !matches!(
+            read::participant_of(tx, p)?,
+            Some((_, ParticipantKind::Human))
+        ) {
+            return Err(StoreError::NotHuman(p));
+        }
+        if team_closed(tx, p)? {
+            return Err(StoreError::TeamClosed);
+        }
+    }
+    let replaced = match participant {
+        Some(p) => read::attended_by(tx, p)?.filter(|other| *other != session),
+        None => None,
+    };
+    // The sessions that stop attending something: this one, unless it attends `participant`
+    // already, and the one it replaces.
+    let current = attended(tx, session)?;
+    let moves = current.is_some() && current != participant;
+    let leaving: Vec<SessionId> = moves
+        .then_some(session)
+        .into_iter()
+        .chain(replaced)
+        .collect();
+    end_turns(tx, ending, &leaving)?;
+    let s = sql(session.get())?;
+    let agent = agent_of(tx, session)?;
+    if moves && let Some(left) = current {
+        let why = if participant.is_some() {
+            "it attends another team"
+        } else {
+            "it left"
+        };
+        record(
+            tx,
+            left,
+            &format!(
+                "session {} ({agent}) stopped attending: {why}",
+                session.get()
+            ),
+        )?;
+    }
+    tx.execute(
+        "UPDATE participant SET attended_by = NULL WHERE attended_by = ?1",
+        [s],
+    )?;
+    if let Some(p) = participant {
+        if let Some(other) = replaced {
+            let team = team_of(tx, p)?;
+            tx.execute(
+                "UPDATE session SET replaced_in = ?2 WHERE id = ?1",
+                (sql(other.get())?, sql(team.get())?),
+            )?;
+            let theirs = agent_of(tx, other)?;
+            record(
+                tx,
+                p,
+                &format!(
+                    "session {} ({theirs}) was replaced by session {} ({agent})",
+                    other.get(),
+                    session.get()
+                ),
+            )?;
+        }
+        tx.execute(
+            "UPDATE participant SET attended_by = ?2 WHERE id = ?1",
+            (sql(p.get())?, s),
+        )?;
+        if current != participant {
+            record(
+                tx,
+                p,
+                &format!("session {} ({agent}) attends", session.get()),
+            )?;
+        }
+    }
+    tx.execute("UPDATE session SET replaced_in = NULL WHERE id = ?1", [s])?;
+    write::attendance_holds(tx)?;
+    Ok(replaced)
+}
+
+/// [`Store::end_session`] within `tx`.
+fn end_in(
+    tx: &Connection,
+    session: SessionId,
+    why: &str,
+    ending: &[Batch],
+) -> Result<(), StoreError> {
+    open_session(tx, session)?;
+    end_turns(tx, ending, &[session])?;
+    let s = sql(session.get())?;
+    if let Some(p) = attended(tx, session)? {
+        let agent = agent_of(tx, session)?;
+        record(
+            tx,
+            p,
+            &format!("session {} ({agent}) ended: {why}", session.get()),
+        )?;
+    }
+    tx.execute(
+        "UPDATE participant SET attended_by = NULL WHERE attended_by = ?1",
+        [s],
+    )?;
+    tx.execute(
+        "UPDATE session SET ended_at = unixepoch(), ended_why = ?2 WHERE id = ?1",
+        (s, why),
+    )?;
+    write::attendance_holds(tx)?;
+    Ok(())
+}
+
+/// Applies `ending`, each batch ending a turn of one of `leaving`, and records each turn's end
+/// in its team's record.
+fn end_turns(tx: &Connection, ending: &[Batch], leaving: &[SessionId]) -> Result<(), StoreError> {
+    for batch in ending {
+        write::left_behind(tx, batch, leaving)?;
+        write::apply(tx, batch)?;
+        if let Some(turn) = batch.turn() {
+            record_kind(
+                tx,
+                turn.participant(),
+                RecordKind::Abandoned,
+                &format!(
+                    "turn {} ended unfinished: the session it was opened for stopped attending; \
+                     its mail is offered again",
+                    turn.turn().get()
+                ),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The participant `session` attends, if any.
+fn attended(conn: &Connection, session: SessionId) -> Result<Option<ParticipantId>, StoreError> {
+    let p: Option<i64> = conn
+        .prepare_cached("SELECT id FROM participant WHERE attended_by = ?1")?
+        .query_row([sql(session.get())?], |row| row.get(0))
+        .optional()?;
+    Ok(p.map(codec::id).transpose()?.map(ParticipantId::new))
+}
+
+fn insert(conn: &Connection, new: &NewSession<'_>) -> Result<SessionId, StoreError> {
+    conn.execute(
+        "INSERT INTO session (agent, agent_session, pid, pid_start, pid_boot, directory,
+                              codex_home, registered_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch())",
+        (
+            new.agent,
+            new.agent_session,
+            new.process.map(|p| p.pid),
+            new.process.map(|p| sql(p.start)).transpose()?,
+            new.process.map(|p| format!("{:032x}", p.boot)),
+            new.directory,
+            new.codex_home,
+        ),
+    )?;
+    Ok(SessionId::new(codec::id(conn.last_insert_rowid())?))
 }

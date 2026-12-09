@@ -14,12 +14,12 @@ use std::path::Path;
 
 use descant_domain::authorize::Principal;
 use descant_domain::batch::Batch;
-use descant_domain::ids::{ParticipantId, SessionId, TeamId, TurnId};
-use descant_domain::turn::{AbandonCause, UnfinishedReason};
+use descant_domain::ids::{ParticipantId, SessionId};
+use descant_domain::turn::AbandonCause;
 use descant_protocol::{Credential, SessionCaller};
 use descant_store::{NewSession, Process, Store, StoreError};
 
-use crate::{crash_point, credential, delivery};
+use crate::{crash_point, credential};
 
 /// Who a session's call comes from: `None` when the key is missing or wrong, or the session
 /// cannot be named. Registers the session when the daemon does not know it yet.
@@ -69,6 +69,11 @@ fn resolve(store: &mut Store, caller: &SessionCaller) -> Result<Option<SessionId
     if let Some(id) = caller.session_id.as_deref()
         && let Some(session) = store.open_session(agent, id)?
     {
+        // Named by its session id alone so far: its process, once a call carries both, names
+        // it from then on, for its server and for a session started anew in that process.
+        if let Some(process) = process {
+            store.set_session_process(session, process)?;
+        }
         return Ok(Some(session));
     }
     let session = match (caller.session_id.as_deref(), process) {
@@ -79,11 +84,7 @@ fn resolve(store: &mut Store, caller: &SessionCaller) -> Result<Option<SessionId
                 session
             }
             // Another session in the same process: that process runs this one now.
-            Some((earlier, Some(_))) => {
-                let session = register(store, caller, process.into())?;
-                carry_over(store, earlier, session)?;
-                session
-            }
+            Some((earlier, Some(_))) => succeed(store, caller, process, earlier)?,
             None => register(store, caller, Some(process))?,
         },
         (Some(_), None) => register(store, caller, None)?,
@@ -110,13 +111,33 @@ fn register(
     })
 }
 
-/// `session` started in the process `earlier` ran in: it attends what `earlier` attended, and
-/// `earlier` ends.
-fn carry_over(store: &mut Store, earlier: SessionId, session: SessionId) -> Result<(), StoreError> {
-    if let Some(participant) = store.session(earlier)?.and_then(|s| s.attends) {
-        attend(store, session, Some(participant))?;
+/// The session `caller` names, which `process` runs now in `earlier`'s place: registered, it
+/// attends what `earlier` attended, and `earlier` ends, all in one transaction with the end of
+/// `earlier`'s open turn.
+fn succeed(
+    store: &mut Store,
+    caller: &SessionCaller,
+    process: Process,
+    earlier: SessionId,
+) -> Result<SessionId, StoreError> {
+    let mut ending = Ending::default();
+    if let Some(attended) = store.session(earlier)?.and_then(|s| s.attends) {
+        ending.left_behind(store, attended, earlier)?;
     }
-    end(store, earlier, "a new session started in its process")
+    crash_point("succeed");
+    let session = store.succeed(
+        earlier,
+        &NewSession {
+            agent: caller.agent.name(),
+            agent_session: caller.session_id.as_deref(),
+            process: Some(process),
+            directory: &caller.directory,
+            codex_home: caller.codex_home.as_deref(),
+        },
+        &ending.batches,
+    )?;
+    crash_point("succeeded");
+    Ok(session)
 }
 
 /// `session` attends `participant`, a Human's, or nothing. The turns this leaves behind end
@@ -142,7 +163,7 @@ pub(crate) fn attend(
     crash_point("attend");
     store.attend(session, participant, &ending.batches)?;
     crash_point("attended");
-    ending.record(store)
+    Ok(())
 }
 
 /// `session` has ended for `why`, words of Descant's for the team's record: it stops
@@ -152,16 +173,13 @@ pub(crate) fn end(store: &mut Store, session: SessionId, why: &str) -> Result<()
     if let Some(attended) = store.session(session)?.and_then(|s| s.attends) {
         ending.left_behind(store, attended, session)?;
     }
-    store.end_session(session, why, &ending.batches)?;
-    ending.record(store)
+    store.end_session(session, why, &ending.batches)
 }
 
-/// The turns a change of attendance leaves behind: the batches that end them, and what the
-/// teams' records say of them once those batches are applied.
+/// The batches that end the turns a change of attendance leaves behind.
 #[derive(Default)]
 struct Ending {
     batches: Vec<Batch>,
-    ended: Vec<(TeamId, ParticipantId, TurnId)>,
 }
 
 impl Ending {
@@ -179,9 +197,6 @@ impl Ending {
         if turn.session() != Some(session) {
             return Ok(());
         }
-        let Some((team, _)) = store.participant(participant)? else {
-            return Ok(());
-        };
         let id = turn.id();
         let offered = store.offered_in(id)?;
         let batch = turn
@@ -189,16 +204,6 @@ impl Ending {
             .return_batch(&offered)
             .map_err(|e| StoreError::Corrupt(format!("ending turn {}: {e:?}", id.get())))?;
         self.batches.push(batch);
-        self.ended.push((team, participant, id));
-        Ok(())
-    }
-
-    /// Appends each ended turn to its team's record.
-    fn record(self, store: &mut Store) -> Result<(), StoreError> {
-        for (team, participant, turn) in self.ended {
-            let reason = UnfinishedReason::Abandoned(AbandonCause::SessionLeft);
-            delivery::record_ended(store, team, participant, turn, reason)?;
-        }
         Ok(())
     }
 }

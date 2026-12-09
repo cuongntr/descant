@@ -253,3 +253,59 @@ fn a_session_attends_one_team_at_a_time() {
     f.store.attend(s, None, &[]).unwrap();
     assert_eq!(f.store.session(s).unwrap().unwrap().attends, None);
 }
+
+/// A new session in the old one's process takes its place in one transaction: without the end
+/// of the old one's turn nothing changes, not even the registration; with it, the new session
+/// attends, the old one has ended, and the turn's end is in the team's record.
+#[test]
+fn a_session_started_anew_takes_the_place_of_the_one_before_whole() {
+    let mut f = fixture();
+    let old = session(&mut f.store, "old");
+    f.store.attend(old, Some(f.human), &[]).unwrap();
+    f.store
+        .send(&NewMail {
+            team: f.team,
+            sender: f.worker,
+            recipient: f.human,
+            client_id: ClientId::new("c1"),
+            body: Body::new("hello"),
+        })
+        .unwrap();
+    let pending = f.store.pending_for(f.human).unwrap();
+    let id = f.store.next_turn_id().unwrap();
+    let (_, batch) = OpenTurn::open_attended(id, f.human, old, None, &pending).unwrap();
+    f.store.apply(&batch).unwrap();
+    let new = NewSession {
+        agent: "claude-code",
+        agent_session: Some("new"),
+        process: None,
+        directory: "/work",
+        codex_home: None,
+    };
+    assert!(matches!(
+        f.store.succeed(old, &new, &[]),
+        Err(StoreError::Refused(Refused::OpenTurnLeft(t))) if t == id
+    ));
+    assert_eq!(f.store.open_session("claude-code", "new").unwrap(), None);
+    assert_eq!(f.store.attended_by(f.human).unwrap(), Some(old));
+
+    let turn = f.store.open_turn_of(f.human).unwrap().unwrap();
+    let offered = f.store.offered_in(id).unwrap();
+    let ending = turn
+        .abandon(AbandonCause::SessionLeft)
+        .return_batch(&offered)
+        .unwrap();
+    let anew = f.store.succeed(old, &new, &[ending]).unwrap();
+    assert_eq!(f.store.attended_by(f.human).unwrap(), Some(anew));
+    assert!(f.store.session(old).unwrap().unwrap().ended.is_some());
+    assert!(f.store.open_turn_of(f.human).unwrap().is_none());
+    assert_eq!(f.store.pending_for(f.human).unwrap().len(), 1);
+    let ended = format!("turn {} ended unfinished", id.get());
+    assert!(
+        f.store
+            .records(f.team)
+            .unwrap()
+            .iter()
+            .any(|r| r.kind == descant_store::RecordKind::Abandoned && r.detail.starts_with(&ended))
+    );
+}

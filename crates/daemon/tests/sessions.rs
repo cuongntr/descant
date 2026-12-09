@@ -510,42 +510,140 @@ fn a_session_founds_a_team_and_attends_it() {
     assert_eq!(answer["result"]["attends"], "crew", "{answer}");
 }
 
-/// The daemon killed just before and just after a takeover with a turn open: before, nothing
-/// changed; after, the attendance and the turn's end both hold, and the completion of that turn
-/// settles nothing.
-#[test]
-fn a_takeover_holds_whole_or_not_at_all_across_a_kill() {
-    for step in ["attend", "attended"] {
-        let world = World::new();
-        let daemon = Daemon::start_with(&world.state, &[("DESCANT_CRASH_AFTER", step)]);
-        let mut c = daemon.connect();
-        let (team, human) = world.found(&mut c, &daemon, "crew");
-        let (old, new) = (Session::codex("old"), Session::codex("new"));
-        let old_id = session_of(&old.call(&mut c, "session.register", json!({})));
-        let new_id = session_of(&new.call(&mut c, "session.register", json!({})));
-        // Attending with no turn to end crashes at the same points: attend from the store.
-        world.store().attend(old_id, Some(human), &[]).unwrap();
-        let (turn, completed) = open_turn(&world, team, human, old_id);
+/// A change of attendance that leaves a turn behind, as the daemon is killed around it.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    /// A newer session takes the participant.
+    Takeover,
+    /// The session moves to another team.
+    Move,
+    /// A new session starts in the session's process (`/clear`).
+    Anew,
+}
 
-        let answer = c.try_call("team.attend", &new.params(json!({"team": "crew"})));
-        assert!(answer.is_none(), "{step}: {answer:?}");
-        daemon.wait_crashed();
-        let mut store = world.store();
-        if step == "attend" {
-            assert_eq!(store.attended_by(human).unwrap(), Some(old_id), "{step}");
-            assert_eq!(
-                store.open_turn_of(human).unwrap().map(|t| t.id()),
-                Some(turn),
-                "{step}"
-            );
-        } else {
-            assert_eq!(store.attended_by(human).unwrap(), Some(new_id), "{step}");
-            assert!(store.open_turn_of(human).unwrap().is_none(), "{step}");
-            assert!(matches!(
-                store.apply(&completed),
-                Err(StoreError::Refused(_))
-            ));
-            assert_eq!(store.pending_for(human).unwrap().len(), 1, "{step}");
+/// The daemon killed just before and just after each change of attendance with a turn open:
+/// before, nothing changed; after, the change, the turn's end and its record all hold, and the
+/// completion of that turn settles nothing. Calls are served one at a time on the writer's
+/// thread, so a completion racing the change is served before it, and completes the turn, or
+/// after it, as here.
+#[test]
+fn a_change_of_attendance_holds_whole_or_not_at_all_across_a_kill() {
+    for change in [Change::Takeover, Change::Move, Change::Anew] {
+        let (before, after) = match change {
+            Change::Takeover | Change::Move => ("attend", "attended"),
+            Change::Anew => ("succeed", "succeeded"),
+        };
+        for step in [before, after] {
+            killed_around(change, step, step == after);
         }
     }
+}
+
+fn killed_around(change: Change, step: &str, holds: bool) {
+    let world = World::new();
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_CRASH_AFTER", step)]);
+    let mut c = daemon.connect();
+    let (team, human) = world.found(&mut c, &daemon, "crew");
+    let (_, elsewhere) = world.found(&mut c, &daemon, "elsewhere");
+    let old = Session::hook("old");
+    let old_id = session_of(&old.call(&mut c, "session.register", json!({})));
+    let new = match change {
+        Change::Takeover => Session::codex("new"),
+        Change::Move => old.clone(),
+        Change::Anew => Session::hook("new"),
+    };
+    let new_id = (!matches!(change, Change::Move | Change::Anew))
+        .then(|| session_of(&new.call(&mut c, "session.register", json!({}))));
+    // Attending with no turn to end passes the same crash points: attend from the store.
+    world.store().attend(old_id, Some(human), &[]).unwrap();
+    let (turn, completed) = open_turn(&world, team, human, old_id);
+
+    let call = match change {
+        Change::Takeover => ("team.attend", json!({"team": "crew"})),
+        Change::Move => ("team.attend", json!({"team": "elsewhere"})),
+        Change::Anew => ("session.register", json!({})),
+    };
+    let answer = c.try_call(call.0, &new.params(call.1));
+    assert!(answer.is_none(), "{change:?} {step}: {answer:?}");
+    daemon.wait_crashed();
+    let mut store = world.store();
+    let what = format!("{change:?} {step}");
+    if !holds {
+        assert_eq!(store.attended_by(human).unwrap(), Some(old_id), "{what}");
+        let open = store.open_turn_of(human).unwrap().map(|t| t.id());
+        assert_eq!(open, Some(turn), "{what}");
+        assert!(
+            store.session(old_id).unwrap().unwrap().ended.is_none(),
+            "{what}"
+        );
+        return;
+    }
+    let attending = store.attended_by(human).unwrap();
+    match change {
+        Change::Takeover => assert_eq!(attending, new_id, "{what}"),
+        Change::Move => {
+            assert_eq!(attending, None, "{what}");
+            assert_eq!(
+                store.attended_by(elsewhere).unwrap(),
+                Some(old_id),
+                "{what}"
+            );
+        }
+        Change::Anew => {
+            assert!(attending.is_some_and(|s| s != old_id), "{what}");
+            assert!(
+                store.session(old_id).unwrap().unwrap().ended.is_some(),
+                "{what}"
+            );
+        }
+    }
+    assert!(store.open_turn_of(human).unwrap().is_none(), "{what}");
+    assert!(
+        matches!(store.apply(&completed), Err(StoreError::Refused(_))),
+        "{what}"
+    );
+    assert_eq!(store.pending_for(human).unwrap().len(), 1, "{what}");
+    let ended = format!("turn {} ended unfinished", turn.get());
+    assert!(
+        store
+            .records(team)
+            .unwrap()
+            .iter()
+            .any(|r| r.kind == RecordKind::Abandoned && r.detail.starts_with(&ended)),
+        "{what}"
+    );
+}
+
+/// A session first named by its session id alone, then by both: its process names it from
+/// then on, and a new session in that process keeps its attendance.
+#[test]
+fn a_session_named_by_id_first_is_named_by_its_process_after() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let (_, human) = world.found(&mut c, &daemon, "crew");
+    let by_id = Session {
+        process: None,
+        ..Session::hook("a")
+    };
+    let first = session_of(&by_id.attend(&mut c, "crew"));
+    let both = Session::hook("a");
+    assert_eq!(
+        session_of(&both.call(&mut c, "session.register", json!({}))),
+        first
+    );
+    let server = Session {
+        id: None,
+        ..Session::hook("unused")
+    };
+    let answer = server.call(&mut c, "session.register", json!({}));
+    assert_eq!(session_of(&answer), first, "{answer}");
+    let anew = Session::hook("b");
+    let answer = anew.call(&mut c, "session.register", json!({}));
+    assert_ne!(session_of(&answer), first);
+    assert_eq!(answer["result"]["attends"], "crew", "{answer}");
+    assert_eq!(
+        world.store().attended_by(human).unwrap(),
+        Some(session_of(&answer))
+    );
 }
