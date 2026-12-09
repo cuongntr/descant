@@ -302,3 +302,26 @@ fn a_persons_prompt_between_a_wake_and_its_turn_resets_the_count_once() {
     assert!(waiter.waits(), "ten wakes since the person's prompt");
     assert_eq!(reasons(&session), ["not_woken_wakes"]);
 }
+
+/// Waiters held, one per session, more than the daemon's 128 connections, keep no call out: a
+/// held waiter gives its connection's slot back.
+#[test]
+fn held_waiters_keep_no_call_out() {
+    let session = idle();
+    let mut held = Vec::new();
+    for n in 0..130 {
+        let mut raw = session.home.raw();
+        raw.hello(descant_protocol::PROTOCOL_VERSION);
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "session.wait", "params":
+            {"session": {"key": common::session::KEY, "agent": "codex",
+             "session_id": format!("codex-{n}"), "directory": "/work"}}});
+        writeln!(raw.writer, "{call}").unwrap();
+        held.push(raw);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    // The CLI, a hook and a worker are still served.
+    assert!(session.home.ok(&["inbox"]).contains("no mail"));
+    assert_eq!(session.prompt("p1"), None);
+    session.mail("2", "still served");
+    assert_eq!(reasons(&session), ["after_turn"]);
+}

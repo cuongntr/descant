@@ -18,7 +18,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::calls::Served;
 use crate::sessions::{self, Attended};
@@ -33,6 +33,11 @@ const MAX_LINE: u64 = 1024 * 1024;
 /// The most connections served at once. Only the user can connect (the socket is 0600 in a
 /// 0700 directory); the bound keeps a runaway client of theirs from exhausting descriptors.
 const MAX_CONNECTIONS: usize = 128;
+
+/// The most waiters held at once. A held waiter gives its connection's slot back, so waiters,
+/// one per session, never keep a call of a hook, a tool or the CLI out; past this many, a new
+/// waiter is answered at once with no wake.
+const MAX_WAITERS: usize = 256;
 
 /// How long a new connection may take to say `hello`; a connection that says nothing gives
 /// its slot back.
@@ -49,6 +54,8 @@ struct Shared {
     human: [u8; 32],
     /// What the daemon keeps of attended sessions beside the store.
     attended: Arc<Attended>,
+    /// The slots of held waiters, apart from the connections'.
+    waiters: Arc<Semaphore>,
     stop: watch::Sender<bool>,
 }
 
@@ -101,6 +108,7 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
         workers: Arc::clone(&workers),
         human,
         attended: Arc::new(Attended::new(state.attended_key())),
+        waiters: Arc::new(Semaphore::new(MAX_WAITERS)),
         stop,
     });
     let mut terminate =
@@ -170,14 +178,12 @@ fn admit(stream: UnixStream, slots: &Arc<Semaphore>, shared: &Arc<Shared>) {
         return;
     };
     let shared = Arc::clone(shared);
-    tokio::spawn(async move {
-        connection(stream, shared).await;
-        drop(slot);
-    });
+    tokio::spawn(connection(stream, shared, slot));
 }
 
 /// Serves one connection until the client closes it or breaks the protocol.
-async fn connection(stream: UnixStream, shared: Arc<Shared>) {
+async fn connection(stream: UnixStream, shared: Arc<Shared>, slot: OwnedSemaphorePermit) {
+    let mut slot = Some(slot);
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let mut greeted = false;
@@ -203,6 +209,8 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
             ),
             Ok(_) => answer(&line, &mut greeted, &shared).await,
         };
+        // The waiter a wake was given to, should its answer not be written.
+        let mut wake_given = None;
         let (response, after) = match reply {
             Reply::Now(response, after) => (response, after),
             Reply::Held {
@@ -211,12 +219,28 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                 waiter,
                 answer,
             } => {
+                // Held in a waiter's slot, not a connection's.
+                let Ok(_held) = Arc::clone(&shared.waiters).try_acquire_owned() else {
+                    shared.attended.wakes.gone(session, waiter);
+                    let none = Waited { wake: None };
+                    let text = as_line(&Response::result(id, &none));
+                    let _ =
+                        tokio::time::timeout(WRITE_TIMEOUT, write.write_all(text.as_bytes())).await;
+                    return;
+                };
+                drop(slot.take());
                 // The waiter's call is held until it is answered; a client that closes it, or
                 // says anything more, has no waiter any longer (FEAT-003 design, "Waking").
                 let mut more = [0u8; 1];
                 tokio::select! {
                     answered = answer => match answered {
-                        Ok(wake) => (Response::result(id, &Waited { wake }), After::Continue),
+                        Ok(wake) => {
+                            if wake.is_some() {
+                                wake_given = Some((session, waiter));
+                            }
+                            // A waiter makes one call: its connection ends with the answer.
+                            (Response::result(id, &Waited { wake }), After::Close)
+                        }
                         // The daemon is stopping: the waiter calls again.
                         Err(_) => return,
                     },
@@ -227,17 +251,28 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                 }
             }
         };
-        let mut text = serde_json::to_string(&response).expect("responses serialize");
-        text.push('\n');
+        let text = as_line(&response);
         let written = tokio::time::timeout(WRITE_TIMEOUT, write.write_all(text.as_bytes())).await;
         if after == After::StopDaemon {
             // The stop was decided; it does not wait on whether the caller read the answer.
             let _ = shared.stop.send(true);
         }
-        if !matches!(written, Ok(Ok(()))) || after != After::Continue {
+        let written = matches!(written, Ok(Ok(())));
+        if !written && let Some((session, waiter)) = wake_given {
+            // The waiter's call closed before its wake was written: it is not counted.
+            shared.attended.wakes.lost(session, waiter);
+        }
+        if !written || after != After::Continue {
             return;
         }
     }
+}
+
+/// `response` as one line of the control channel.
+fn as_line(response: &Response) -> String {
+    let mut text = serde_json::to_string(response).expect("responses serialize");
+    text.push('\n');
+    text
 }
 
 /// The response to one line, and what happens to the connection after it.
