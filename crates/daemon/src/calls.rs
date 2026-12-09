@@ -5,7 +5,6 @@
 //! tells of a refusal the record does not hold.
 
 use descant_agents::Agent;
-use std::path::Path;
 
 use descant_domain::authorize::{
     self, Action, Allowed, Membership, Principal, Refusal, SessionAction, TeamAction,
@@ -21,9 +20,10 @@ use descant_protocol::{
 };
 use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
+use crate::sessions::{self, Attended};
 use crate::workers::StartPlan;
 use crate::{config, crash_point};
-use crate::{credential, sessions, status};
+use crate::{credential, status};
 
 /// What serving a call decided, on the writer's thread. Starting and stopping a worker go
 /// on outside it, in `workers`, and are answered from there.
@@ -64,16 +64,16 @@ pub(crate) struct TeamFacts {
     pub(crate) view: Option<TeamView>,
 }
 
-/// What a call after `hello` decided. `attended_key` is the file of the attended sessions'
-/// registration key, read at each of their calls.
+/// What a call after `hello` decided. `attended` is what the daemon keeps of attended
+/// sessions beside the store.
 pub(crate) fn serve(
     store: &mut Store,
     human: &[u8; 32],
-    attended_key: &Path,
+    attended: &Attended,
     id: u64,
     call: &Call,
 ) -> Served {
-    match decide(store, human, attended_key, id, call) {
+    match decide(store, human, attended, id, call) {
         Ok(served) => served,
         Err(e) => Served::Answer(internal(id, &format!("the state database: {e}"))),
     }
@@ -82,14 +82,14 @@ pub(crate) fn serve(
 fn decide(
     store: &mut Store,
     human: &[u8; 32],
-    attended_key: &Path,
+    attended: &Attended,
     id: u64,
     call: &Call,
 ) -> Result<Served, StoreError> {
     let principal = match call.caller() {
         Caller::Nobody => None,
         Caller::Credential(presented) => principal(store, human, presented)?,
-        Caller::Session(session) => sessions::principal(store, attended_key, session)?,
+        Caller::Session(session) => sessions::principal(store, &attended.key, session)?,
     };
     let Some(principal) = principal else {
         return Ok(Served::Answer(refused(id, &Refusal::NotRegistered)));
@@ -100,7 +100,14 @@ fn decide(
             rpc_error::INVALID_REQUEST,
             "hello was already said on this connection",
         ))),
-        Action::Session(action) => session_call(store, id, &principal, action),
+        Action::Session(action) => {
+            let session = SessionCall {
+                human,
+                attended,
+                principal: &principal,
+            };
+            session_call(store, id, &session, action, call)
+        }
         Action::Daemon(action) => match authorize::authorize_daemon(&principal, action) {
             Err(refusal) => Ok(Served::Answer(refused(id, &refusal))),
             Ok(()) if matches!(call, Call::Health(_)) => {
@@ -152,21 +159,47 @@ fn replaced(store: &Store, principal: &Principal) -> Result<Option<Refusal>, Sto
         .map(Refusal::Replaced))
 }
 
+/// Who calls a session method, and what the daemon keeps for it.
+struct SessionCall<'a> {
+    human: &'a [u8; 32],
+    attended: &'a Attended,
+    principal: &'a Principal,
+}
+
 /// A method only an attended session calls.
 fn session_call(
     store: &mut Store,
     id: u64,
-    principal: &Principal,
+    caller: &SessionCall<'_>,
     action: SessionAction<'_>,
+    call: &Call,
 ) -> Result<Served, StoreError> {
-    let session = match authorize::authorize_session(principal) {
+    let session = match authorize::authorize_session(caller.principal) {
         Ok(session) => session,
         Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
     };
-    match action {
-        SessionAction::Register => {}
-        SessionAction::End => sessions::end(store, session, "it ended")?,
-        SessionAction::Attend { team } => {
+    match (action, call) {
+        (SessionAction::TurnStart, Call::SessionTurnStart(start)) => {
+            let started = sessions::turn_start(
+                store,
+                caller.human,
+                caller.attended,
+                session,
+                &start.args.agent_turn,
+            )?;
+            return Ok(Served::Answer(Response::result(id, &started)));
+        }
+        (SessionAction::TurnEnd, Call::SessionTurnEnd(end)) => {
+            let ended =
+                sessions::turn_end(store, caller.human, caller.attended, session, &end.args)?;
+            return Ok(Served::Answer(Response::result(id, &ended)));
+        }
+        (SessionAction::TurnStart | SessionAction::TurnEnd, _) => {
+            unreachable!("`Call::action` maps each turn method to its own action")
+        }
+        (SessionAction::Register, _) => {}
+        (SessionAction::End, _) => sessions::ended(store, caller.attended, session, "it ended")?,
+        (SessionAction::Attend { team }, _) => {
             let mine = store.human_memberships()?;
             let membership = match authorize::choose_team(Some(team), &mine) {
                 Ok(membership) => membership,
@@ -251,7 +284,9 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         | Call::TeamDescribe(_)
         | Call::SessionRegister(_)
         | Call::SessionEnd(_)
-        | Call::TeamAttend(_) => {
+        | Call::TeamAttend(_)
+        | Call::SessionTurnStart(_)
+        | Call::SessionTurnEnd(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }

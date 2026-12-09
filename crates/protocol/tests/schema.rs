@@ -77,6 +77,8 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "session.register",
         "session.end",
         "team.attend",
+        "session.turn_start",
+        "session.turn_end",
     ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
@@ -107,6 +109,8 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::View(_)
         | Call::SessionRegister(_)
         | Call::SessionEnd(_)
-        | Call::TeamAttend(_) => {}
+        | Call::TeamAttend(_)
+        | Call::SessionTurnStart(_)
+        | Call::SessionTurnEnd(_) => {}
     };
 }

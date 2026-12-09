@@ -120,6 +120,16 @@ pub enum Call {
     /// attending it, if any. An attended session only. Answered with [`SessionState`].
     #[serde(rename = "team.attend")]
     TeamAttend(Authenticated<AttendArgs>),
+    /// A turn of the calling session started: the session is busy, and when it attends a team
+    /// with mail pending for the Human there, a turn is opened with that mail, bound to the
+    /// agent's turn. An open turn of the session's ends unfinished first: a new turn means the
+    /// one before is over. An attended session only. Answered with [`TurnStarted`].
+    #[serde(rename = "session.turn_start")]
+    SessionTurnStart(Authenticated<TurnStartArgs>),
+    /// A turn of the calling session ended: the session is idle, and its open turn, if the end
+    /// names it, is settled. An attended session only. Answered with [`TurnEnded`].
+    #[serde(rename = "session.turn_end")]
+    SessionTurnEnd(Authenticated<TurnEndArgs>),
 }
 
 impl Call {
@@ -143,6 +153,8 @@ impl Call {
             Self::SessionRegister(_) => "session.register",
             Self::SessionEnd(_) => "session.end",
             Self::TeamAttend(_) => "team.attend",
+            Self::SessionTurnStart(_) => "session.turn_start",
+            Self::SessionTurnEnd(_) => "session.turn_end",
         }
     }
 
@@ -161,6 +173,8 @@ impl Call {
             Self::TeamFound(_) => Action::Daemon(DaemonAction::FoundTeam),
             Self::SessionRegister(_) => Action::Session(SessionAction::Register),
             Self::SessionEnd(_) => Action::Session(SessionAction::End),
+            Self::SessionTurnStart(_) => Action::Session(SessionAction::TurnStart),
+            Self::SessionTurnEnd(_) => Action::Session(SessionAction::TurnEnd),
             Self::TeamAttend(call) => Action::Session(SessionAction::Attend {
                 team: &call.args.team,
             }),
@@ -211,6 +225,8 @@ impl Call {
             Self::Stop(call) => call.caller(),
             Self::TeamDescribe(call) => call.caller(),
             Self::TeamAttend(call) => call.caller(),
+            Self::SessionTurnStart(call) => call.caller(),
+            Self::SessionTurnEnd(call) => call.caller(),
         }
     }
 }
@@ -304,6 +320,66 @@ pub struct SessionState {
     /// The team it attends, by name; `None` when it attends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attends: Option<String>,
+}
+
+/// The params of `session.turn_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnStartArgs {
+    /// The agent's own id of the turn: Claude Code's `prompt_id`, Codex's `turn_id`.
+    pub agent_turn: String,
+}
+
+/// The answer of `session.turn_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnStarted {
+    /// The batch for the agent to be given in this turn, ending with its mark; `None` when no
+    /// turn was opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
+}
+
+/// How the agent says a turn of an attended session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    /// It ended by itself.
+    Completed,
+    /// It was interrupted.
+    Interrupted,
+}
+
+/// The params of `session.turn_end`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnEndArgs {
+    /// The agent's own id of the turn that ended.
+    pub agent_turn: String,
+    /// How it ended.
+    pub outcome: TurnOutcome,
+    /// The batch marks found in the session's transcript: a completed turn acknowledges its
+    /// batch only when its mark is among them, which shows the batch reached the agent.
+    #[serde(default)]
+    pub marks: Vec<String>,
+}
+
+/// What `session.turn_end` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Settled {
+    /// The turn completed: its batch is acknowledged.
+    Completed,
+    /// The turn ended unfinished: its batch is pending again, marked given again.
+    Unfinished,
+    /// The end named a turn that is not open; it is in the team's record and settled nothing.
+    Stray,
+    /// No turn holds a batch for this end.
+    Nothing,
+}
+
+/// The answer of `session.turn_end`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnEnded {
+    /// What the end did.
+    pub settled: Settled,
 }
 
 /// The params of `hello`.

@@ -20,6 +20,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, watch};
 
 use crate::calls::Served;
+use crate::sessions::{self, Attended};
 use crate::state::Prepared;
 use crate::workers::Workers;
 use crate::writer::Writer;
@@ -45,8 +46,8 @@ struct Shared {
     writer: Writer,
     workers: Arc<Workers>,
     human: [u8; 32],
-    /// `attended.key`, read again at each call of a session, so removal revokes it.
-    attended_key: std::path::PathBuf,
+    /// What the daemon keeps of attended sessions beside the store.
+    attended: Arc<Attended>,
     stop: watch::Sender<bool>,
 }
 
@@ -86,7 +87,7 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
         writer,
         workers: Arc::clone(&workers),
         human,
-        attended_key: state.attended_key(),
+        attended: Arc::new(Attended::new(state.attended_key())),
         stop,
     });
     let mut terminate =
@@ -101,12 +102,14 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
     );
 
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut sessions_check = tokio::time::interval(SESSIONS_CHECK);
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => admit(stream, &slots, &shared),
                 Err(e) => eprintln!("descant daemon: accepting a connection failed: {e}"),
             },
+            _ = sessions_check.tick() => sweep_sessions(&shared),
             _ = stopped.changed() => break,
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
@@ -125,6 +128,26 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
         writer: writer_thread,
         lock,
     })
+}
+
+/// How often the processes of attended sessions are checked: a session whose process is gone
+/// has ended.
+const SESSIONS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Ends, on the writer's thread, every attended session whose process is gone; the writer
+/// keeps them in order with the calls.
+fn sweep_sessions(shared: &Arc<Shared>) {
+    let shared = Arc::clone(shared);
+    tokio::spawn(async move {
+        let attended = Arc::clone(&shared.attended);
+        let swept = shared
+            .writer
+            .run(move |store| sessions::sweep_gone(store, &attended))
+            .await;
+        if let Some(Err(e)) = swept {
+            eprintln!("descant daemon: checking attended sessions: {e}");
+        }
+    });
 }
 
 /// Serves a new connection in its own task, if a slot is free; otherwise closes it.
@@ -247,13 +270,13 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
 /// stop of a worker is carried out after, by `workers`.
 async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
     let human = shared.human;
-    let attended_key = shared.attended_key.clone();
+    let attended = Arc::clone(&shared.attended);
     let stop = matches!(call, Call::DaemonStop(_));
     let workers = Arc::clone(&shared.workers);
     let Some((served, heard)) = shared
         .writer
         .run(move |store| {
-            let served = calls::serve(store, &human, &attended_key, id, &call);
+            let served = calls::serve(store, &human, &attended, id, &call);
             // Which workers run, read in the same writer step as the store: a stop is written
             // before its worker is let go, so the two cannot disagree.
             let heard =

@@ -1,0 +1,16 @@
+[package]
+name = "descant-attended"
+description = "Attended sessions' side: the hook command of Claude Code and Codex sessions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+descant-agents = { path = "../agents" }
+descant-client = { path = "../client" }
+descant-protocol = { path = "../protocol" }
+
+[lints]
+workspace = true

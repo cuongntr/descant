@@ -22,6 +22,7 @@ const RULES: &[(&str, &[&str])] = &[
     ("supervisor", &[]),
     ("client", &["protocol"]),
     ("mcp", &["client", "protocol"]),
+    ("attended", &["client", "protocol", "agents"]),
     ("tui", &["client", "protocol", "domain"]),
     (
         "daemon",
@@ -37,7 +38,7 @@ const RULES: &[(&str, &[&str])] = &[
     (
         "cli",
         &[
-            "daemon", "client", "mcp", "tui", "score", "protocol", "domain",
+            "daemon", "client", "mcp", "tui", "score", "protocol", "domain", "attended",
         ],
     ),
     ("xtask", &[]),

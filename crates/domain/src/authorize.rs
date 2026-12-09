@@ -71,6 +71,10 @@ pub enum SessionAction<'a> {
         /// The team as the caller named it.
         team: &'a str,
     },
+    /// A turn of the session started.
+    TurnStart,
+    /// A turn of the session ended.
+    TurnEnd,
 }
 
 /// What a participant asks to do within its team.

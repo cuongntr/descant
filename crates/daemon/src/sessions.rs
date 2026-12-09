@@ -10,16 +10,23 @@
 //! both; a session with another id in the same process is the one that process runs now
 //! (`/clear`, `/new`), and takes over what the earlier one attended.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
+use descant_agents::Delivery;
 use descant_domain::authorize::Principal;
 use descant_domain::batch::Batch;
-use descant_domain::ids::{ParticipantId, SessionId};
-use descant_domain::turn::AbandonCause;
-use descant_protocol::{Credential, SessionCaller};
+use descant_domain::ids::{AgentTurnId, ParticipantId, SessionId, TurnId};
+use descant_domain::turn::{AbandonCause, Outcome, ReportedEnd};
+use descant_protocol::{
+    Credential, SessionCaller, Settled, TurnEndArgs, TurnEnded, TurnOutcome, TurnStarted,
+};
 use descant_store::{Joined, NewSession, Process, Store, StoreError};
+use sha2::{Digest, Sha256};
 
-use crate::{crash_point, credential};
+use crate::{crash_point, credential, delivery};
 
 /// Who a session's call comes from: `None` when the key is missing or wrong, or the session
 /// cannot be named. Registers the session when the daemon does not know it yet.
@@ -249,5 +256,263 @@ impl Ending {
             .map_err(|e| StoreError::Corrupt(format!("ending turn {}: {e:?}", id.get())))?;
         self.batches.push(batch);
         Ok(())
+    }
+}
+
+/// What the daemon keeps of attended sessions, beside the store: the registration key's file,
+/// and whether each session is busy or idle, in memory, so every session is unknown when the
+/// daemon starts (FEAT-003 design, "Busy or idle").
+#[derive(Debug)]
+pub(crate) struct Attended {
+    /// `attended.key`, read again at each call of a session, so removal revokes it.
+    pub(crate) key: PathBuf,
+    activity: Mutex<HashMap<SessionId, Activity>>,
+}
+
+/// Whether a session's turn has started and not ended. A session the daemon has seen no turn
+/// start or end of since it started is unknown: it has no activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Activity {
+    Busy,
+    Idle,
+}
+
+impl Attended {
+    pub(crate) fn new(key: PathBuf) -> Self {
+        Self {
+            key,
+            activity: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// `session`'s activity; `None` while it is unknown.
+    #[allow(
+        dead_code,
+        reason = "read by waking and the waiting view (FEAT-003/WP-005)"
+    )]
+    pub(crate) fn activity(&self, session: SessionId) -> Option<Activity> {
+        self.activities().get(&session).copied()
+    }
+
+    fn set(&self, session: SessionId, activity: Option<Activity>) {
+        let mut activities = self.activities();
+        match activity {
+            Some(activity) => activities.insert(session, activity),
+            None => activities.remove(&session),
+        };
+    }
+
+    fn activities(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Activity>> {
+        self.activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The mark of turn `turn`'s batch: shown to the agent with the batch, and looked for in the
+/// session's transcript when the turn ends. Its nonce is derived from the Human's credential
+/// hash, which no session reads, so no mark can be written before its batch is given.
+fn mark(human: &[u8; 32], turn: TurnId) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"descant-batch");
+    hasher.update(human);
+    hasher.update(turn.get().to_be_bytes());
+    let digest = hasher.finalize();
+    let nonce = digest[..8].iter().fold(String::new(), |mut nonce, b| {
+        let _ = write!(nonce, "{b:02x}");
+        nonce
+    });
+    format!("descant-batch:{}:{nonce}", turn.get())
+}
+
+/// A turn of `session` started, as the agent names it `agent_turn`: the session is busy, its
+/// open turn ends unfinished, as the agent's next turn shows the one before is over, and when
+/// it attends a team with mail pending for the Human there, a turn is opened with that mail and
+/// bound to `agent_turn`. Gives the batch to give the agent, with its mark.
+pub(crate) fn turn_start(
+    store: &mut Store,
+    human: &[u8; 32],
+    attended: &Attended,
+    session: SessionId,
+    agent_turn: &str,
+) -> Result<TurnStarted, StoreError> {
+    attended.set(session, Some(Activity::Busy));
+    let Some(participant) = store.session(session)?.and_then(|s| s.attends) else {
+        return Ok(TurnStarted { batch: None });
+    };
+    let Some((team, _)) = store.participant(participant)? else {
+        return Ok(TurnStarted { batch: None });
+    };
+    if let Some(open) = store.open_turn_of(participant)?
+        && open.session() == Some(session)
+    {
+        let end = ReportedEnd {
+            agent_turn: open.agent_turn().cloned(),
+            outcome: Outcome::Interrupted,
+        };
+        delivery::settle(store, team, participant, &end)?;
+    }
+    let Some(offered) = delivery::offer_attended(store, participant, session)? else {
+        return Ok(TurnStarted { batch: None });
+    };
+    crash_point("session_offer");
+    delivery::bind(
+        store,
+        participant,
+        offered.turn,
+        AgentTurnId::new(agent_turn),
+    )?;
+    crash_point("session_bind");
+    let mails: Vec<Delivery<'_>> = offered
+        .mails
+        .iter()
+        .map(|mail| Delivery {
+            mail: mail.mail,
+            from: mail.from,
+            from_role: &mail.from_role,
+            redelivered: mail.redelivered,
+            body: &mail.body,
+        })
+        .collect();
+    let batch = format!(
+        "{}This batch's mark, for Descant: {}\n",
+        descant_agents::batch_text(&mails),
+        mark(human, offered.turn)
+    );
+    Ok(TurnStarted { batch: Some(batch) })
+}
+
+/// A turn of `session` ended: the session is idle, and its open turn, when the end names it,
+/// is settled. It completes only when the agent says so and its batch's mark is among `marks`,
+/// those found in the session's transcript; without the mark it ends unfinished, its batch
+/// given again. An end of a turn that held a batch and is no longer open is written to the
+/// team's record and settles nothing; an end of a turn that held none does nothing.
+pub(crate) fn turn_end(
+    store: &mut Store,
+    human: &[u8; 32],
+    attended: &Attended,
+    session: SessionId,
+    args: &TurnEndArgs,
+) -> Result<TurnEnded, StoreError> {
+    attended.set(session, Some(Activity::Idle));
+    let nothing = TurnEnded {
+        settled: Settled::Nothing,
+    };
+    let Some(participant) = store.session(session)?.and_then(|s| s.attends) else {
+        return Ok(nothing);
+    };
+    let Some((team, _)) = store.participant(participant)? else {
+        return Ok(nothing);
+    };
+    let agent_turn = AgentTurnId::new(&args.agent_turn);
+    let open = store
+        .open_turn_of(participant)?
+        .filter(|turn| turn.session() == Some(session));
+    let names_open = open
+        .as_ref()
+        .is_some_and(|turn| turn.agent_turn() == Some(&agent_turn));
+    if open.is_none()
+        && store
+            .turn_bound_to(participant, &args.agent_turn)?
+            .is_none()
+    {
+        return Ok(nothing);
+    }
+    if let Some(turn) = open
+        && names_open
+        && args.outcome == TurnOutcome::Completed
+        && !args.marks.contains(&mark(human, turn.id()))
+    {
+        delivery::abandon(store, team, participant, AbandonCause::BatchNotSeen)?;
+        return Ok(TurnEnded {
+            settled: Settled::Unfinished,
+        });
+    }
+    let end = ReportedEnd {
+        agent_turn: Some(agent_turn),
+        outcome: match args.outcome {
+            TurnOutcome::Completed => Outcome::Completed,
+            TurnOutcome::Interrupted => Outcome::Interrupted,
+        },
+    };
+    let settled = match delivery::settle(store, team, participant, &end)? {
+        delivery::Settled::Completed => Settled::Completed,
+        delivery::Settled::Unfinished => Settled::Unfinished,
+        delivery::Settled::Stray => Settled::Stray,
+    };
+    Ok(TurnEnded { settled })
+}
+
+/// Ends every open session whose process no longer runs, as its end would: its open turn ends
+/// unfinished, and it is unknown again.
+pub(crate) fn sweep_gone(store: &mut Store, attended: &Attended) -> Result<(), StoreError> {
+    for (session, process) in store.open_sessions_with_process()? {
+        if !runs(process) {
+            end(store, session, "its process ended")?;
+            attended.set(session, None);
+        }
+    }
+    Ok(())
+}
+
+/// `session` ended for `why`, as [`end`], and is unknown from then on.
+pub(crate) fn ended(
+    store: &mut Store,
+    attended: &Attended,
+    session: SessionId,
+    why: &str,
+) -> Result<(), StoreError> {
+    end(store, session, why)?;
+    attended.set(session, None);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use descant_protocol::TurnOutcome;
+
+    /// A session is unknown until a turn of it starts or ends, busy from a start to its end,
+    /// and unknown again once it has ended.
+    #[test]
+    fn a_session_is_busy_from_a_turn_start_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("state.db")).unwrap();
+        let attended = Attended::new(dir.path().join("attended.key"));
+        let session = store
+            .register_session(&NewSession {
+                agent: "codex",
+                agent_session: Some("a"),
+                process: None,
+                directory: "/work",
+                codex_home: None,
+            })
+            .unwrap();
+        let human = [7; 32];
+        assert_eq!(attended.activity(session), None);
+        turn_start(&mut store, &human, &attended, session, "t1").unwrap();
+        assert_eq!(attended.activity(session), Some(Activity::Busy));
+        let end = TurnEndArgs {
+            agent_turn: "t1".into(),
+            outcome: TurnOutcome::Completed,
+            marks: Vec::new(),
+        };
+        let ended_turn = turn_end(&mut store, &human, &attended, session, &end).unwrap();
+        assert_eq!(ended_turn.settled, Settled::Nothing);
+        assert_eq!(attended.activity(session), Some(Activity::Idle));
+        ended(&mut store, &attended, session, "it ended").unwrap();
+        assert_eq!(attended.activity(session), None);
+    }
+
+    #[test]
+    fn a_mark_names_its_turn_and_differs_by_turn_and_human() {
+        let one = mark(&[1; 32], TurnId::new(5));
+        assert!(one.starts_with("descant-batch:5:") && one.len() == "descant-batch:5:".len() + 16);
+        assert_ne!(one, mark(&[1; 32], TurnId::new(6)));
+        assert_ne!(one, mark(&[2; 32], TurnId::new(5)));
+        assert_eq!(
+            descant_agents::hooks::marks_in(&one),
+            std::slice::from_ref(&one)
+        );
     }
 }

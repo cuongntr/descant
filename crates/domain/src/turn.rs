@@ -67,6 +67,9 @@ pub enum AbandonCause {
     /// The session the turn was opened for stopped attending its participant: it ended, was
     /// replaced by a newer session, or attends another team.
     SessionLeft,
+    /// The agent reported the turn of an attended session completed, but the batch's mark is
+    /// not in the session's transcript: the agent may never have been given the batch.
+    BatchNotSeen,
 }
 
 /// Why a turn ended unfinished.

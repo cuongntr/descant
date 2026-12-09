@@ -72,6 +72,36 @@ impl Home {
         child.wait_with_output().unwrap()
     }
 
+    /// Runs `descant hook <agent> <event>` as the agent would, with `input` on its stdin, and
+    /// gives its output; the test process is the session's process, as `claude` is a hook's
+    /// parent.
+    pub fn hook(&self, agent: &str, event: &str, input: &str) -> Output {
+        let state = self.state.display().to_string();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_descant"))
+            .args(["hook", agent, event, "--state-dir", &state])
+            .env_remove("DESCANT_STATE_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "descant hook {event} did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().unwrap()
+    }
+
     pub fn path(&self) -> std::ffi::OsString {
         let mut path = self.bin.clone().into_os_string();
         if let Some(rest) = std::env::var_os("PATH") {

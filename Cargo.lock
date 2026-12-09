@@ -490,10 +490,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "descant-attended"
+version = "0.0.1"
+dependencies = [
+ "descant-agents",
+ "descant-client",
+ "descant-protocol",
+]
+
+[[package]]
 name = "descant-cli"
 version = "0.0.1"
 dependencies = [
  "clap",
+ "descant-attended",
  "descant-client",
  "descant-daemon",
  "descant-mcp",

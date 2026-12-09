@@ -474,6 +474,27 @@ impl Store {
         open_turn_of(&self.conn, participant)
     }
 
+    /// The turn of `participant` bound to the agent's turn `agent_turn`, open or not, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn turn_bound_to(
+        &self,
+        participant: ParticipantId,
+        agent_turn: &str,
+    ) -> Result<Option<TurnId>, StoreError> {
+        let found: Option<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT id FROM turn WHERE participant = ?1 AND agent_turn = ?2
+                 ORDER BY id DESC LIMIT 1",
+            )?
+            .query_row((sql(participant.get())?, agent_turn), |row| row.get(0))
+            .optional()?;
+        Ok(found.map(codec::id).transpose()?.map(TurnId::new))
+    }
+
     /// Every open turn, oldest first. On start the daemon ends each one unfinished
     /// (FEAT-002 design, "Mail lifecycle").
     ///

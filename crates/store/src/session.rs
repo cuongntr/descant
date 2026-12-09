@@ -314,6 +314,29 @@ impl Store {
             .and_then(|s| s.process))
     }
 
+    /// Every open session named by a process, with that process.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`], [`StoreError::Corrupt`].
+    pub fn open_sessions_with_process(&self) -> Result<Vec<(SessionId, Process)>, StoreError> {
+        let ids: Vec<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT id FROM session WHERE ended_at IS NULL AND pid IS NOT NULL ORDER BY id",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut open = Vec::new();
+        for id in ids {
+            let id = SessionId::new(codec::id(id)?);
+            if let Some(process) = self.session(id)?.and_then(|s| s.process) {
+                open.push((id, process));
+            }
+        }
+        Ok(open)
+    }
+
     /// Gives an open session named by its session id alone its process, once a call carries
     /// both; a session that has a process keeps it.
     ///

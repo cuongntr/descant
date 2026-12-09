@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     CloseResult, DaemonStatus, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION, Request,
     Response, SendResult, SessionState, StartResult, Status, StopResult, Stopping, TeamDescription,
-    View, tools,
+    TurnEnded, TurnStarted, View, tools,
 };
 
 /// The schema document.
@@ -85,6 +85,14 @@ pub fn document() -> Value {
         (
             "team.attend".to_owned(),
             generator.subschema_for::<SessionState>().to_value(),
+        ),
+        (
+            "session.turn_start".to_owned(),
+            generator.subschema_for::<TurnStarted>().to_value(),
+        ),
+        (
+            "session.turn_end".to_owned(),
+            generator.subschema_for::<TurnEnded>().to_value(),
         ),
     ]);
     let tools = tools::document(&mut generator);

@@ -6,7 +6,7 @@
 //! Descant ends the turn itself. Every change goes through `domain`'s types and the store's
 //! write rule.
 
-use descant_domain::ids::{AgentTurnId, ParticipantId, TeamId, TurnId};
+use descant_domain::ids::{AgentTurnId, ParticipantId, SessionId, TeamId, TurnId};
 use descant_domain::turn::{
     AbandonCause, OpenTurn, ReportedEnd, Settlement, UnfinishedReason, UnfinishedTurn,
 };
@@ -25,6 +25,24 @@ pub(crate) fn offer(
     store: &mut Store,
     worker: ParticipantId,
 ) -> Result<Option<Offered>, StoreError> {
+    offer_to(store, worker, None)
+}
+
+/// [`offer`] to `participant`, the Human's participant of a team, in a turn of `session`, the
+/// session attending it.
+pub(crate) fn offer_attended(
+    store: &mut Store,
+    participant: ParticipantId,
+    session: SessionId,
+) -> Result<Option<Offered>, StoreError> {
+    offer_to(store, participant, Some(session))
+}
+
+fn offer_to(
+    store: &mut Store,
+    worker: ParticipantId,
+    session: Option<SessionId>,
+) -> Result<Option<Offered>, StoreError> {
     if store.open_turn_of(worker)?.is_some() {
         return Ok(None);
     }
@@ -33,8 +51,12 @@ pub(crate) fn offer(
         return Ok(None);
     }
     let id = store.next_turn_id()?;
-    let (turn, batch) = OpenTurn::open(id, worker, None, &pending)
-        .map_err(|e| StoreError::Corrupt(format!("offering to worker {}: {e:?}", worker.get())))?;
+    let opened = match session {
+        None => OpenTurn::open(id, worker, None, &pending),
+        Some(session) => OpenTurn::open_attended(id, worker, session, None, &pending),
+    };
+    let (turn, batch) =
+        opened.map_err(|e| StoreError::Corrupt(format!("offering to {}: {e:?}", worker.get())))?;
     store.apply(&batch)?;
     let mails = store.offered_mails(turn.id())?;
     Ok(Some(Offered {
@@ -149,6 +171,9 @@ fn record_unfinished(
             AbandonCause::StartFailed => "the agent did not start the turn".to_owned(),
             AbandonCause::SessionLeft => {
                 "the session it was opened for stopped attending".to_owned()
+            }
+            AbandonCause::BatchNotSeen => {
+                "its batch's mark is not in the session's transcript".to_owned()
             }
         },
     };

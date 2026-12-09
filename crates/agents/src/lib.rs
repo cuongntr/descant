@@ -15,6 +15,7 @@ use descant_domain::score::RoleName;
 pub mod claude_code;
 pub mod codex;
 pub mod config;
+pub mod hooks;
 pub mod pi;
 
 /// A coding agent Descant runs as a worker.

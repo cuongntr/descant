@@ -79,6 +79,19 @@ enum Command {
     /// Show what `status` shows in the terminal, updated each second, with each team's latest
     /// mail in every state and older mail page by page.
     View,
+    /// Report an attended session's turn to the daemon, as the agent's hook for `event`, reading
+    /// the hook's input on stdin. Prints only what the agent is to be given, and exits 0
+    /// whatever happens, so the session goes on when Descant is absent.
+    #[command(hide = true)]
+    Hook {
+        /// The agent whose hook this is: `claude-code`.
+        agent: String,
+        /// The hook's event, such as `UserPromptSubmit`.
+        event: String,
+        /// The state directory of the Descant that set the hook up.
+        #[arg(long)]
+        state_dir: std::path::PathBuf,
+    },
     /// Serve Descant's tools to a coding agent over stdio, as the participant whose credential
     /// is in the file. The daemon names this command in each worker's configuration.
     Mcp {
@@ -143,6 +156,15 @@ enum DaemonAction {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Command::Hook {
+        agent,
+        event,
+        state_dir,
+    } = &cli.command
+    {
+        hook(agent, event, state_dir);
+        return ExitCode::SUCCESS;
+    }
     match run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -170,6 +192,18 @@ fn start(state: &StateDir, args: StartArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// `descant hook`: never fails, and prints nothing unless the agent is to be given something.
+fn hook(agent: &str, event: &str, state_dir: &std::path::Path) {
+    let mut input = String::new();
+    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).is_err() {
+        return;
+    }
+    let state = StateDir::at(state_dir);
+    if let Some(output) = descant_attended::hook(&state, agent, event, &input) {
+        println!("{output}");
+    }
+}
+
 fn run(command: Command) -> Result<(), String> {
     if let Command::Score {
         action: ScoreAction::Check { files },
@@ -179,7 +213,9 @@ fn run(command: Command) -> Result<(), String> {
     }
     let state = StateDir::from_env().map_err(|e| e.to_string())?;
     match command {
-        Command::Score { .. } => unreachable!("answered above, without the state directory"),
+        Command::Score { .. } | Command::Hook { .. } => {
+            unreachable!("answered before, without the state directory")
+        }
         Command::Daemon { action } => match action {
             DaemonAction::Start => daemon::start(&state),
             DaemonAction::Stop => daemon::stop(&state),

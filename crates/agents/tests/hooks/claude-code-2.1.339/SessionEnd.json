@@ -1,0 +1,9 @@
+{
+  "session_id": "7ed8b4bf-d28b-45f6-bb68-8d4cf83f6f58",
+  "transcript_path": "/home/user/work/config/projects/-home-user-work-project/7ed8b4bf-d28b-45f6-bb68-8d4cf83f6f58.jsonl",
+  "cwd": "/home/user/work/project",
+  "scratchpad_dir": "/tmp/claude-1000/-home-user-work-project/7ed8b4bf-d28b-45f6-bb68-8d4cf83f6f58/scratchpad",
+  "prompt_id": "74c3ac33-d2e7-44cc-b4d3-0a90b2cc70ae",
+  "hook_event_name": "SessionEnd",
+  "reason": "clear"
+}

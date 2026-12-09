@@ -408,6 +408,89 @@
       },
       "type": "object"
     },
+    "Authenticated_TurnEndArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "agent_turn": {
+          "description": "The agent's own id of the turn that ended.",
+          "type": "string"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "marks": {
+          "default": [],
+          "description": "The batch marks found in the session's transcript: a completed turn acknowledges its\nbatch only when its mark is among them, which shows the batch reached the agent.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/$defs/TurnOutcome",
+          "description": "How it ended."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        }
+      },
+      "required": [
+        "agent_turn",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "Authenticated_TurnStartArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "agent_turn": {
+          "description": "The agent's own id of the turn: Claude Code's `prompt_id`, Codex's `turn_id`.",
+          "type": "string"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        }
+      },
+      "required": [
+        "agent_turn"
+      ],
+      "type": "object"
+    },
     "Authenticated_ViewArgs": {
       "description": "Params that carry the caller's credential, besides the method's own.",
       "properties": {
@@ -1289,6 +1372,40 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "A turn of the calling session started: the session is busy, and when it attends a team\nwith mail pending for the Human there, a turn is opened with that mail, bound to the\nagent's turn. An open turn of the session's ends unfinished first: a new turn means the\none before is over. An attended session only. Answered with [`TurnStarted`].",
+          "properties": {
+            "method": {
+              "const": "session.turn_start",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_TurnStartArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A turn of the calling session ended: the session is idle, and its open turn, if the end\nnames it, is settled. An attended session only. Answered with [`TurnEnded`].",
+          "properties": {
+            "method": {
+              "const": "session.turn_end",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_TurnEndArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -1486,6 +1603,31 @@
         "session"
       ],
       "type": "object"
+    },
+    "Settled": {
+      "description": "What `session.turn_end` did.",
+      "oneOf": [
+        {
+          "const": "completed",
+          "description": "The turn completed: its batch is acknowledged.",
+          "type": "string"
+        },
+        {
+          "const": "unfinished",
+          "description": "The turn ended unfinished: its batch is pending again, marked given again.",
+          "type": "string"
+        },
+        {
+          "const": "stray",
+          "description": "The end named a turn that is not open; it is in the team's record and settled nothing.",
+          "type": "string"
+        },
+        {
+          "const": "nothing",
+          "description": "No turn holds a batch for this end.",
+          "type": "string"
+        }
+      ]
     },
     "StartParams": {
       "additionalProperties": false,
@@ -1742,6 +1884,47 @@
       ],
       "type": "object"
     },
+    "TurnEnded": {
+      "description": "The answer of `session.turn_end`.",
+      "properties": {
+        "settled": {
+          "$ref": "#/$defs/Settled",
+          "description": "What the end did."
+        }
+      },
+      "required": [
+        "settled"
+      ],
+      "type": "object"
+    },
+    "TurnOutcome": {
+      "description": "How the agent says a turn of an attended session ended.",
+      "oneOf": [
+        {
+          "const": "completed",
+          "description": "It ended by itself.",
+          "type": "string"
+        },
+        {
+          "const": "interrupted",
+          "description": "It was interrupted.",
+          "type": "string"
+        }
+      ]
+    },
+    "TurnStarted": {
+      "description": "The answer of `session.turn_start`.",
+      "properties": {
+        "batch": {
+          "description": "The batch for the agent to be given in this turn, ending with its mark; `None` when no\nturn was opened.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "View": {
       "description": "The result of `view`.",
       "properties": {
@@ -1849,6 +2032,12 @@
     },
     "session.register": {
       "$ref": "#/$defs/SessionState"
+    },
+    "session.turn_end": {
+      "$ref": "#/$defs/TurnEnded"
+    },
+    "session.turn_start": {
+      "$ref": "#/$defs/TurnStarted"
     },
     "start": {
       "$ref": "#/$defs/StartResult"
