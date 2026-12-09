@@ -131,7 +131,10 @@ pub struct Run {
 /// What stopped it, in words: an agent's file it refuses, a lock held with `--no-wait`, or a
 /// failed write.
 pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
-    let lock = lock(&s.state, run)?;
+    under_lock(s, run, setup_locked)
+}
+
+fn setup_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     let Some(home) = s.claude_code.clone().filter(ClaudeCodeHome::found) else {
         say!(
             s,
@@ -143,11 +146,6 @@ pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     let settings = read_json(&home.settings)?;
     let claude_json = read_json(&home.claude_json)?;
     let found = ours.found(settings.value.as_ref(), claude_json.value.as_ref())?;
-    listing_read();
-    if lock.is_none() && s.state.setup_lock().exists() {
-        // A first setup began while this listing read the files: list again, after it.
-        return setup(s, run);
-    }
     let missing: Vec<(&str, bool)> = CLAUDE_CODE_HOOKS
         .into_iter()
         .filter(|(event, wait)| {
@@ -170,6 +168,7 @@ pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     running_warning(s)?;
     statements(s, Some(&home))?;
     if !run.yes {
+        listing_read();
         return say!(
             s,
             "Nothing was changed; `descant setup --yes` makes these changes."
@@ -226,7 +225,10 @@ pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
 ///
 /// What stopped it, in words.
 pub fn remove(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
-    let lock = lock(&s.state, run)?;
+    under_lock(s, run, remove_locked)
+}
+
+fn remove_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     let ours = Ours::new(&s.descant, &s.state);
     let home = s.claude_code.clone();
     let (settings, found) = match &home {
@@ -238,15 +240,11 @@ pub fn remove(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         }
         None => (None, Found::default()),
     };
-    listing_read();
-    if lock.is_none() && s.state.setup_lock().exists() {
-        // A first setup began while this listing read the files: list again, after it.
-        return remove(s, run);
-    }
     let key = s.state.attended_key();
     list_removal(s, home.as_ref(), &found)?;
     running_warning(s)?;
     if !run.yes {
+        listing_read();
         return say!(
             s,
             "Nothing was changed; `descant setup --remove --yes` takes these out."
@@ -308,6 +306,35 @@ pub fn remove(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         }
     }
     say!(s, "Removed.")
+}
+
+/// Runs `step` holding `setup.lock`. A listing with no lock file to hold, as before any setup,
+/// is written once it is whole, and made again under the lock if a first setup began meanwhile:
+/// it never shows a setup half done.
+fn under_lock(
+    s: &mut Setup<'_>,
+    run: Run,
+    step: fn(&mut Setup<'_>, Run) -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(_lock) = lock(&s.state, run)? {
+        return step(s, run);
+    }
+    let mut listing = Vec::new();
+    let listed = step(
+        &mut Setup {
+            descant: s.descant.clone(),
+            state: s.state.clone(),
+            claude_code: s.claude_code.clone(),
+            claude_running: s.claude_running.clone(),
+            out: &mut listing,
+        },
+        run,
+    );
+    if s.state.setup_lock().exists() {
+        return under_lock(s, run, step);
+    }
+    s.out.write_all(&listing).map_err(|e| e.to_string())?;
+    listed
 }
 
 /// Says what setup adds, and what is there already.

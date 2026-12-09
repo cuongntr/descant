@@ -888,3 +888,34 @@ fn a_server_changed_while_setup_runs_is_left_alone() {
     );
     assert_eq!(world.mcp_calls(), Vec::<String>::new());
 }
+
+/// A listing that has gathered everything it says, backups and key included, as a first setup
+/// runs to its end, is made again after it: it never mixes the states before and after.
+#[test]
+fn a_whole_listing_overtaken_by_a_first_setup_is_made_again() {
+    for args in [&["setup"][..], &["setup", "--remove"]] {
+        let world = World::new();
+        let hold = world.dir.path().join("hold");
+        let mut listing = world.command(args);
+        listing.env("DESCANT_LISTING_HOLD", hold.display().to_string());
+        let listing = listing.spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        world.ok(&["setup", "--yes"]);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "setup waited on the listing"
+        );
+        std::fs::write(&hold, "").unwrap();
+        let out = wait(listing, args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let listed = String::from_utf8(out.stdout).unwrap();
+        assert!(!listed.contains("backed up first"), "{listed}");
+        assert!(
+            !listed.contains("the registration key, written"),
+            "{listed}"
+        );
+        assert!(!listed.contains("adds the"), "{listed}");
+        assert!(!listed.contains("no hook entry of Descant's"), "{listed}");
+    }
+}
