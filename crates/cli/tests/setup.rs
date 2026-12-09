@@ -363,7 +363,8 @@ fn setup_lists_then_sets_up_once_and_removal_puts_everything_back() {
 }
 
 /// Without `CLAUDE_CONFIG_DIR`, setup uses `~/.claude/settings.json` and `~/.claude.json`, and
-/// creates them when they are absent; removal leaves nothing behind but Claude Code's own writes.
+/// creates them when they are absent; removal takes away the file setup created, and leaves
+/// Claude Code's own.
 #[test]
 fn without_a_configuration_directory_setup_uses_the_home() {
     let world = World::bare(false);
@@ -371,7 +372,7 @@ fn without_a_configuration_directory_setup_uses_the_home() {
     world.ok(&["setup", "--yes"]);
     world.assert_set_up();
     let removed = world.ok(&["setup", "--remove", "--yes"]);
-    assert_eq!(world.settings(), json!({}));
+    assert!(!world.settings_path().exists());
     assert_eq!(
         world.claude_json(),
         json!({"numStartups": 2, "mcpServers": {}})
@@ -608,4 +609,191 @@ fn a_worker_started_with_setup_applied_runs_none_of_the_entries() {
         "{listed}"
     );
     world.ok(&["daemon", "stop"]);
+}
+
+/// The Human's empty lists and objects, and an empty file, are left as they were: removal takes
+/// out only what setup added.
+#[test]
+fn removal_leaves_the_humans_empty_entries_and_files() {
+    for before in [
+        "{\"hooks\": {\"Stop\": []}}\n",
+        "{\"hooks\": {}}",
+        "",
+        "  \n",
+    ] {
+        let world = World::new();
+        std::fs::write(world.settings_path(), before).unwrap();
+        world.ok(&["setup", "--yes"]);
+        world.assert_set_up();
+        world.ok(&["setup", "--remove", "--yes"]);
+        assert_eq!(
+            std::fs::read_to_string(world.settings_path()).unwrap(),
+            before,
+            "{before:?}"
+        );
+    }
+}
+
+/// A hook of another agent naming this state directory, or one of Claude Code's under another
+/// event, is not Descant's for Claude Code: setup adds its own entries beside it and removal
+/// leaves it. One of Descant's that setup would not write, such as a waiter without
+/// `asyncRewake`, makes setup refuse.
+#[test]
+fn only_claude_codes_entries_under_their_event_are_descants() {
+    let world = World::new();
+    let descant = env!("CARGO_BIN_EXE_descant");
+    let state = world.state();
+    let codex = format!("{descant} hook codex Stop --state-dir {state}");
+    let misplaced = format!("{descant} hook claude-code Stop --state-dir {state}");
+    let mut settings = world.settings();
+    settings["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"hooks": [{"type": "command", "command": codex}]}));
+    settings["hooks"]["SessionStart"] =
+        json!([{"hooks": [{"type": "command", "command": misplaced}]}]);
+    let before = serde_json::to_string_pretty(&settings).unwrap();
+    std::fs::write(world.settings_path(), &before).unwrap();
+
+    world.ok(&["setup", "--yes"]);
+    // Setup's five, and the one under `SessionStart` (the helper counts Claude Code's only).
+    let hooks = world.descant_hooks();
+    assert_eq!(hooks.len(), 6, "{hooks:?}");
+    world.ok(&["setup", "--remove", "--yes"]);
+    assert_eq!(
+        std::fs::read_to_string(world.settings_path()).unwrap(),
+        before
+    );
+
+    let world = World::new();
+    let waiter = format!(
+        "{descant} hook claude-code Stop --wait --state-dir {}",
+        world.state()
+    );
+    let mut settings = world.settings();
+    settings["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"hooks": [{"type": "command", "command": waiter, "async": true}]}));
+    std::fs::write(world.settings_path(), settings.to_string()).unwrap();
+    let snapshot = world.snapshot();
+    let out = world.run(&["setup", "--yes"], &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("is not as setup writes it"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(world.snapshot(), snapshot);
+}
+
+/// Every entry of Descant's there before setup, which then has nothing to add: the files are
+/// backed up all the same, and removal lists the entries as in the backups.
+#[test]
+fn entries_all_there_before_setup_are_backed_up_and_listed() {
+    let world = World::new();
+    world.ok(&["setup", "--yes"]);
+    // A removal that did not finish: the backups and the key are gone, the entries are not.
+    std::fs::remove_dir_all(world.home.state.join("setup-backup")).unwrap();
+    let left = world.snapshot();
+
+    let said = world.ok(&["setup", "--yes"]);
+    assert!(said.contains("Descant's hook entries are there"), "{said}");
+    assert_eq!(world.snapshot().0, left.0);
+    assert!(
+        world
+            .home
+            .state
+            .join("setup-backup/claude-code-settings.json")
+            .exists()
+    );
+    assert!(
+        world
+            .home
+            .state
+            .join("setup-backup/claude-code-claude.json")
+            .exists()
+    );
+    let removed = world.ok(&["setup", "--remove", "--yes"]);
+    assert!(
+        removed.contains(&format!(
+            "{}: differs from its backup in `hooks.SessionEnd`, `hooks.SessionStart`, `hooks.Stop`, `hooks.UserPromptSubmit`",
+            world.settings_path().display()
+        )),
+        "{removed}"
+    );
+    assert!(
+        removed.contains(&format!(
+            "{}: differs from its backup in `mcpServers.descant`",
+            world.claude_json_path().display()
+        )),
+        "{removed}"
+    );
+    assert_eq!(world.descant_hooks(), Vec::<(String, String)>::new());
+}
+
+/// Removal's listing names each entry as it is in the file: duplicates, and entries written by
+/// another `descant` binary for this state directory.
+#[test]
+fn removal_lists_each_entry_as_it_is() {
+    let world = World::new();
+    world.ok(&["setup", "--yes"]);
+    let other = format!(
+        "/opt/elsewhere/descant hook claude-code Stop --state-dir {}",
+        world.state()
+    );
+    let mut settings = world.settings();
+    for _ in 0..2 {
+        settings["hooks"]["Stop"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"hooks": [{"type": "command", "command": other}]}));
+    }
+    std::fs::write(world.settings_path(), settings.to_string()).unwrap();
+    let listed = world.ok(&["setup", "--remove"]);
+    assert_eq!(
+        listed.matches(&format!("    Stop: {other}\n")).count(),
+        2,
+        "{listed}"
+    );
+    assert!(
+        listed.contains("\"args\":[\"mcp\",\"--attended\",\"--state-dir\""),
+        "{listed}"
+    );
+    world.ok(&["setup", "--remove", "--yes"]);
+    assert_eq!(world.descant_hooks(), Vec::<(String, String)>::new());
+    assert_eq!(
+        world.settings(),
+        serde_json::from_str::<Value>(SETTINGS).unwrap()
+    );
+}
+
+/// A listing waits for a setup or removal that runs, and with `--no-wait` refuses, so it never
+/// shows one half done; with no setup ever run it writes nothing, not even the lock.
+#[test]
+fn a_listing_waits_for_a_setup_that_runs() {
+    let world = World::new();
+    world.ok(&["setup"]);
+    assert!(!world.home.state.exists());
+    world.ok(&["setup", "--yes"]);
+
+    let lock = std::fs::File::open(world.home.state.join("setup.lock")).unwrap();
+    lock.lock().unwrap();
+    for args in [
+        &["setup", "--no-wait"][..],
+        &["setup", "--remove", "--no-wait"],
+    ] {
+        let out = world.run(args, &[]);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            stderr(&out).contains("another setup or removal is running"),
+            "{}",
+            stderr(&out)
+        );
+    }
+    let waiting = world.command(&["setup", "--remove"]).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(lock);
+    let out = wait(waiting, &["setup", "--remove"]);
+    assert!(out.status.success(), "{}", stderr(&out));
 }

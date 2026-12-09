@@ -280,3 +280,37 @@ EVIDENCE: the WP-005 evidence block, plus the tests added in the check rounds: h
 CHECK: three Codex rounds; round 3's findings fixed in the package by the owner's choice, without a fourth round
 NOT ADOPTED: round 1's request to drive a replying worker in the ten-wake test: the reply reaches the daemon as the worker's send, which the test makes; WP-007 runs a real worker
 ```
+
+```text
+ITEM: FEAT-003/WP-006
+RESULT: ready for check
+COMMIT: d75d9e0
+TREE: cfd0f19fbab75b67f542df9c7eee75edb95243c5
+VERIFIED: full — cargo xtask verify — pass — about 4 min
+ACCEPTANCE:
+  AC-012, AC-003, AC-008, setup twice — pass — setup_lists_then_sets_up_once_and_removal_puts_everything_back (crates/cli/tests/setup.rs; temporary CLAUDE_CONFIG_DIR and HOME, a stand-in `claude`)
+           seen failing: before the change (no `descant setup`)
+  ~/.claude without CLAUDE_CONFIG_DIR — pass — without_a_configuration_directory_setup_uses_the_home
+  interrupted after each change, and between a backup and its change — pass — setup_and_removal_stopped_at_any_point_finish_when_run_again
+  an entry found before setup is removed and listed — pass — an_entry_found_before_setup_is_taken_out_and_listed
+  two together run one after the other; --no-wait refuses — pass — two_setups_started_together_run_one_after_the_other
+  a foreign `descant` server, entries of another state directory — pass — an_entry_not_of_this_descant_makes_setup_refuse_the_agent
+  settings.json written during setup is refused — pass — a_settings_file_written_while_setup_runs_is_refused
+  INV-008, and the warning while `claude` runs — pass — a_worker_started_with_setup_applied_runs_none_of_the_entries
+           seen failing: before the change (no `descant setup`)
+OUTSIDE THE PACKAGE: descant-supervisor gains `running(program)` and descant-daemon `processes_running`, for the warning; StateDir gains setup_lock and setup_backup
+DECISIONS: settings.json is rewritten through serde_json (pretty, keys in serde's order); removal writes the backup's bytes back when nothing else changed; backups are setup-backup/<agent>-<file>, with `.absent` for a file that did not exist, and go after a complete removal; crash points and the agent's write are test-only (feature test-hooks)
+NOT DONE: `health` naming a partial setup (WP-012)
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-003/WP-006
+CHECK: SEND BACK
+ROUND: 1 of 3
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: cfd0f19fbab75b67f542df9c7eee75edb95243c5, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/attended/src/setup.rs:246 — removal dropped the Human's empty hook lists and objects and turned an absent or empty settings.json into JSON — fixed: empties are pruned only when the backup lacks them, the backup's bytes are written back, an absent file is removed again (removal_leaves_the_humans_empty_entries_and_files) | setup.rs:517 — recognition ignored the agent and the event an entry is under — fixed: only `hook claude-code <event>` under that event, with the waiter's properties checked; one that does not fit makes setup refuse (only_claude_codes_entries_under_their_event_are_descants) | setup.rs:177 — no backup when every entry was there — fixed: both files are backed up on each --yes, once (entries_all_there_before_setup_are_backed_up_and_listed) | setup.rs:379 — removal's listing rebuilt commands and folded duplicates — fixed: each entry and the server listed as found (removal_lists_each_entry_as_it_is) | setup.rs:134 — listings took no lock — fixed: a shared lock when setup.lock exists, --no-wait honoured (a_listing_waits_for_a_setup_that_runs)
+CAUSE: code-error
+```
