@@ -314,3 +314,14 @@ RAN: read the diff; no reruns
 FINDINGS: crates/attended/src/setup.rs:246 — removal dropped the Human's empty hook lists and objects and turned an absent or empty settings.json into JSON — fixed: empties are pruned only when the backup lacks them, the backup's bytes are written back, an absent file is removed again (removal_leaves_the_humans_empty_entries_and_files) | setup.rs:517 — recognition ignored the agent and the event an entry is under — fixed: only `hook claude-code <event>` under that event, with the waiter's properties checked; one that does not fit makes setup refuse (only_claude_codes_entries_under_their_event_are_descants) | setup.rs:177 — no backup when every entry was there — fixed: both files are backed up on each --yes, once (entries_all_there_before_setup_are_backed_up_and_listed) | setup.rs:379 — removal's listing rebuilt commands and folded duplicates — fixed: each entry and the server listed as found (removal_lists_each_entry_as_it_is) | setup.rs:134 — listings took no lock — fixed: a shared lock when setup.lock exists, --no-wait honoured (a_listing_waits_for_a_setup_that_runs)
 CAUSE: code-error
 ```
+
+```text
+ITEM: FEAT-003/WP-006
+CHECK: SEND BACK
+ROUND: 2 of 3 (round 1: empty containers and absent files, recognition, backups, removal's listing, listings' lock — fixed in 0afdb2c)
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: e41e1aec3c82ac46c596edd2f436018e839742a4, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/attended/src/setup.rs:643 — removal dropped a group with a `matcher` whose last hook was Descant's — fixed: only a group of setup's form (its list alone) goes (removal_keeps_the_humans_group_around_an_entry) | setup.rs:1006 — a listing with no setup.lock yet could see a first setup half done — fixed: a listing that finds the lock file appeared after its reads lists again under the lock (a_listing_overtaken_by_a_first_setup_lists_again) | setup.rs:228 — `claude mcp remove` ran without checking the server again — fixed: the server is read again just before `claude mcp add` and `remove`, and a change refuses (a_server_changed_while_setup_runs_is_left_alone) | setup.rs:310 — the listing omitted backups when entries were there — fixed: each backup not yet made is listed (entries_all_there_before_setup_are_backed_up_and_listed)
+CAUSE: code-error
+```

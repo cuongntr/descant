@@ -131,7 +131,7 @@ pub struct Run {
 /// What stopped it, in words: an agent's file it refuses, a lock held with `--no-wait`, or a
 /// failed write.
 pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
-    let _lock = lock(&s.state, run)?;
+    let lock = lock(&s.state, run)?;
     let Some(home) = s.claude_code.clone().filter(ClaudeCodeHome::found) else {
         say!(
             s,
@@ -143,6 +143,11 @@ pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     let settings = read_json(&home.settings)?;
     let claude_json = read_json(&home.claude_json)?;
     let found = ours.found(settings.value.as_ref(), claude_json.value.as_ref())?;
+    listing_read();
+    if lock.is_none() && s.state.setup_lock().exists() {
+        // A first setup began while this listing read the files: list again, after it.
+        return setup(s, run);
+    }
     let missing: Vec<(&str, bool)> = CLAUDE_CODE_HOOKS
         .into_iter()
         .filter(|(event, wait)| {
@@ -204,6 +209,7 @@ pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
             .to_vec();
         args.push(s.descant.display().to_string());
         args.extend(ours.server_args());
+        server_still(&home.claude_json, None)?;
         claude(program, &args)?;
         crash_point("setup-server");
     }
@@ -220,7 +226,7 @@ pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
 ///
 /// What stopped it, in words.
 pub fn remove(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
-    let _lock = lock(&s.state, run)?;
+    let lock = lock(&s.state, run)?;
     let ours = Ours::new(&s.descant, &s.state);
     let home = s.claude_code.clone();
     let (settings, found) = match &home {
@@ -232,6 +238,11 @@ pub fn remove(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         }
         None => (None, Found::default()),
     };
+    listing_read();
+    if lock.is_none() && s.state.setup_lock().exists() {
+        // A first setup began while this listing read the files: list again, after it.
+        return remove(s, run);
+    }
     let key = s.state.attended_key();
     list_removal(s, home.as_ref(), &found)?;
     running_warning(s)?;
@@ -267,6 +278,7 @@ pub fn remove(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
             return Err("Claude Code: `claude` is not on PATH, and its MCP server is taken out only through `claude mcp remove`".to_owned());
         };
         let args = ["mcp", "remove", "--scope", "user", "descant"].map(str::to_owned);
+        server_still(&home.claude_json, found.server.as_ref())?;
         claude(program, &args)?;
         crash_point("remove-server");
     }
@@ -322,23 +334,14 @@ fn list_setup(
                 ours.hook_command("claude-code", event, *wait)
             )?;
         }
-        say!(
-            s,
-            "    backup, once, before its first change: {}",
-            backup_of(&s.state, SETTINGS_BACKUP).display()
-        )?;
     }
+    backup_listed(s, SETTINGS_BACKUP)?;
     if server_missing {
         say!(
             s,
             "  {}: adds the MCP server `descant` through `claude mcp add --scope user`: {}",
             home.claude_json.display(),
             ours.server_command()
-        )?;
-        say!(
-            s,
-            "    backup, once, before its first change: {}",
-            backup_of(&s.state, CLAUDE_JSON_BACKUP).display()
         )?;
     } else {
         say!(
@@ -347,11 +350,24 @@ fn list_setup(
             home.claude_json.display()
         )?;
     }
+    backup_listed(s, CLAUDE_JSON_BACKUP)?;
     if !s.state.attended_key().exists() {
         say!(
             s,
             "  {}: the registration key, written (0600)",
             s.state.attended_key().display()
+        )?;
+    }
+    Ok(())
+}
+
+/// Says the backup setup makes of a file, unless it is made already.
+fn backup_listed(s: &mut Setup<'_>, name: &str) -> Result<(), String> {
+    if matches!(Backup::read(&s.state, name)?, Backup::None) {
+        say!(
+            s,
+            "    backed up first, once, to {}",
+            backup_of(&s.state, name).display()
         )?;
     }
     Ok(())
@@ -620,8 +636,8 @@ fn add_hook(settings: &mut Value, event: &str, command: &str, wait: bool) -> Res
 }
 
 /// Takes every hook of Descant's naming this state directory out of `settings`, with each
-/// group this leaves empty, and each event's list and the `hooks` object this leaves empty unless
-/// `backup`, the file before setup, holds it.
+/// group of setup's form this leaves empty, and each event's list and the `hooks` object this
+/// leaves empty unless `backup`, the file before setup, holds it.
 fn take_out_hooks(settings: &mut Value, ours: &Ours, backup: Option<&Value>) {
     let Some(root) = settings.as_object_mut() else {
         return;
@@ -641,12 +657,15 @@ fn take_out_hooks(settings: &mut Value, ours: &Ours, backup: Option<&Value>) {
         };
         let before = groups.len();
         groups.retain_mut(|group| {
+            // A group setup wrote holds only its list; one with more, such as a `matcher`,
+            // is the Human's and stays.
+            let setups = group.as_object().is_some_and(|group| group.len() == 1);
             let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
                 return true;
             };
             let had = list.len();
             list.retain(|hook| entry(event, hook).is_none_or(|e| e.state != ours.state));
-            had == list.len() || !list.is_empty()
+            had == list.len() || !list.is_empty() || !setups
         });
         if groups.is_empty() && before > 0 && !in_backup(&["hooks", event]) {
             emptied.push(event.clone());
@@ -968,6 +987,25 @@ fn write_key(state: &StateDir) -> Result<(), String> {
     made.map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
+/// Refuses unless the server `descant` in `claude_json` is still `was`, just before `claude`
+/// changes it: Claude Code may have written the file since setup read it.
+fn server_still(claude_json: &Path, was: Option<&Value>) -> Result<(), String> {
+    agent_sets_server(claude_json);
+    let now = read_json(claude_json)?.value;
+    let server = now
+        .as_ref()
+        .and_then(|v| v.get("mcpServers")?.get("descant"));
+    if server == was {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: the MCP server `descant` changed while setup ran; nothing was changed in it: \
+             run again",
+            claude_json.display()
+        ))
+    }
+}
+
 /// Runs `claude` with `args`, Claude Code's own writer of `~/.claude.json`.
 fn claude(program: &Path, args: &[String]) -> Result<(), String> {
     let out = Command::new(program)
@@ -1107,6 +1145,32 @@ fn agent_writes(path: &Path) {
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = path;
+}
+
+/// Holds a listing that has read the agent's files until the file `DESCANT_LISTING_HOLD` names
+/// exists, so a test can start a setup meanwhile; only with the `test-hooks` feature.
+fn listing_read() {
+    #[cfg(feature = "test-hooks")]
+    if let Some(hold) = std::env::var_os("DESCANT_LISTING_HOLD") {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !Path::new(&hold).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+/// Sets the server `descant` in `claude_json` to the JSON in `DESCANT_AGENT_SETS_SERVER`, as
+/// Claude Code would, just before setup checks it again; only with the `test-hooks` feature.
+fn agent_sets_server(claude_json: &Path) {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(server) = std::env::var("DESCANT_AGENT_SETS_SERVER") {
+        let mut value: Value =
+            serde_json::from_slice(&fs::read(claude_json).expect("the test's file")).unwrap();
+        value["mcpServers"]["descant"] = serde_json::from_str(&server).unwrap();
+        fs::write(claude_json, value.to_string()).expect("the test's write");
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = claude_json;
 }
 
 #[cfg(test)]

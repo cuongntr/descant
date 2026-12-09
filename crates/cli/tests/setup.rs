@@ -135,6 +135,8 @@ impl World {
             .env("HOME", self.user_home())
             .env_remove("DESCANT_CRASH_AFTER")
             .env_remove("DESCANT_AGENT_WRITES")
+            .env_remove("DESCANT_LISTING_HOLD")
+            .env_remove("DESCANT_AGENT_SETS_SERVER")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -697,6 +699,14 @@ fn entries_all_there_before_setup_are_backed_up_and_listed() {
     std::fs::remove_dir_all(world.home.state.join("setup-backup")).unwrap();
     let left = world.snapshot();
 
+    let listed = world.ok(&["setup"]);
+    for backup in ["claude-code-settings.json", "claude-code-claude.json"] {
+        let line = format!(
+            "backed up first, once, to {}/setup-backup/{backup}",
+            world.state()
+        );
+        assert!(listed.contains(&line), "{line:?} not in:\n{listed}");
+    }
     let said = world.ok(&["setup", "--yes"]);
     assert!(said.contains("Descant's hook entries are there"), "{said}");
     assert_eq!(world.snapshot().0, left.0);
@@ -796,4 +806,85 @@ fn a_listing_waits_for_a_setup_that_runs() {
     drop(lock);
     let out = wait(waiting, &["setup", "--remove"]);
     assert!(out.status.success(), "{}", stderr(&out));
+}
+
+/// A group of the Human's, with a `matcher`, that holds an entry of Descant's keeps its keys
+/// when removal takes the entry out.
+#[test]
+fn removal_keeps_the_humans_group_around_an_entry() {
+    let world = World::new();
+    let left = format!(
+        "{} hook claude-code Stop --state-dir {}",
+        env!("CARGO_BIN_EXE_descant"),
+        world.state()
+    );
+    let mut settings = world.settings();
+    settings["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"matcher": "x", "hooks": [{"type": "command", "command": left}]}));
+    std::fs::write(world.settings_path(), settings.to_string()).unwrap();
+    world.ok(&["setup", "--yes"]);
+    world.ok(&["setup", "--remove", "--yes"]);
+    let stop = &world.settings()["hooks"]["Stop"];
+    assert_eq!(stop[1], json!({"matcher": "x", "hooks": []}), "{stop}");
+}
+
+/// A listing that read the files as a first setup began lists again once that setup has
+/// ended, so it never shows a setup half done.
+#[test]
+fn a_listing_overtaken_by_a_first_setup_lists_again() {
+    let world = World::new();
+    let hold = world.dir.path().join("hold");
+    let hold_text = hold.display().to_string();
+    let mut listing = world.command(&["setup"]);
+    listing.env("DESCANT_LISTING_HOLD", &hold_text);
+    let listing = listing.spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    world.ok(&["setup", "--yes"]);
+    std::fs::write(&hold, "").unwrap();
+    let out = wait(listing, &["setup"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let listed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        listed.contains("Descant's hook entries are there"),
+        "{listed}"
+    );
+    assert!(!listed.contains("adds the hook entries"), "{listed}");
+}
+
+/// A server `descant` that changes between removal's reading `.claude.json` and its `claude mcp
+/// remove` is not removed; nor is one that appears before setup's `claude mcp add`.
+#[test]
+fn a_server_changed_while_setup_runs_is_left_alone() {
+    let foreign = r#"{"type": "stdio", "command": "npx", "args": ["descant-mcp"]}"#;
+    let world = World::new();
+    world.ok(&["setup", "--yes"]);
+    let out = world.run(
+        &["setup", "--remove", "--yes"],
+        &[("DESCANT_AGENT_SETS_SERVER", foreign)],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("the MCP server `descant` changed while setup ran"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        world.claude_json()["mcpServers"]["descant"]["command"],
+        "npx"
+    );
+    assert_eq!(world.mcp_calls(), ["add"]);
+
+    let world = World::new();
+    let out = world.run(
+        &["setup", "--yes"],
+        &[("DESCANT_AGENT_SETS_SERVER", foreign)],
+    );
+    assert!(!out.status.success());
+    assert_eq!(
+        world.claude_json()["mcpServers"]["descant"]["command"],
+        "npx"
+    );
+    assert_eq!(world.mcp_calls(), Vec::<String>::new());
 }
