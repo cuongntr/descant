@@ -81,7 +81,9 @@ design accepted, D-009 and D-010 are in force, and D-004, INV-008 and the produc
 7. **Two rules in force change with this design.** D-004 says every control-channel call carries
    a participant's credential; a call of an attended session carries the registration key and the
    session's id instead (decision 3), so D-004 becomes: *"... with, on every call, a participant's
-   credential or, for an attended session, the registration key and the session's agent id"*.
+   credential or, for an attended session, the registration key and the session's agent id or,
+   for Claude Code's MCP server, which is given none, its parent process"* (the case decision 3
+   describes).
    The invariant INV-008 says the Human's agent configuration is left unchanged; setup changes it on purpose,
    so its rule becomes: *"A worker runs none of the Human's hooks, MCP servers, extensions or
    settings, Descant's attended entries included; the Human's agent configuration changes only by
@@ -318,9 +320,12 @@ loader), so a session always reaches the Descant that set it up. An agent's home
 entries of one state directory only: setup refuses an agent whose home holds Descant's entries
 for another state directory, naming it, and changes nothing there; removal takes out only
 entries naming its own. So two Descants (`DESCANT_STATE_DIR`, for tests and development) never
-share an agent's home. Each setup and removal also holds an advisory lock (`flock`) on the
-directory holding each agent file it changes, from its read to its rename, so a second Descant
-reading the same home at that moment sees the first's entries and refuses.
+share an agent's home. For each agent, setup and removal hold an advisory lock (`flock`) on the agent's home
+directory (`~/.claude` or `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, pi's agent directory) from before
+the check of whose entries the home holds until the last of that agent's files is changed, so
+the check and every change for one agent are one step for any Descant: a second Descant waits,
+then sees the first's entries and refuses. A directory, unlike a file replaced by rename, keeps
+its identity while it is locked.
 
 **What setup added.** Removal takes out only what setup added, not everything that looks like
 Descant's: an entry of Descant's form that was already there (left by an earlier install, or
@@ -435,7 +440,7 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
 |---|---|---|
 | RISK-001 | A Claude Code session idle for longer than the waiter's timeout is no longer woken | decision 6: the bound is stated; the daemon sees the waiter's call close, the waiting view says *not woken*, and the person's next prompt takes the mail |
 | RISK-002 | A later Codex version runs hooks elsewhere (the earlier spike saw a shared managed app-server; the 2026-12-09 spike saw the interactive process) or drops the flag | Codex sessions end by `SessionEnd` or by being replaced, which hold either way; the real attended tests run Codex with the flag at each tested version |
-| RISK-003 | An agent version changes its hook input, its transcript or its extension events | hook inputs and transcripts are recorded fixtures per tested version (REQ-041); a hook that cannot read its input exits 0 and `health` reports it |
+| RISK-003 | An agent version changes its hook input, its transcript or its extension events | hook inputs and transcripts are recorded fixtures per tested version (REQ-041); a hook, or the pi extension, that cannot read an input exits 0 (or carries on) and reports the failure to the daemon with `session.fault` when it can reach it; the daemon keeps the latest per agent and event, and `health` reports it as a problem with the agent's version and the fix |
 | RISK-004 | Setup corrupts a file, or loses a change the agent makes to it while setup runs | `~/.claude.json` is changed only through `claude mcp add` and `remove`; the others are parsed and written with their formatting kept, read again before each rename and redone when changed; a file that cannot be parsed is refused; a test writes the file between setup's read and its rename |
 | RISK-005 | A later version writes `additionalContext` to its transcript differently, so no attended turn completes | the mark is searched for as text anywhere in the transcript, not in one field; recorded transcripts per tested version are fixtures of the `Stop` hook's check |
 
