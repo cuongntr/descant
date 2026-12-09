@@ -93,3 +93,50 @@ OWNER DECISION: the round-3 finding (code-error) fixed in this package, without 
 ACCEPTANCE: as in the handing-back block above, all pass
 RISK ACCEPTED: none
 ```
+
+```text
+ITEM: FEAT-003/WP-003
+RESULT: ready to accept once the owner decides the open findings of check round 3
+COMMIT: 30e04c1 (series 52d710e, 79ad377, 30e04c1)
+TREE: 6ea7f680cbd991925d5533c97054f99477c346db
+VERIFIED: full — cargo xtask verify — pass on this tree
+ACCEPTANCE:
+  a completed turn acknowledges its batch — pass — cli tests/hooks.rs a_completed_turn_acknowledges_the_mail_pending_before_the_session_attended (recorded Claude Code 2.1.339 inputs, daemon of the tree)
+           seen failing: n/a, new
+  interrupted by the next prompt, session ended, missing mark, daemon restart: mail unacknowledged and given again — pass — a_turn_the_next_prompt_interrupts_gives_its_mail_again, a_session_that_ends_leaves_its_mail_to_be_given_again, a_turn_whose_mark_is_not_in_the_transcript_gives_its_mail_again, a_daemon_restart_leaves_the_open_turns_mail_to_be_given_again; process gone: a_session_whose_process_is_gone_leaves_its_mail_pending
+           seen failing: the missing-mark test fails with the mark check disabled
+  mail pending before attending is taken in the session's turn (AC-009) — pass — the completed-turn test sends before attending
+           seen failing: n/a
+  with the daemon stopped every hook exits 0 with no output within its timeout (AC-005 in part) — pass — with_the_daemon_stopped_every_hook_prints_nothing_and_exits_0 (< 2 s each); a daemon that does not answer, or trickles: a_daemon_that_does_not_answer_is_taken_as_absent, a_daemon_that_trickles_or_never_accepts_is_taken_as_absent
+           seen failing: both fail with a 30 s or 300 s wait
+  cargo xtask check-deps holds the new arrows — pass — attended -> client, protocol, agents; cli -> attended in xtask/src/deps.rs
+           seen failing: n/a
+  busy, idle or unknown — pass — daemon unit test a_session_is_busy_from_a_turn_start_to_its_end (a late end of another turn leaves it busy)
+           seen failing: n/a
+OUTSIDE THE PACKAGE: Client::connect_within (client crate); domain AbandonCause::BatchNotSeen with its store code abandoned:batch_not_seen
+DECISIONS: session.turn_start/turn_end in protocol 3 (unreleased); the batch mark descant-batch:<turn>:<16 hex> derived from the Human's credential hash, so no state is kept; the Stop hook sends every mark found in the transcript and the daemon compares; the next prompt ends the open turn as Reported(Interrupted); an end with no open turn and no turn bound to it does nothing (a turn with no batch); the hook answers nothing after 3 s in all
+NOT DONE: none
+RISK ACCEPTED: none yet
+```
+
+```text
+ITEM: FEAT-003/WP-003
+CHECK: SEND BACK
+ROUND: 3 of 3 (round 1: a late Stop made a busy session idle, 30 s answer timeout, SessionEnd redelivery untested; round 2: unbounded connect, trickling answer; all fixed)
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: 6ea7f680cbd991925d5533c97054f99477c346db, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/attended/src/lib.rs:23 — the hook's deadline is 3 s in all, the design says connect with a timeout of one second; a stuck daemon delays the session up to 3 s | crates/cli/tests/hooks.rs:356 — the backlog-filling connects are blocking before set_nonblocking, so the "never accepts" case may not reach a full backlog and may not test what it says
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-003
+RESULT: accepted and closed
+COMMIT: a8587c1 (series 52d710e, 79ad377, 30e04c1, a8587c1)
+TREE: 7d0e66427ed5e2299c2c81bb0b61bb5602dbe6a0
+VERIFIED: full — cargo xtask verify — pass on this tree
+OWNER DECISION: round-3 finding 1 (3 s in all vs the design's one-second connect) is a spec-error: kept 3 s, design "When the daemon is down" amended; finding 2 (backlog test not reliable): the never-accepting case dropped, the trickling case kept, which fails with the deadline lifted
+ACCEPTANCE: as in the handing-back block above, all pass
+RISK ACCEPTED: none
+```
