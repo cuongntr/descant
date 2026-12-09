@@ -1,9 +1,10 @@
 ---
 type: plan
-status: draft
+status: active
 owner: Repository owner
 summary: Attended sessions in fourteen work packages, ordered so a Claude Code session founds a team, gets a worker's reply and is woken by it end to end with WP-007 and is released with WP-015, before Codex and pi follow.
 feature: FEAT-003
+review: FAIL by Codex (GPT-6) seven times, findings fixed each time; then CHG-001 after an architect's review, whose targeted review FAILed and was fixed, two findings accepted as CHG-001 states; made active by the owner's approval of the architect's recommendation on 2026-12-09
 ---
 
 # FEAT-003 — Attended sessions — Plan
