@@ -64,14 +64,18 @@ decision 7.
    `--dangerously-bypass-hook-trust`. Nothing left to decide.
 6. **A Claude Code session is woken only within two hours of its last turn's end.** Claude Code
    wakes an idle session only through a waiting hook started at a turn's end, and that hook ends
-   at its `timeout`: two hours was observed to work; nothing longer was. Past it, or after a
+   at its `timeout`: with a `timeout` of two hours a wake after 3746 s of idle was observed; a
+   wake later than that, and a longer `timeout`, were not. Past it, or after a
    turn the person interrupted (which gives Claude Code no turn end), mail waits for the
    person's next prompt, and the waiting view says *not woken*. Codex and pi have no such limit.
    Rejected: a waiter that wakes the session every two hours to renew itself, which spends a turn
    of the Human's quota each time; and a longer `timeout` taken on trust, unobserved.
    Recommended: accept the bound for now, and raise it in a later package once a longer timeout
-   is observed. This narrows "replies wake it" in the journey "Start a first team" for Claude
-   Code; AC-001 still holds, since its wake comes soon after the session's last turn.
+   is observed. This narrows the product PRD's journey "Start a first team" ("replies wake
+   it"); the owner decides it, and on acceptance the journey gains: *a Claude Code session is
+   woken within the hours after its last turn that the tested version allows; later mail waits
+   for the person's next prompt.* AC-001 still holds, since its wake comes soon after the
+   session's last turn.
 7. **Two rules in force change with this design.** D-004 says every control-channel call carries
    a participant's credential; a call of an attended session carries the registration key and the
    session's id instead (decision 3), so D-004 becomes: *"... with, on every call, a participant's
@@ -194,7 +198,7 @@ Descant wakes it for a turn. A wake is never given to a busy session; mail that 
 is busy waits for the turn's end, which makes the session idle and starts the wake then:
 
 - **Claude Code:** a second `Stop` hook entry, asynchronous with `asyncRewake` and a `timeout`
-  of two hours, starts with every turn's end and holds a waiting call to the daemon. The daemon
+  of two hours (the longest observed to keep a waiter alive is 3746 s), starts with every turn's end and holds a waiting call to the daemon. The daemon
   answers it *wake* only while the session is idle with mail pending; the waiter then exits
   with code 2, and its message starts a new turn, whose `UserPromptSubmit` gets the batch
   (observed after an idle of an hour). Claude Code shows the message to the model as a `Stop`
@@ -210,10 +214,11 @@ is busy waits for the turn's end, which makes the session idle and starts the wa
   with the `CODEX_HOME` the session's hooks ran under and the `codex` its `PATH` finds. Codex
   starts the message as a new turn when the session is next idle, never inside a running turn. At
   most one wake is queued per session until its next `UserPromptSubmit`. The daemon notes the
-  wake as queued before it runs the command, in memory. A command that fails (a non-zero exit,
-  or no answer within 10 seconds) is run again after 2, 4, then 8 seconds; after the fourth
-  failure the waiting view says *not woken: `codex queue` failed*, with its message, until the
-  session's next turn. A daemon killed around the command loses the note and the session's
+  wake as queued before it runs the command, in memory, and never runs it twice for one wake:
+  a command that exits non-zero, or gives no answer within 10 seconds, may still have queued the
+  message, so it is not run again. The waiting view then says *woken, unconfirmed: `codex
+  queue` failed*, with its message, until the session's next turn, which shows whether the wake
+  arrived. A daemon killed around the command loses the note and the session's
   state with it, so the session is unknown (above) and no second wake is queued for it until it
   shows a turn; a wake that Codex had already taken starts a turn that holds the batch, or
   nothing if the mail was taken meanwhile. Tests kill the daemon just before and just after the
@@ -246,7 +251,11 @@ turn: `PostToolUse` or `PostToolUseFailure` for the same tool call, the turn's `
 `Interrupt`, the next `UserPromptSubmit`, or the session's end (Claude Code, Codex);
 `ui_prompt_end` (pi). Any other event leaves it open. A Claude Code prompt refused with Escape
 gives no signal (turn-events note), so it stays shown until the next prompt: the view errs
-toward showing the Human something to do. The daemon keeps this in memory only.
+toward showing the Human something to do. The daemon keeps this in memory only, so after a
+daemon start it does not know whether a prompt is open; while a session is *unknown* (above),
+the waiting view shows it as *state unknown since the daemon started: it may be waiting on a
+prompt*, waiting on the Human, until its next event. A test restarts the daemon with each
+agent's permission prompt open.
 
 New items of the waiting view, beside FEAT-002's:
 
@@ -257,6 +266,7 @@ New items of the waiting view, beside FEAT-002's:
 | mail recorded for the Human, a Claude Code session attends, no waiter left (idle past its timeout, or busy since a turn with no end) | not woken: taken at the person's next prompt | the Human |
 | mail offered in an attended session's open turn | in that turn | the Human |
 | an attended session waits on a permission prompt | its prompt is open | the Human |
+| an attended session of unknown state, since the daemon started | it may be working or waiting on a prompt | the Human |
 
 With no session attending, mail to the Human waits as before: `descant inbox` shows it.
 
@@ -283,9 +293,18 @@ and pi workers already read none of the Human's user settings, user MCP servers 
 **What is Descant's.** Every entry setup adds is recognisable as Descant's by its content alone:
 a hook whose command is `<descant> hook <agent> <event>`, an MCP server named `descant` whose
 command is a `descant` binary with the arguments `mcp --attended`, and a loader whose first line
-is `// descant loader`. Setup and removal touch only such entries. If an agent's file already
-holds a `descant` MCP server or a `descant.js` that is not Descant's in this sense, setup refuses
-that agent, naming the entry, and changes nothing for it; removal leaves such an entry alone.
+is `// descant loader`. Setup touches only such entries. If an agent's file already holds a
+`descant` MCP server or a `descant.js` that is not Descant's in this sense, setup refuses that
+agent, naming the entry, and changes nothing for it.
+
+**What setup added.** Removal takes out only what setup added, not everything that looks like
+Descant's: an entry of Descant's form that was already there (left by an earlier install, or
+written by the Human) stays. `setup.json` records, per entry, *intended* before the file is
+changed and *added* after; an entry found already present is recorded *present before* and
+never added. An interrupted setup leaves an entry *intended*: the next setup or removal reads
+the file's backup, taken before any change, to tell whether the entry was there before; if not,
+it was setup's. Removal takes out entries recorded *added*, and *intended* ones that the backup
+shows setup added.
 
 `descant setup` lists, for each agent it finds (on `PATH`, or with its home present), every file
 it would change and how, the backup it would make, and the statements AC-008 requires: Descant
@@ -300,10 +319,12 @@ check for every hook of that session. It changes nothing (AC-003, AC-012). With 
 3. makes the changes one at a time, each written to a new file that replaces the old by rename
    (or, for `~/.claude.json`, through `claude mcp add`), and records each in `setup.json` once it
    is made. Agents rewrite their own files while they run (Codex wrote `config.toml` during the
-   spike), so before the rename setup reads the file again and compares it with what it read
-   first; if it changed, the change is made again on the new content, up to three times, then
-   that file is refused with a message to run setup again. The window between that last read
-   and the rename is a few microseconds, and is accepted. Every change is idempotent: adding an entry that is there, or taking out one that is
+   spike), and no file lock is shared with them, so setup and removal **refuse an agent while
+   any process of it runs for the Human** (found as the daemon finds workers' processes), naming
+   the processes and asking for its sessions to be closed; workers Descant started are stopped
+   first, with the Human's agreement in the same confirmation. The file is still read again
+   before the rename, and a change found then refuses it. `~/.claude.json` goes through `claude
+   mcp add`, which is Claude Code's own writer. Every change is idempotent: adding an entry that is there, or taking out one that is
    not, does nothing. So setup or removal interrupted at any point, then run again, finishes the
    work, and `health` reports an agent whose setup is partial: some of its entries present and
    not others.
@@ -414,6 +435,7 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
   server and extension leave an attended session working as an ordinary one when the daemon is
   down (checked by AC-005's tests).
 - `docs/decisions.md`: D-009 and D-010 in force; D-004 as decision 7 words it.
+- `docs/product/prd.md`: the journey "Start a first team" as decision 6 words it, once the owner accepts it.
 - Glossary: *Attend*, *Registration key*, *Wake*.
 - `AGENTS.md`: `descant setup` in the commands; the real attended tests' settings.
 
