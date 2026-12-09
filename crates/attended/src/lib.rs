@@ -1,16 +1,17 @@
 //! The side of attended sessions that runs inside the agent (FEAT-003 design, "Where the code
 //! goes"): the hook command, `descant hook <agent> <event>`.
 //!
-//! A hook reports its session's turns to the daemon and gives the agent its batch. Whatever
+//! A hook reports its session's turns to the daemon and gives the agent its batch; Claude
+//! Code's asynchronous `Stop` hook, the waiter ([`wait`]), waits to wake its session. Whatever
 //! fails, Descant absent included, it gives nothing and the session goes on as an ordinary one
 //! (FEAT-003 design, "When the daemon is down"): [`hook`] answers `None`, and the command prints
 //! nothing and exits 0.
 
 use descant_agents::hooks::{self, HookInput};
-use descant_client::Client;
+use descant_client::{Client, ClientError};
 use descant_protocol::{
-    Authenticated, Call, NoArgs, SessionAgent, SessionCaller, SessionState, StateDir, TurnEndArgs,
-    TurnEnded, TurnOutcome, TurnStartArgs, TurnStarted,
+    Authenticated, Call, NoArgs, Refusal, SessionAgent, SessionCaller, SessionState, StateDir,
+    TurnEndArgs, TurnEnded, TurnOutcome, TurnStartArgs, TurnStarted, Waited,
 };
 
 /// How long a hook waits for each answer of the daemon before taking it as absent (FEAT-003
@@ -49,8 +50,16 @@ fn hook_now(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<S
     if input.event != event {
         return None;
     }
+    let caller = caller(state, &input)?;
+    let mut client = Client::connect_within(state, "hook", ANSWER_WITHIN).ok()?;
+    claude_code(&mut client, &caller, &input)
+}
+
+/// The session a Claude Code hook with `input` runs for, with the key in `state`; `None`
+/// without a key.
+fn caller(state: &StateDir, input: &HookInput) -> Option<SessionCaller> {
     let key = std::fs::read_to_string(state.attended_key()).ok()?;
-    let caller = SessionCaller {
+    Some(SessionCaller {
         key: descant_protocol::Credential::new(&key),
         agent: SessionAgent::ClaudeCode,
         session_id: Some(input.session_id.clone()),
@@ -58,9 +67,48 @@ fn hook_now(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<S
         process: Some(std::os::unix::process::parent_id()),
         directory: input.cwd.clone().unwrap_or_default(),
         codex_home: None,
-    };
-    let mut client = Client::connect_within(state, "hook", ANSWER_WITHIN).ok()?;
-    claude_code(&mut client, &caller, &input)
+    })
+}
+
+/// How long the waiter waits before calling again while the daemon is down.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the waiter's call may wait for its answer: longer than the hook's own timeout of
+/// two hours, which ends it first (FEAT-003 design, "Waking").
+const WAIT_AT_MOST: std::time::Duration = std::time::Duration::from_hours(3);
+
+/// Claude Code's asynchronous `Stop` hook, the waiter: waits until the daemon of `state` wakes
+/// the session, and answers the wake's text, which the command writes to stderr before it
+/// exits 2 so that Claude Code starts a turn with it; `None`, to exit 0, when the waiter is
+/// released without a wake, or the session is not Descant's. While the daemon is down it calls
+/// again, until the agent's timeout ends it.
+#[must_use]
+pub fn wait(state: &StateDir, agent: &str, input: &str) -> Option<String> {
+    if agent != SessionAgent::ClaudeCode.name() {
+        return None;
+    }
+    let input = hooks::hook_input(input)?;
+    if input.event != "Stop" {
+        return None;
+    }
+    loop {
+        // The key read at each call: removed, it ends the waiter.
+        let caller = caller(state, &input)?;
+        match wait_once(state, &caller) {
+            Ok(waited) => return waited.wake,
+            Err(e) if e.refusal() == Some(Refusal::DaemonUnreachable) || e.refusal().is_none() => {
+                std::thread::sleep(RETRY_AFTER);
+            }
+            // Refused: the session is not one the daemon will wake.
+            Err(_) => return None,
+        }
+    }
+}
+
+fn wait_once(state: &StateDir, caller: &SessionCaller) -> Result<Waited, ClientError> {
+    let mut client = Client::connect_within(state, "hook", ANSWER_WITHIN)?;
+    client.answers_within(WAIT_AT_MOST)?;
+    client.call(Call::SessionWait(session_with(caller, NoArgs {})))
 }
 
 fn claude_code(client: &mut Client, caller: &SessionCaller, input: &HookInput) -> Option<String> {
@@ -74,6 +122,11 @@ fn claude_code(client: &mut Client, caller: &SessionCaller, input: &HookInput) -
         "UserPromptSubmit" => {
             let args = TurnStartArgs {
                 agent_turn: input.turn.clone()?,
+                wakes: input
+                    .prompt
+                    .as_deref()
+                    .map(hooks::wakes_in)
+                    .unwrap_or_default(),
             };
             let started: TurnStarted = client
                 .call(Call::SessionTurnStart(session_with(caller, args)))

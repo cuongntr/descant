@@ -91,6 +91,10 @@ enum Command {
         /// The state directory of the Descant that set the hook up.
         #[arg(long)]
         state_dir: std::path::PathBuf,
+        /// Claude Code's asynchronous `Stop` hook: wait to wake the session, and exit 2 with
+        /// the wake's text on stderr when it is woken.
+        #[arg(long)]
+        wait: bool,
     },
     /// Serve Descant's tools to a coding agent over stdio, as the participant whose credential
     /// is in the file. The daemon names this command in each worker's configuration; `descant
@@ -172,10 +176,10 @@ fn main() -> ExitCode {
         agent,
         event,
         state_dir,
+        wait,
     } = &cli.command
     {
-        hook(agent, event, state_dir);
-        return ExitCode::SUCCESS;
+        return hook(agent, event, state_dir, *wait);
     }
     // The attended server's state directory is its argument, whatever the environment says.
     let outcome = if let Command::Mcp {
@@ -216,15 +220,30 @@ fn start(state: &StateDir, args: StartArgs) -> Result<(), String> {
 }
 
 /// `descant hook`: never fails, and prints nothing unless the agent is to be given something.
-fn hook(agent: &str, event: &str, state_dir: &std::path::Path) {
+/// The waiter exits 2 with the wake's text on stderr, which Claude Code gives the session as a
+/// new turn.
+fn hook(agent: &str, event: &str, state_dir: &std::path::Path, wait: bool) -> ExitCode {
     let mut input = String::new();
     if std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).is_err() {
-        return;
+        return ExitCode::SUCCESS;
     }
     let state = StateDir::at(state_dir);
+    if wait {
+        if event != "Stop" {
+            return ExitCode::SUCCESS;
+        }
+        return match descant_attended::wait(&state, agent, &input) {
+            Some(wake) => {
+                eprintln!("{wake}");
+                ExitCode::from(2)
+            }
+            None => ExitCode::SUCCESS,
+        };
+    }
     if let Some(output) = descant_attended::hook(&state, agent, event, &input) {
         println!("{output}");
     }
+    ExitCode::SUCCESS
 }
 
 fn run(command: Command) -> Result<(), String> {

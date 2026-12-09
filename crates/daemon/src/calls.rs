@@ -4,6 +4,8 @@
 //! has the refusal appended to the team's record before the reply is sent, so the reply never
 //! tells of a refusal the record does not hold.
 
+use std::collections::HashMap;
+
 use descant_agents::Agent;
 
 use descant_domain::authorize::{
@@ -13,6 +15,7 @@ use descant_domain::ids::{ClientId, MailId, ParticipantId, SessionId, TeamId};
 use descant_domain::mail::Body;
 use descant_domain::score::{Isolation, Permissions, RoleName, Score};
 use descant_domain::team;
+use descant_domain::waiting::Attending;
 use descant_protocol::{
     Call, Caller, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail,
     MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, SessionState,
@@ -23,7 +26,7 @@ use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamVi
 use crate::sessions::{self, Attended};
 use crate::workers::StartPlan;
 use crate::{config, crash_point};
-use crate::{credential, status};
+use crate::{credential, status, waking};
 
 /// What serving a call decided, on the writer's thread. Starting and stopping a worker go
 /// on outside it, in `workers`, and are answered from there.
@@ -48,6 +51,14 @@ pub(crate) enum Served {
         teams: Vec<TeamFacts>,
         mail: Vec<MailPage>,
     },
+    /// `session.wait`: answer once `answer` is given, or forget waiter `waiter` of `session`
+    /// when its call closes first.
+    Wait {
+        id: u64,
+        session: SessionId,
+        waiter: u64,
+        answer: waking::Answer,
+    },
     /// A team was closed: stop these workers, then answer.
     Close {
         id: u64,
@@ -62,6 +73,8 @@ pub(crate) struct TeamFacts {
     pub(crate) name: String,
     pub(crate) score: String,
     pub(crate) view: Option<TeamView>,
+    /// The session attending the team, as waking sees it.
+    pub(crate) session: Option<Attending>,
 }
 
 /// What a call after `hello` decided. `attended` is what the daemon keeps of attended
@@ -73,10 +86,16 @@ pub(crate) fn serve(
     id: u64,
     call: &Call,
 ) -> Served {
-    match decide(store, human, attended, id, call) {
+    let served = match decide(store, human, attended, id, call) {
         Ok(served) => served,
         Err(e) => Served::Answer(internal(id, &format!("the state database: {e}"))),
+    };
+    // Whatever the call changed (a mail for the Human, a turn's end, a new waiter), a session
+    // it made due is woken in the same step.
+    if let Err(e) = waking::wake_due(store, attended) {
+        eprintln!("descant daemon: waking attended sessions: {e}");
     }
+    served
 }
 
 fn decide(
@@ -114,10 +133,12 @@ fn decide(
                 health(store).map(|health| Served::Health(id, health))
             }
             Ok(()) if matches!(call, Call::Status(_)) => {
-                status(store).map(|teams| Served::Status(id, teams))
+                status(store, attended).map(|teams| Served::Status(id, teams))
             }
             Ok(()) if let Call::TeamClose(close) = call => close_team(store, id, &close.args.team),
-            Ok(()) if let Call::View(view_call) = call => view(store, id, &view_call.args),
+            Ok(()) if let Call::View(view_call) = call => {
+                view(store, attended, id, &view_call.args)
+            }
             Ok(())
                 if let (Call::TeamFound(found), Principal::Session { session, .. }) =
                     (call, &principal) =>
@@ -180,19 +201,23 @@ fn session_call(
     };
     match (action, call) {
         (SessionAction::TurnStart, Call::SessionTurnStart(start)) => {
-            let started = sessions::turn_start(
-                store,
-                caller.human,
-                caller.attended,
-                session,
-                &start.args.agent_turn,
-            )?;
+            let started =
+                sessions::turn_start(store, caller.human, caller.attended, session, &start.args)?;
             return Ok(Served::Answer(Response::result(id, &started)));
         }
         (SessionAction::TurnEnd, Call::SessionTurnEnd(end)) => {
             let ended =
                 sessions::turn_end(store, caller.human, caller.attended, session, &end.args)?;
             return Ok(Served::Answer(Response::result(id, &ended)));
+        }
+        (SessionAction::Wait, _) => {
+            let (waiter, answer) = caller.attended.wakes.wait(session);
+            return Ok(Served::Wait {
+                id,
+                session,
+                waiter,
+                answer,
+            });
         }
         (SessionAction::TurnStart | SessionAction::TurnEnd, _) => {
             unreachable!("`Call::action` maps each turn method to its own action")
@@ -292,7 +317,8 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         | Call::SessionEnd(_)
         | Call::TeamAttend(_)
         | Call::SessionTurnStart(_)
-        | Call::SessionTurnEnd(_) => {
+        | Call::SessionTurnEnd(_)
+        | Call::SessionWait(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }
@@ -349,7 +375,12 @@ fn health(store: &Store) -> Result<Health, StoreError> {
 }
 
 /// What `status` reads of each team, in the order they were founded.
-fn status(store: &Store) -> Result<Vec<TeamFacts>, StoreError> {
+fn status(store: &Store, attended: &Attended) -> Result<Vec<TeamFacts>, StoreError> {
+    let humans: HashMap<String, ParticipantId> = store
+        .human_memberships()?
+        .into_iter()
+        .map(|m| (m.name, m.participant))
+        .collect();
     store
         .teams()?
         .into_iter()
@@ -359,10 +390,19 @@ fn status(store: &Store) -> Result<Vec<TeamFacts>, StoreError> {
             } else {
                 Some(store.team_view(team.id)?)
             };
+            let session = match humans.get(&team.name) {
+                Some(&human) if view.is_some() => store.attended_by(human)?.map(|session| {
+                    attended
+                        .wakes
+                        .attending(session, attended.activity(session).as_ref())
+                }),
+                _ => None,
+            };
             Ok(TeamFacts {
                 name: team.name,
                 score: team.score,
                 view,
+                session,
             })
         })
         .collect()
@@ -371,10 +411,15 @@ fn status(store: &Store) -> Result<Vec<TeamFacts>, StoreError> {
 /// `view`: what `status` reads, with each open team's latest page of mail; or, given a team and
 /// a mail id, only that team's page of mail before it, so the view can page back through a
 /// history of any length. Both or neither.
-fn view(store: &Store, id: u64, args: &ViewArgs) -> Result<Served, StoreError> {
+fn view(
+    store: &Store,
+    attended: &Attended,
+    id: u64,
+    args: &ViewArgs,
+) -> Result<Served, StoreError> {
     match (&args.team, args.before) {
         (None, None) => {
-            let teams = status(store)?;
+            let teams = status(store, attended)?;
             let mut mail = Vec::new();
             for team in store.teams()?.into_iter().filter(|team| !team.closed) {
                 let page = store.mail_page(team.id, None)?;

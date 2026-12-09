@@ -19,8 +19,14 @@ pub const SILENT_AFTER_SECS: u64 = 45;
 pub struct Facts {
     /// The Human's participant in the team.
     pub human: ParticipantId,
-    /// The mail recorded for the Human, oldest first; it stays pending in Phase 1.
+    /// The mail recorded for the Human and not offered, oldest first.
     pub human_pending: Vec<MailId>,
+    /// The mail offered to the Human in the open turn of the session attending the team, and
+    /// that turn (FEAT-003).
+    pub human_offered: Option<(TurnId, Vec<MailId>)>,
+    /// The session attending the team, if one does, as waking sees it (FEAT-003 design,
+    /// "The waiting view").
+    pub session: Option<Attending>,
     /// Every worker of the team.
     pub workers: Vec<WorkerFacts>,
 }
@@ -40,6 +46,23 @@ pub struct WorkerFacts {
     pub pending: Vec<MailId>,
     /// The mail offered in its open turn, oldest first.
     pub offered: Vec<MailId>,
+}
+
+/// The session attending a team, as waking sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attending {
+    /// The daemon has seen no turn of it start or end since it started.
+    Unknown,
+    /// A turn of it has started and not ended.
+    Busy,
+    /// Idle, with a wake given and its turn not yet started.
+    Woken,
+    /// Idle, with a waiter and no wake given yet.
+    Waiting,
+    /// Idle, with no waiter left: Claude Code's ended at its timeout, or its call closed.
+    NoWaiter,
+    /// Idle, with ten wakes given since the person's last turn.
+    WakesSpent,
 }
 
 /// Whether a worker runs.
@@ -112,6 +135,24 @@ pub enum Reason {
         /// Why it stopped, in words.
         why: String,
     },
+    /// A mail to the Human, whose idle session was woken: taken in its next turn.
+    Woken,
+    /// A mail to the Human, whose session is in a turn: taken in a turn after it.
+    AfterTurn,
+    /// A mail to the Human, whose session was not woken: it is taken at the person's next
+    /// prompt.
+    NotWoken(NotWoken),
+}
+
+/// Why a session with mail pending for the Human was not woken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotWoken {
+    /// Its waiter has ended (Claude Code's timeout, or its call closed).
+    NoWaiter,
+    /// Ten wakes were given since the person's last turn.
+    WakesSpent,
+    /// Its state is unknown since the daemon started.
+    Unknown,
 }
 
 /// One thing that waits, why, and who must act.
@@ -132,11 +173,31 @@ pub fn waiting(facts: &Facts) -> Vec<WaitingItem> {
     for worker in &facts.workers {
         items.extend(worker_items(worker, facts.human));
     }
+    let human = Party::Participant(facts.human);
+    let pending = match facts.session {
+        None => Reason::UnreadByHuman,
+        Some(Attending::Unknown) => Reason::NotWoken(NotWoken::Unknown),
+        Some(Attending::Busy) => Reason::AfterTurn,
+        // A waiter of an idle session with mail pending is woken in the same step of the
+        // daemon that records the mail; a view never finds one still waiting.
+        Some(Attending::Woken | Attending::Waiting) => Reason::Woken,
+        Some(Attending::NoWaiter) => Reason::NotWoken(NotWoken::NoWaiter),
+        Some(Attending::WakesSpent) => Reason::NotWoken(NotWoken::WakesSpent),
+    };
+    if let Some((turn, offered)) = &facts.human_offered {
+        for &mail in offered {
+            items.push(WaitingItem {
+                subject: Subject::Mail(mail),
+                reason: Reason::InTurn(*turn),
+                party: human,
+            });
+        }
+    }
     for &mail in &facts.human_pending {
         items.push(WaitingItem {
             subject: Subject::Mail(mail),
-            reason: Reason::UnreadByHuman,
-            party: Party::Participant(facts.human),
+            reason: pending.clone(),
+            party: human,
         });
     }
     items
@@ -249,6 +310,11 @@ impl Reason {
             Self::Silent { .. } => "silent",
             Self::Stopped { .. } => "stopped",
             Self::Unconfirmed { .. } => "unconfirmed",
+            Self::Woken => "woken",
+            Self::AfterTurn => "after_turn",
+            Self::NotWoken(NotWoken::NoWaiter) => "not_woken_no_waiter",
+            Self::NotWoken(NotWoken::WakesSpent) => "not_woken_wakes",
+            Self::NotWoken(NotWoken::Unknown) => "not_woken_unknown",
         }
     }
 }
@@ -283,6 +349,22 @@ impl fmt::Display for Reason {
                 "its stop failed ({why}) and something of it may still run; starting it again \
                  looks for it first"
             ),
+            Self::Woken => f.write_str("woken; taken in the session's next turn"),
+            Self::AfterTurn => f.write_str(
+                "taken in a turn after the session's current one; a turn the person \
+                 interrupted ends only at their next prompt",
+            ),
+            Self::NotWoken(NotWoken::NoWaiter) => f.write_str(
+                "not woken: the session's waiter has ended; taken at the person's next prompt",
+            ),
+            Self::NotWoken(NotWoken::WakesSpent) => f.write_str(
+                "not woken: ten wakes in a row without the person; taken at the person's next \
+                 prompt",
+            ),
+            Self::NotWoken(NotWoken::Unknown) => f.write_str(
+                "not woken: the session's state is unknown since the daemon started; taken at \
+                 its next turn",
+            ),
         }
     }
 }
@@ -308,6 +390,8 @@ mod tests {
         Facts {
             human: HUMAN,
             human_pending: Vec::new(),
+            human_offered: None,
+            session: None,
             workers,
         }
     }
@@ -423,9 +507,49 @@ mod tests {
                 pending: 1,
             },
             Reason::Unconfirmed { why: "x".into() },
+            Reason::Woken,
+            Reason::AfterTurn,
+            Reason::NotWoken(NotWoken::NoWaiter),
+            Reason::NotWoken(NotWoken::WakesSpent),
+            Reason::NotWoken(NotWoken::Unknown),
         ] {
             assert_ne!(reason.to_string(), "");
             assert_ne!(reason.code(), "");
         }
+    }
+
+    #[test]
+    fn the_humans_mail_waits_as_its_session_does() {
+        let reason = |session: Option<Attending>| {
+            let mut all = facts(Vec::new());
+            all.human_pending = vec![MailId::new(1)];
+            all.human_offered = Some((TurnId::new(3), vec![MailId::new(2)]));
+            all.session = session;
+            let view = waiting(&all);
+            assert_eq!(
+                view[0],
+                WaitingItem {
+                    subject: Subject::Mail(MailId::new(2)),
+                    reason: Reason::InTurn(TurnId::new(3)),
+                    party: Party::Participant(HUMAN),
+                }
+            );
+            view[1].reason.clone()
+        };
+        assert_eq!(reason(None), Reason::UnreadByHuman);
+        assert_eq!(reason(Some(Attending::Busy)), Reason::AfterTurn);
+        assert_eq!(reason(Some(Attending::Woken)), Reason::Woken);
+        assert_eq!(
+            reason(Some(Attending::NoWaiter)),
+            Reason::NotWoken(NotWoken::NoWaiter)
+        );
+        assert_eq!(
+            reason(Some(Attending::WakesSpent)),
+            Reason::NotWoken(NotWoken::WakesSpent)
+        );
+        assert_eq!(
+            reason(Some(Attending::Unknown)),
+            Reason::NotWoken(NotWoken::Unknown)
+        );
     }
 }

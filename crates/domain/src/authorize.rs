@@ -75,6 +75,8 @@ pub enum SessionAction<'a> {
     TurnStart,
     /// A turn of the session ended.
     TurnEnd,
+    /// Wait to be woken while idle with mail pending.
+    Wait,
 }
 
 /// What a participant asks to do within its team.

@@ -13,6 +13,7 @@ mod server;
 mod sessions;
 mod state;
 mod status;
+mod waking;
 mod workers;
 mod writer;
 

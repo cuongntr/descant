@@ -369,7 +369,7 @@ check for every hook of that session. It changes nothing (AC-003, AC-012). With 
 
 | Agent | File (each agent's home variable respected) | Change |
 |---|---|---|
-| Claude Code | `settings.json` in its user configuration | hook entries for `SessionStart`, `UserPromptSubmit`, `Stop` (one synchronous, one asynchronous with `asyncRewake`), `SessionEnd`, each running `<descant> hook claude-code <event> --state-dir <path>` by absolute path |
+| Claude Code | `settings.json` in its user configuration | hook entries for `SessionStart`, `UserPromptSubmit`, `Stop` (one synchronous, one asynchronous with `asyncRewake`), `SessionEnd`, each running `<descant> hook claude-code <event> --state-dir <path>` by absolute path, the asynchronous `Stop`, the waiter, with `--wait` after its event |
 | Claude Code | `~/.claude.json`, through `claude mcp add --scope user` | the server `descant`: `<descant> mcp --attended --state-dir <path>` |
 | Codex | `config.toml` | `[mcp_servers.descant]` with `command`, `args = ["mcp", "--attended", "--state-dir", "<path>"]`, `default_tools_approval_mode = "approve"` |
 | Codex | `hooks.json` | hook entries for `SessionStart`, `UserPromptSubmit`, `Stop`, `Interrupt`, `SessionEnd`, running `<descant> hook codex <event> --state-dir <path>` |

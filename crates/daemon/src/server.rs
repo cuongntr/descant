@@ -9,9 +9,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use descant_domain::ids::SessionId;
 use descant_protocol::{
     Call, CloseResult, HelloResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response,
-    StartResult, StateDir, StopResult, View, rpc_error,
+    StartResult, StateDir, StopResult, View, Waited, rpc_error,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -24,7 +25,7 @@ use crate::sessions::{self, Attended};
 use crate::state::Prepared;
 use crate::workers::Workers;
 use crate::writer::Writer;
-use crate::{DaemonError, calls, status};
+use crate::{DaemonError, calls, status, waking};
 
 /// The longest request line the daemon reads; a longer one closes the connection.
 const MAX_LINE: u64 = 1024 * 1024;
@@ -49,6 +50,18 @@ struct Shared {
     /// What the daemon keeps of attended sessions beside the store.
     attended: Arc<Attended>,
     stop: watch::Sender<bool>,
+}
+
+/// The answer to a line: now, or once a waiter of a session is answered.
+enum Reply {
+    Now(Response, After),
+    /// `session.wait`: answered when `answer` is, unless the client closes first.
+    Held {
+        id: u64,
+        session: SessionId,
+        waiter: u64,
+        answer: waking::Answer,
+    },
 }
 
 /// What happens to a connection after a response.
@@ -182,13 +195,37 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                 Err(_) => return,
             }
         };
-        let (response, after) = match read {
+        let reply = match read {
             Ok(0) | Err(_) => return,
-            Ok(_) if !line.ends_with('\n') => (
+            Ok(_) if !line.ends_with('\n') => Reply::Now(
                 Response::fault(None, rpc_error::INVALID_REQUEST, "request line too long"),
                 After::Close,
             ),
             Ok(_) => answer(&line, &mut greeted, &shared).await,
+        };
+        let (response, after) = match reply {
+            Reply::Now(response, after) => (response, after),
+            Reply::Held {
+                id,
+                session,
+                waiter,
+                answer,
+            } => {
+                // The waiter's call is held until it is answered; a client that closes it, or
+                // says anything more, has no waiter any longer (FEAT-003 design, "Waking").
+                let mut more = [0u8; 1];
+                tokio::select! {
+                    answered = answer => match answered {
+                        Ok(wake) => (Response::result(id, &Waited { wake }), After::Continue),
+                        // The daemon is stopping: the waiter calls again.
+                        Err(_) => return,
+                    },
+                    _ = reader.read(&mut more) => {
+                        shared.attended.wakes.gone(session, waiter);
+                        return;
+                    }
+                }
+            }
         };
         let mut text = serde_json::to_string(&response).expect("responses serialize");
         text.push('\n');
@@ -204,11 +241,11 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
 }
 
 /// The response to one line, and what happens to the connection after it.
-async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, After) {
+async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> Reply {
     let value: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(e) => {
-            return (
+            return Reply::Now(
                 Response::fault(None, rpc_error::PARSE, e.to_string()),
                 After::Close,
             );
@@ -219,7 +256,7 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
         Ok(request) => request,
         Err(e) => {
             let message = format!("not a request of protocol {PROTOCOL_VERSION}: {e}");
-            return (
+            return Reply::Now(
                 Response::fault(id, rpc_error::INVALID_REQUEST, message),
                 After::Continue,
             );
@@ -234,14 +271,14 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
                     protocol: PROTOCOL_VERSION,
                     daemon: env!("CARGO_PKG_VERSION").to_owned(),
                 };
-                (Response::result(id, &result), After::Continue)
+                Reply::Now(Response::result(id, &result), After::Continue)
             } else {
                 let message = format!(
                     "this client speaks protocol {} and the daemon {PROTOCOL_VERSION}; use the \
                      same Descant version for both (restart the daemon after an upgrade)",
                     hello.protocol
                 );
-                (
+                Reply::Now(
                     Response::refused(Some(id), Refusal::VersionMismatch, message),
                     After::Close,
                 )
@@ -249,14 +286,14 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
         }
         (Call::Hello(_), true) => {
             let message = "hello was already said on this connection";
-            (
+            Reply::Now(
                 Response::fault(Some(id), rpc_error::INVALID_REQUEST, message),
                 After::Continue,
             )
         }
         (_, false) => {
             let message = "say hello first, with the protocol version";
-            (
+            Reply::Now(
                 Response::fault(Some(id), rpc_error::INVALID_REQUEST, message),
                 After::Close,
             )
@@ -268,7 +305,7 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> (Response, A
 /// Serves a call after `hello`: decided on the writer's thread, so deciding and writing happen
 /// in one place, one call at a time, and no other call changes the facts in between; a start or
 /// stop of a worker is carried out after, by `workers`.
-async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
+async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
     let human = shared.human;
     let attended = Arc::clone(&shared.attended);
     let stop = matches!(call, Call::DaemonStop(_));
@@ -285,13 +322,26 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
         })
         .await
     else {
-        return (
+        return Reply::Now(
             calls::internal(id, "the daemon is stopping"),
             After::Continue,
         );
     };
     let response = match served {
         Served::Answer(response) => response,
+        Served::Wait {
+            id,
+            session,
+            waiter,
+            answer,
+        } => {
+            return Reply::Held {
+                id,
+                session,
+                waiter,
+                answer,
+            };
+        }
         Served::Health(id, mut health) => {
             health.agents = shared.workers.agent_health().await;
             Response::result(id, &health)
@@ -350,5 +400,5 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> (Response, After) {
     } else {
         After::Continue
     };
-    (response, after)
+    Reply::Now(response, after)
 }

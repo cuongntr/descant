@@ -130,6 +130,12 @@ pub enum Call {
     /// names it, is settled. An attended session only. Answered with [`TurnEnded`].
     #[serde(rename = "session.turn_end")]
     SessionTurnEnd(Authenticated<TurnEndArgs>),
+    /// The calling session waits to be woken: answered once the session is idle with mail
+    /// pending for the Human in the team it attends, with the wake's text, or without one when
+    /// a newer waiter of the session, its next turn or its end releases this one. A session
+    /// keeps one waiter. An attended session only. Answered with [`Waited`].
+    #[serde(rename = "session.wait")]
+    SessionWait(Authenticated<NoArgs>),
 }
 
 impl Call {
@@ -155,6 +161,7 @@ impl Call {
             Self::TeamAttend(_) => "team.attend",
             Self::SessionTurnStart(_) => "session.turn_start",
             Self::SessionTurnEnd(_) => "session.turn_end",
+            Self::SessionWait(_) => "session.wait",
         }
     }
 
@@ -175,6 +182,7 @@ impl Call {
             Self::SessionEnd(_) => Action::Session(SessionAction::End),
             Self::SessionTurnStart(_) => Action::Session(SessionAction::TurnStart),
             Self::SessionTurnEnd(_) => Action::Session(SessionAction::TurnEnd),
+            Self::SessionWait(_) => Action::Session(SessionAction::Wait),
             Self::TeamAttend(call) => Action::Session(SessionAction::Attend {
                 team: &call.args.team,
             }),
@@ -216,7 +224,8 @@ impl Call {
             | Self::Inbox(call)
             | Self::Status(call)
             | Self::SessionRegister(call)
-            | Self::SessionEnd(call) => call.caller(),
+            | Self::SessionEnd(call)
+            | Self::SessionWait(call) => call.caller(),
             Self::TeamClose(call) => call.caller(),
             Self::View(call) => call.caller(),
             Self::TeamFound(call) => call.caller(),
@@ -330,6 +339,20 @@ pub struct SessionState {
 pub struct TurnStartArgs {
     /// The agent's own id of the turn: Claude Code's `prompt_id`, Codex's `turn_id`.
     pub agent_turn: String,
+    /// The marks of wakes, `descant-wake:<nonce>`, in the turn's prompt: a turn whose prompt
+    /// holds none of the wakes Descant gave is the person's. Only the marks are sent, never
+    /// the prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes: Vec<String>,
+}
+
+/// The answer of `session.wait`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Waited {
+    /// The wake's text, for the agent, ending with its mark `descant-wake:<nonce>`; `None` when
+    /// the waiter was released without a wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<String>,
 }
 
 /// The answer of `session.turn_start`.

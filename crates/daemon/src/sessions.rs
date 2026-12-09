@@ -22,11 +22,12 @@ use descant_domain::ids::{AgentTurnId, ParticipantId, SessionId, TurnId};
 use descant_domain::turn::{AbandonCause, Outcome, ReportedEnd};
 use descant_protocol::{
     Credential, SessionAgent, SessionCaller, Settled, TurnEndArgs, TurnEnded, TurnOutcome,
-    TurnStarted,
+    TurnStartArgs, TurnStarted,
 };
 use descant_store::{Joined, NewSession, Process, Store, StoreError};
 use sha2::{Digest, Sha256};
 
+use crate::waking::Wakes;
 use crate::{crash_point, credential, delivery};
 
 /// Who a session's call comes from: `None` when the key is missing or wrong, or the session
@@ -286,6 +287,8 @@ pub(crate) struct Attended {
     /// `attended.key`, read again at each call of a session, so removal revokes it.
     pub(crate) key: PathBuf,
     activity: Mutex<HashMap<SessionId, Activity>>,
+    /// Waiters and wake counts (FEAT-003 design, "Waking").
+    pub(crate) wakes: Wakes,
 }
 
 /// Whether a session's turn has started and not ended. A session the daemon has seen no turn
@@ -302,14 +305,11 @@ impl Attended {
         Self {
             key,
             activity: Mutex::new(HashMap::new()),
+            wakes: Wakes::default(),
         }
     }
 
     /// `session`'s activity; `None` while it is unknown.
-    #[allow(
-        dead_code,
-        reason = "read by waking and the waiting view (FEAT-003/WP-005)"
-    )]
     pub(crate) fn activity(&self, session: SessionId) -> Option<Activity> {
         self.activities().get(&session).cloned()
     }
@@ -354,9 +354,11 @@ pub(crate) fn turn_start(
     human: &[u8; 32],
     attended: &Attended,
     session: SessionId,
-    agent_turn: &str,
+    args: &TurnStartArgs,
 ) -> Result<TurnStarted, StoreError> {
+    let agent_turn = args.agent_turn.as_str();
     attended.set(session, Some(Activity::Busy(agent_turn.to_owned())));
+    attended.wakes.turn_started(session, &args.wakes);
     let Some(participant) = store.session(session)?.and_then(|s| s.attends) else {
         return Ok(TurnStarted { batch: None });
     };
@@ -478,6 +480,7 @@ pub(crate) fn sweep_gone(store: &mut Store, attended: &Attended) -> Result<(), S
         if !runs(process) {
             end(store, session, "its process ended")?;
             attended.set(session, None);
+            attended.wakes.forget(session);
         }
     }
     Ok(())
@@ -492,12 +495,20 @@ pub(crate) fn ended(
 ) -> Result<(), StoreError> {
     end(store, session, why)?;
     attended.set(session, None);
+    attended.wakes.forget(session);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn start(agent_turn: &str) -> TurnStartArgs {
+        TurnStartArgs {
+            agent_turn: agent_turn.to_owned(),
+            wakes: Vec::new(),
+        }
+    }
     use descant_protocol::TurnOutcome;
 
     /// A session is unknown until a turn of it starts or ends, busy from a start to its end,
@@ -518,7 +529,7 @@ mod tests {
             .unwrap();
         let human = [7; 32];
         assert_eq!(attended.activity(session), None);
-        turn_start(&mut store, &human, &attended, session, "t1").unwrap();
+        turn_start(&mut store, &human, &attended, session, &start("t1")).unwrap();
         assert_eq!(
             attended.activity(session),
             Some(Activity::Busy("t1".into()))

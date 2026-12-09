@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use descant_domain::ids::ParticipantKind;
 use descant_domain::ids::{ParticipantId, TurnId};
 use descant_domain::mail;
-use descant_domain::waiting::{self, Facts, Party, Run, Subject, WaitingItem, WorkerFacts};
+use descant_domain::waiting::{
+    self, Attending, Facts, Party, Run, Subject, WaitingItem, WorkerFacts,
+};
 use descant_protocol::{
     MailPage, MailState, MailStatus, ParticipantState, ParticipantStatus, RefusalEntry, Status,
     TeamStatus, WaitingEntry,
@@ -33,7 +35,7 @@ pub(crate) fn status(teams: Vec<TeamFacts>, heard: &HashMap<ParticipantId, u64>)
                     refusals: Vec::new(),
                     waiting: Vec::new(),
                 },
-                Some(view) => open_team(team.name, team.score, &view, heard),
+                Some(view) => open_team(team.name, team.score, &view, team.session, heard),
             })
             .collect(),
     }
@@ -43,6 +45,7 @@ fn open_team(
     name: String,
     score: String,
     view: &TeamView,
+    session: Option<Attending>,
     heard: &HashMap<ParticipantId, u64>,
 ) -> TeamStatus {
     let open_turn = |worker: ParticipantId| -> Option<TurnId> {
@@ -108,12 +111,20 @@ fn open_team(
             let human_pending = view
                 .mail
                 .iter()
-                .filter(|m| m.recipient == human)
+                .filter(|m| m.recipient == human && m.state == OpenState::Recorded)
                 .map(|m| m.id)
                 .collect();
+            let mut human_offered: Option<(TurnId, Vec<_>)> = None;
+            for m in view.mail.iter().filter(|m| m.recipient == human) {
+                if let OpenState::Offered(turn) = m.state {
+                    human_offered.get_or_insert((turn, Vec::new())).1.push(m.id);
+                }
+            }
             waiting::waiting(&Facts {
                 human,
                 human_pending,
+                human_offered,
+                session,
                 workers,
             })
         }

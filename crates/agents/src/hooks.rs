@@ -18,6 +18,8 @@ pub struct HookInput {
     pub transcript: Option<String>,
     /// The session's working directory.
     pub cwd: Option<String>,
+    /// The turn's prompt, `UserPromptSubmit`'s: the person's, or a wake's text.
+    pub prompt: Option<String>,
 }
 
 /// Reads a hook's input; `None` when it is not JSON or names no session or event.
@@ -31,6 +33,7 @@ pub fn hook_input(text: &str) -> Option<HookInput> {
         turn: text("prompt_id").or_else(|| text("turn_id")),
         transcript: text("transcript_path"),
         cwd: text("cwd"),
+        prompt: text("prompt"),
     })
 }
 
@@ -44,6 +47,29 @@ pub fn prompt_context(context: &str) -> String {
         }
     })
     .to_string()
+}
+
+/// The prefix of a wake's mark, `descant-wake:<nonce>`.
+pub const WAKE_PREFIX: &str = "descant-wake:";
+
+/// Every wake's mark in `prompt`, once each: Claude Code gives a wake's text as the prompt of
+/// the turn it starts, wrapped as a hook's feedback.
+#[must_use]
+pub fn wakes_in(prompt: &str) -> Vec<String> {
+    let mut wakes = Vec::new();
+    let mut rest = prompt;
+    while let Some(at) = rest.find(WAKE_PREFIX) {
+        let after = &rest[at + WAKE_PREFIX.len()..];
+        let nonce_len = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if nonce_len > 0 {
+            let mark = rest[at..at + WAKE_PREFIX.len() + nonce_len].to_owned();
+            if !wakes.contains(&mark) {
+                wakes.push(mark);
+            }
+        }
+        rest = after;
+    }
+    wakes
 }
 
 /// The prefix of a batch's mark, `descant-batch:<turn>:<nonce>`.
@@ -86,6 +112,14 @@ mod tests {
             marks_in(text),
             ["descant-batch:12:ab09ff", "descant-batch:7:00"]
         );
+    }
+
+    #[test]
+    fn wakes_are_found_in_a_prompt_once_each() {
+        let prompt = "Stop hook feedback:\n[x]: Descant: new mail (descant-wake:0a1b) \
+                      descant-wake:0a1b descant-wake: descant-wake:ff";
+        assert_eq!(wakes_in(prompt), ["descant-wake:0a1b", "descant-wake:ff"]);
+        assert_eq!(wakes_in("hello"), Vec::<String>::new());
     }
 
     #[test]

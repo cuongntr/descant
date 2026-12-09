@@ -498,6 +498,13 @@
             }
           ],
           "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "wakes": {
+          "description": "The marks of wakes, `descant-wake:<nonce>`, in the turn's prompt: a turn whose prompt\nholds none of the wakes Descant gave is the person's. Only the marks are sent, never\nthe prompt.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1441,6 +1448,23 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "The calling session waits to be woken: answered once the session is idle with mail\npending for the Human in the team it attends, with the wake's text, or without one when\na newer waiter of the session, its next turn or its end releases this one. A session\nkeeps one waiter. An attended session only. Answered with [`Waited`].",
+          "properties": {
+            "method": {
+              "const": "session.wait",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_NoArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -1992,6 +2016,19 @@
       ],
       "type": "object"
     },
+    "Waited": {
+      "description": "The answer of `session.wait`.",
+      "properties": {
+        "wake": {
+          "description": "The wake's text, for the agent, ending with its mark `descant-wake:<nonce>`; `None` when\nthe waiter was released without a wake.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "WaitingEntry": {
       "description": "One item of the waiting view in [`TeamStatus`].",
       "properties": {
@@ -2118,6 +2155,9 @@
     },
     "session.turn_start": {
       "$ref": "#/$defs/TurnStarted"
+    },
+    "session.wait": {
+      "$ref": "#/$defs/Waited"
     },
     "start": {
       "$ref": "#/$defs/StartResult"
