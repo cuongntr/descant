@@ -17,6 +17,10 @@ observed yet, it says so and [Open questions](#open-questions) names the check.
 
 ## Decisions needed from the owner
 
+The owner agreed to decisions 1 to 4 on 2026-12-09, and chose to run the spike of decision 5
+before the plan. This design is accepted, and D-009 and D-010 put in force, once the spike's
+results are in it and it has passed its review.
+
 1. **An attended session takes the Human's seat in a team (proposed D-009).** The Human already
    has one participant in each team it founds. A session that founds or attends a team acts as
    that participant: its tool calls are the Human's, and mail to the Human in that team is
