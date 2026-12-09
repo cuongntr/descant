@@ -13,6 +13,11 @@ use descant_protocol::{
     TurnEnded, TurnOutcome, TurnStartArgs, TurnStarted,
 };
 
+/// How long a hook waits for each answer of the daemon before taking it as absent (FEAT-003
+/// design, "When the daemon is down"). A turn opened by an answer that came too late is not
+/// lost: its mark is then not in the transcript, and the turn ends unfinished.
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// What the hook of `agent` for `event` answers the agent, given its `input`, with the daemon
 /// of `state`: the text to print, or `None` to print nothing. Only Claude Code is attended so
 /// far; any other agent gets nothing.
@@ -35,7 +40,7 @@ pub fn hook(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<S
         directory: input.cwd.clone().unwrap_or_default(),
         codex_home: None,
     };
-    let mut client = Client::connect(state, "hook").ok()?;
+    let mut client = Client::connect_within(state, "hook", ANSWER_WITHIN).ok()?;
     claude_code(&mut client, &caller, &input)
 }
 

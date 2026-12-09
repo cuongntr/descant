@@ -271,9 +271,10 @@ pub(crate) struct Attended {
 
 /// Whether a session's turn has started and not ended. A session the daemon has seen no turn
 /// start or end of since it started is unknown: it has no activity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Activity {
-    Busy,
+    /// The turn the agent names so has started and not ended.
+    Busy(String),
     Idle,
 }
 
@@ -291,7 +292,7 @@ impl Attended {
         reason = "read by waking and the waiting view (FEAT-003/WP-005)"
     )]
     pub(crate) fn activity(&self, session: SessionId) -> Option<Activity> {
-        self.activities().get(&session).copied()
+        self.activities().get(&session).cloned()
     }
 
     fn set(&self, session: SessionId, activity: Option<Activity>) {
@@ -336,7 +337,7 @@ pub(crate) fn turn_start(
     session: SessionId,
     agent_turn: &str,
 ) -> Result<TurnStarted, StoreError> {
-    attended.set(session, Some(Activity::Busy));
+    attended.set(session, Some(Activity::Busy(agent_turn.to_owned())));
     let Some(participant) = store.session(session)?.and_then(|s| s.attends) else {
         return Ok(TurnStarted { batch: None });
     };
@@ -394,7 +395,15 @@ pub(crate) fn turn_end(
     session: SessionId,
     args: &TurnEndArgs,
 ) -> Result<TurnEnded, StoreError> {
-    attended.set(session, Some(Activity::Idle));
+    // Only the end of the turn running makes the session idle: a late or repeated end of an
+    // earlier one leaves it busy. An unknown session is idle from any end.
+    let ends_current = !matches!(
+        attended.activity(session),
+        Some(Activity::Busy(current)) if current != args.agent_turn
+    );
+    if ends_current {
+        attended.set(session, Some(Activity::Idle));
+    }
     let nothing = TurnEnded {
         settled: Settled::Nothing,
     };
@@ -491,7 +500,21 @@ mod tests {
         let human = [7; 32];
         assert_eq!(attended.activity(session), None);
         turn_start(&mut store, &human, &attended, session, "t1").unwrap();
-        assert_eq!(attended.activity(session), Some(Activity::Busy));
+        assert_eq!(
+            attended.activity(session),
+            Some(Activity::Busy("t1".into()))
+        );
+        // A late end of another turn leaves it busy.
+        let late = TurnEndArgs {
+            agent_turn: "t0".into(),
+            outcome: TurnOutcome::Completed,
+            marks: Vec::new(),
+        };
+        turn_end(&mut store, &human, &attended, session, &late).unwrap();
+        assert_eq!(
+            attended.activity(session),
+            Some(Activity::Busy("t1".into()))
+        );
         let end = TurnEndArgs {
             agent_turn: "t1".into(),
             outcome: TurnOutcome::Completed,

@@ -217,11 +217,20 @@ fn a_turn_whose_mark_is_not_in_the_transcript_gives_its_mail_again() {
 }
 
 #[test]
-fn a_session_that_ends_leaves_its_mail_pending() {
-    let session = Session::attending();
+fn a_session_that_ends_leaves_its_mail_to_be_given_again() {
+    let mut session = Session::attending();
     session.prompt("p1").expect("the batch");
     assert_eq!(session.hook("SessionEnd", "p1").stdout, b"");
     assert!(session.pending());
+    // The person's next session attends the team: the mail is given again.
+    session.id = "the next session".into();
+    let answer = session.call("team.attend", json!({"team": "lead-peer"}));
+    assert_eq!(answer["result"]["attends"], "lead-peer", "{answer}");
+    let again = session.prompt("q1").expect("the batch again");
+    assert_eq!(mails(&again), [("hello".to_owned(), true)]);
+    session.seen(&again);
+    session.stop("q1");
+    assert!(!session.pending());
 }
 
 #[test]
@@ -285,4 +294,43 @@ fn with_the_daemon_stopped_every_hook_prints_nothing_and_exits_0() {
     assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
     let out = session.home.hook("claude-code", "Stop", "not json");
     assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+}
+
+/// A daemon that takes the connection and never answers is taken as absent within the hook's
+/// deadline of a second per answer.
+#[test]
+fn a_daemon_that_does_not_answer_is_taken_as_absent() {
+    let home = Home::new();
+    std::fs::create_dir(&home.state).unwrap();
+    common::chmod(&home.state, 0o700);
+    write_key(&home.state);
+    let socket = home.state.join("daemon.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    common::chmod(&socket, 0o600);
+    let held = std::thread::spawn(move || {
+        let mut taken = Vec::new();
+        for _ in 0..2 {
+            taken.push(listener.accept().unwrap().0);
+        }
+        std::thread::sleep(Duration::from_secs(5));
+        drop(taken);
+    });
+    let session = Session {
+        home,
+        id: "s".into(),
+        transcript: PathBuf::from("/nonexistent"),
+        peer: 0,
+    };
+    for event in ["UserPromptSubmit", "Stop"] {
+        let start = Instant::now();
+        let out = session.hook(event, "p1");
+        assert!(start.elapsed() < Duration::from_secs(3), "{event}");
+        assert!(
+            out.stdout.is_empty() && out.stderr.is_empty(),
+            "{event}: {out:?}"
+        );
+    }
+    held.join().unwrap();
+    // `Home` stops a daemon when dropped; there is none to stop.
+    std::fs::remove_file(socket).unwrap();
 }

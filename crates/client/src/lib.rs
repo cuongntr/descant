@@ -121,6 +121,20 @@ impl Client {
     /// it speaks another protocol version; [`ClientError::Unsafe`] when the state directory or
     /// the socket is open to other users.
     pub fn connect(state: &StateDir, client: &str) -> Result<Self, ClientError> {
+        Self::connect_within(state, client, ANSWER_TIMEOUT)
+    }
+
+    /// [`Client::connect`], with every answer, `hello`'s included, due within `wait`: the
+    /// hooks of attended sessions take a daemon that does not answer within a second as absent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::connect`].
+    pub fn connect_within(
+        state: &StateDir,
+        client: &str,
+        wait: Duration,
+    ) -> Result<Self, ClientError> {
         let socket = state.socket();
         // The socket must exist and pass, in the same lookup as the rest of the path: nothing
         // missing at the check can appear in its place afterwards.
@@ -133,7 +147,8 @@ impl Client {
             Err(e @ UnsafeState::Unsafe(_)) => return Err(ClientError::Unsafe(e.to_string())),
         }
         let stream = UnixStream::connect(&socket).map_err(|e| unreachable(&socket, &e))?;
-        stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
+        stream.set_read_timeout(Some(wait))?;
+        stream.set_write_timeout(Some(wait))?;
         let mut this = Self {
             reader: BufReader::new(stream.try_clone()?),
             writer: stream,
