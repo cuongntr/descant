@@ -44,9 +44,42 @@ if ! grep -q -a "Descant's extension for pi" "$installed"; then
     exit 1
 fi
 
-# A release binary is built without the daemon's test hooks.
-if grep -q -a DESCANT_TEST_ "$installed"; then
-    echo "the installed binary contains the daemon's test hooks" >&2
+# A release binary is built without the daemon's and setup's test hooks.
+for hook in DESCANT_TEST_ DESCANT_CRASH_AFTER DESCANT_AGENT_WRITES DESCANT_LISTING_HOLD \
+    DESCANT_AGENT_SETS_SERVER; do
+    if grep -q -a "$hook" "$installed"; then
+        echo "the installed binary contains the test hook $hook" >&2
+        exit 1
+    fi
+done
+
+# Setup's text for Claude Code (FEAT-003 AC-008), from the installed binary, for a Claude Code
+# home of its own; without --yes it changes nothing. A stand-in `claude` is on PATH, which a
+# listing never runs.
+home=$(mktemp -d)
+mkdir -p "$home/.claude" "$home/bin"
+printf '#!/bin/sh\nexit 1\n' > "$home/bin/claude"
+chmod 755 "$home/bin/claude"
+said=$(HOME="$home" PATH="$home/bin:$PATH" DESCANT_STATE_DIR="$home/state" \
+    env -u CLAUDE_CONFIG_DIR "$installed" setup)
+for statement in \
+    "Descant runs as your user" \
+    "Isolation level \`none\` prevents nothing" \
+    "Setup installs code into Claude Code" \
+    "protect nothing from your own processes" \
+    "Mail to your session is read by it as input" \
+    "also in turns a wake starts with no one present" \
+    "Descant does not filter mail" \
+    "Nothing was changed"; do
+    if ! printf '%s' "$said" | grep -q -F "$statement"; then
+        echo "setup's text lacks: $statement" >&2
+        printf '%s\n' "$said" >&2
+        exit 1
+    fi
+done
+if [ -e "$home/state" ] || [ -e "$home/.claude/settings.json" ] || [ -e "$home/.claude.json" ]; then
+    echo "setup without --yes changed a file" >&2
     exit 1
 fi
+rm -rf "$home"
 echo "install check passed"

@@ -158,10 +158,21 @@ pub fn exit(root: &Path) -> Result<(), String> {
     let _ = std::fs::write(&log, format!("{}\n{}", verify.1, tests.1));
     let record = record(root, &verify, &tests, &outcomes, &reruns);
     let date = output(Command::new("date").arg("+%F"), root)?;
-    let file = root.join(format!(
-        "docs/research/exit-suite-feat-002-{}.md",
-        date.trim()
-    ));
+    // A record already written that day is kept: the run after it gets the next number.
+    let file = (1..100)
+        .map(|n| {
+            let suffix = if n == 1 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            root.join(format!(
+                "docs/research/exit-suite-feat-002-{}{suffix}.md",
+                date.trim()
+            ))
+        })
+        .find(|file| !file.exists())
+        .expect("a free name");
     std::fs::write(&file, record).map_err(|e| format!("writing {}: {e}", file.display()))?;
     eprintln!("xtask exit: recorded in {}", file.display());
     let failed = !verify.0 || !tests.0 || outcomes.values().any(|o| o.failed > 0);
