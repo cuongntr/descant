@@ -42,3 +42,54 @@ RAN: read the diff and tests; no reruns
 FINDINGS: none
 CAUSE: code-error (rounds 1-3)
 ```
+
+```text
+ITEM: FEAT-003/WP-002
+RESULT: ready to accept, once the owner decides the open finding of check round 3
+COMMIT: 4531aaa (series 82d0f66, a8b82ff, 4531aaa)
+TREE: 2d68ca65d4b613012d6e59cdaa03cee861d01528
+VERIFIED: full — cargo xtask verify — pass (fmt, clippy pedantic, tests, check-deps, pi bundle, offline scenarios)
+ACCEPTANCE:
+  no key, a wrong key or a key removed since is not_registered — pass — daemon tests/sessions.rs a_session_without_the_key_is_not_registered (also a dead process, a credential and a session together)
+           seen failing: n/a, new methods
+  one session cannot act as another (AC-007) — pass — a_session_acts_only_as_itself; session methods refused to the Human, daemon methods to a session: session_methods_are_the_sessions_and_daemon_methods_the_humans
+           seen failing: n/a
+  a session that attends nothing gets not_a_member for send and start — pass — a_session_acts_only_as_itself; a replaced one is told the team (Refusal::Replaced)
+           seen failing: n/a
+  a newer session takes an older one's place, its open turn ends unfinished — pass — a_newer_session_takes_the_place_and_the_older_ones_turn_ends
+           seen failing: n/a
+  a session started anew in the same process keeps its attendance — pass — a_session_started_anew_in_its_process_keeps_its_attendance; a_session_named_by_id_first_is_named_by_its_process_after; a_session_named_two_ways_apart_is_joined_once_named_by_both
+           seen failing: the id-first and two-registrations tests failed before a8b82ff and 4531aaa
+  each in the team's record — pass — Attendance records asserted in the takeover, move and /clear tests; the turn's end recorded in the same transaction (asserted after a kill)
+           seen failing: the record after a kill was missing before a8b82ff
+  takeover, move and new session in its process are one transaction, killed around, completion racing settles nothing — pass — a_change_of_attendance_holds_whole_or_not_at_all_across_a_kill (crash points attend/attended, succeed/succeeded); the completion batch applied after the change is refused
+           seen failing: n/a
+  schema at protocol 3, pi types and bundle rebuilt, pi worker tests pass — pass — schema/control.schema.json blessed; adapters/pi generated and dist rebuilt; verify's pi step and daemon workers tests pass
+           seen failing: cli tests/health.rs pinned protocol 2 and failed until read from PROTOCOL_VERSION
+OUTSIDE THE PACKAGE: crates/cli/tests/health.rs reads PROTOCOL_VERSION instead of a pinned 2; migration 0005 gains session.replaced_in (unreleased, a WP-001-era dev database must be recreated)
+DECISIONS: a session's process dying is detected in WP-003 (plan wording; checker agreed); Store::succeed and Store::join_sessions make /clear and the joining of two registrations one transaction; a late call of a session replaced in its still-running process is not_registered
+NOT DONE: none
+RISK ACCEPTED: none yet
+```
+
+```text
+ITEM: FEAT-003/WP-002
+CHECK: SEND BACK
+ROUND: 3 of 3 (round 1: /clear not atomic, id-first never got its process, record after commit, kill tests; round 2: late call of a replaced session, two registrations of one session; all fixed)
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: 2d68ca65d4b613012d6e59cdaa03cee861d01528, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/daemon/src/sessions.rs:118 — a session registered by id alone whose first call with its process finds that process already running another named session only gets the process: both stay open in one process, the other keeps its attendance and turn, process-only calls resolve by order; fix: treat the other as its predecessor (take its attendance, end its turn and it in one transaction)
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-002
+RESULT: accepted and closed
+COMMIT: 31a1b45 (series 82d0f66, a8b82ff, 4531aaa, 31a1b45)
+TREE: 29a110ab03c5ed7523b4f439027c062d9f26bd2d
+VERIFIED: full — cargo xtask verify — pass on this tree
+OWNER DECISION: the round-3 finding (code-error) fixed in this package, without a fourth check round; test a_session_named_by_id_alone_succeeds_the_one_its_process_ran fails on the round-3 tree (the other session kept its attendance)
+ACCEPTANCE: as in the handing-back block above, all pass
+RISK ACCEPTED: none
+```

@@ -11,7 +11,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP | Status | Evidence |
 |---|---|---|
 | WP-001 | done | done — 39e621f — full verification pass at tree 2060aa18 — check: PASS by Codex GPT-6 (round 4) |
-| WP-002 | doing |  |
+| WP-002 | done | 31a1b45, tree 29a110ab, cargo xtask verify pass; owner fixed the round-3 finding in the package |
 | WP-003 | todo |  |
 | WP-004 | todo |  |
 | WP-005 | todo |  |
