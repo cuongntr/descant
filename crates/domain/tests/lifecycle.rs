@@ -251,6 +251,13 @@ fn a_session_leaving_ends_its_turn_unfinished_and_cannot_leave_it_open() {
         .abandon(AbandonCause::SessionLeft)
         .return_batch(&store.offered_in(w))
         .unwrap();
+    // Nor ends the turn of a session that attends what it attended: no change, nothing left.
+    let again = store.open_turn(T10).abandon(AbandonCause::SessionLeft);
+    let again = again.return_batch(&store.offered_in(T10)).unwrap();
+    assert_eq!(
+        store.attend(S1, Some(HUMAN), &[again]),
+        Err(Refused::NotLeftBehind(Some(T10)))
+    );
     let with_worker = store.clone();
     assert_eq!(
         store.attend(S2, Some(HUMAN), &[unrelated, ended.clone()]),

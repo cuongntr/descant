@@ -118,7 +118,17 @@ impl Store {
         let replaced = participant
             .and_then(|p| self.attended.get(&p).copied())
             .filter(|other| *other != session);
-        let leaving: Vec<SessionId> = std::iter::once(session).chain(replaced).collect();
+        // This session leaves only what it attends now, if that is not `participant`.
+        let current = self
+            .attended
+            .iter()
+            .find_map(|(p, s)| (*s == session).then_some(*p));
+        let moves = current.is_some() && current != participant;
+        let leaving: Vec<SessionId> = moves
+            .then_some(session)
+            .into_iter()
+            .chain(replaced)
+            .collect();
         for batch in ending {
             next.left_behind(batch, &leaving)?;
             next.apply(batch)?;

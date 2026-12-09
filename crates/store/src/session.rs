@@ -113,7 +113,19 @@ impl Store {
             Some(p) => read::attended_by(&tx, p)?.filter(|other| *other != session),
             None => None,
         };
-        let leaving: Vec<SessionId> = std::iter::once(session).chain(replaced).collect();
+        // The sessions that stop attending something: this one, unless it attends `participant`
+        // already, and the one it replaces.
+        let current: Option<i64> = tx
+            .prepare_cached("SELECT id FROM participant WHERE attended_by = ?1")?
+            .query_row([sql(session.get())?], |row| row.get(0))
+            .optional()?;
+        let current = current.map(codec::id).transpose()?.map(ParticipantId::new);
+        let moves = current.is_some() && current != participant;
+        let leaving: Vec<SessionId> = moves
+            .then_some(session)
+            .into_iter()
+            .chain(replaced)
+            .collect();
         for batch in ending {
             write::left_behind(&tx, batch, &leaving)?;
             write::apply(&tx, batch)?;

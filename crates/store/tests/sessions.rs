@@ -128,6 +128,16 @@ fn a_newer_session_takes_the_participant_and_the_older_ones_turn_ends_with_it() 
     };
     let completed = proof.acknowledge(&offered).unwrap();
     not_left_behind(&mut f.store, (new, f.human), old, &completed, id);
+    // Nor does attending again what a session attends end its turn: nothing is left behind.
+    let own = f.store.open_turn_of(f.human).unwrap().unwrap();
+    let own = own
+        .abandon(AbandonCause::SessionLeft)
+        .return_batch(&offered)
+        .unwrap();
+    assert!(matches!(
+        f.store.attend(old, Some(f.human), std::slice::from_ref(&own)),
+        Err(StoreError::Refused(Refused::NotLeftBehind(Some(t)))) if t == id
+    ));
     assert_eq!(
         f.store.offered_in(id).unwrap().len(),
         1,
