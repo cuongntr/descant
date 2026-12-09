@@ -24,13 +24,22 @@ pub(crate) fn as_human(state: &StateDir) -> Result<(Client, Credential), String>
 }
 
 pub(crate) fn start(state: &StateDir) -> Result<(), String> {
-    start_telling(state, &mut std::io::stdout())
+    start_telling(
+        state,
+        &mut std::io::stdout(),
+        descant_client::ANSWER_TIMEOUT,
+    )
 }
 
 /// Starts the daemon of `state`, saying so on `out`: stdout for `descant daemon start`, stderr
-/// for `descant mcp`, whose stdout is MCP's. Notices go to stderr either way.
-pub(crate) fn start_telling(state: &StateDir, out: &mut dyn Write) -> Result<(), String> {
-    match Client::connect(state, "cli") {
+/// for `descant mcp`, whose stdout is MCP's. Notices go to stderr either way. A daemon that
+/// does not answer within `probe` is taken as not running.
+pub(crate) fn start_telling(
+    state: &StateDir,
+    out: &mut dyn Write,
+    probe: Duration,
+) -> Result<(), String> {
+    match Client::connect_within(state, "cli", probe) {
         Ok(client) => {
             let _ = writeln!(
                 out,

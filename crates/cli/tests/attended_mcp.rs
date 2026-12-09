@@ -396,3 +396,92 @@ fn a_session_is_registered_only_with_the_key_and_its_agents_process() {
     sessions.sort_unstable();
     assert_eq!(sessions, [1, 2]);
 }
+
+/// A stand-in for a daemon on the state directory's socket: `serve` is given each connection
+/// it takes, up to `connections`. `Home` stops no daemon when dropped: the socket is removed.
+fn stand_in(
+    home: &Home,
+    connections: usize,
+    serve: impl Fn(std::os::unix::net::UnixStream) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let socket = home.state.join("daemon.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    common::chmod(&socket, 0o600);
+    std::thread::spawn(move || {
+        for _ in 0..connections {
+            serve(listener.accept().unwrap().0);
+        }
+        let _ = std::fs::remove_file(socket);
+    })
+}
+
+/// A daemon that takes the connection and never answers is taken as absent within a second:
+/// each tool answers `daemon_unreachable` (design, "When the daemon is down").
+#[test]
+fn a_daemon_that_does_not_answer_is_taken_as_absent() {
+    let (home, work) = set_up();
+    let mut held = Vec::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stand_in = stand_in(&home, 2, move |stream| tx.send(stream).unwrap());
+    let mut mcp = claude_code(&home, &work);
+    for (tool, arguments) in [
+        ("team", json!({})),
+        ("send", json!({"to": "lead", "body": "x", "client_id": "c"})),
+    ] {
+        let start = Instant::now();
+        assert_eq!(
+            mcp.refused(tool, &arguments),
+            "daemon_unreachable",
+            "{tool}"
+        );
+        assert!(start.elapsed() < Duration::from_secs(3), "{tool}");
+        held.push(rx.recv().unwrap());
+    }
+    stand_in.join().unwrap();
+}
+
+/// A daemon that answers `hello` and then stops answering, as one stopped while serving the
+/// call: `team`, whose first call registers the session, answers `daemon_unreachable`, as the
+/// other tools do.
+#[test]
+fn a_daemon_that_stops_after_hello_is_unreachable_to_team() {
+    use std::io::{BufRead, Write};
+    let (home, work) = set_up();
+    let stand_in = stand_in(&home, 1, |stream| {
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut hello = String::new();
+        reader.read_line(&mut hello).unwrap();
+        let answer = json!({"jsonrpc": "2.0", "id": 1, "result":
+            {"protocol": descant_protocol::PROTOCOL_VERSION, "daemon": "stand-in"}});
+        writeln!(&stream, "{answer}").unwrap();
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        assert!(request.contains("session.register"), "{request}");
+    });
+    let mut mcp = claude_code(&home, &work);
+    assert_eq!(mcp.refused("team", &json!({})), "daemon_unreachable");
+    stand_in.join().unwrap();
+}
+
+/// The server's state directory is its argument: with none in the environment, and no home to
+/// find a default in, it still serves, and `found` starts the daemon there.
+#[test]
+fn the_state_directory_given_is_used_with_none_in_the_environment() {
+    let (home, work) = set_up();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_descant"));
+    command
+        .args(["mcp", "--attended", "--state-dir"])
+        .arg(&home.state)
+        .current_dir(&work)
+        .env_remove("DESCANT_STATE_DIR")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("HOME")
+        .env("DESCANT_CONFIG_DIR", &home.bin)
+        .env("PATH", home.path());
+    let mut mcp = Mcp::spawn(command);
+    mcp.meta = json!({"sessionId": CODEX_SESSION});
+    assert_eq!(mcp.refused("team", &json!({})), "daemon_unreachable");
+    let founded = mcp.call("found", &json!({"score": "lead-peer"})).unwrap();
+    assert_eq!(founded["team"], "lead-peer", "{founded}");
+    started_here(&home);
+}

@@ -182,12 +182,12 @@ impl<'a> Attended<'a> {
     fn found(&self, by: &By, arguments: Value) -> Result<Value, ToolError> {
         let params = Tool::found_params(arguments).map_err(fault)?;
         let score = self.founding.read_score(&params.score).map_err(fault)?;
-        let mut client = match Client::connect(&self.state, "mcp") {
-            Err(e) if e.refusal() == Some(Refusal::DaemonUnreachable) => {
+        let mut client = match connect(&self.state) {
+            Err(e) if e.refusal == Some(Refusal::DaemonUnreachable) => {
                 self.founding.start_daemon(&self.state).map_err(fault)?;
-                Client::connect(&self.state, "mcp").map_err(|e| tool_error(&e))?
+                connect(&self.state)?
             }
-            connected => connected.map_err(|e| tool_error(&e))?,
+            connected => connected?,
         };
         let call = Tool::found(by, params, score, self.directory.clone());
         make(&mut client, call)
@@ -205,14 +205,17 @@ impl Daemon for Attended<'_> {
             return self.found(&by, arguments);
         }
         // Only `found` starts the daemon: every other tool finds it absent.
-        let mut client = Client::connect(&self.state, "mcp").map_err(|e| tool_error(&e))?;
+        let mut client = connect(&self.state)?;
         let call = tool.call(arguments, &by).map_err(fault)?;
         if tool == Tool::Team {
             // A session attending nothing is told the Human's open teams, to attend one.
             let register = Call::SessionRegister(by.authenticated(NoArgs {}));
-            let state: SessionState = client.call(register).map_err(|e| tool_error(&e))?;
-            if state.attends.is_none() {
-                return Ok(serde_json::to_value(state).unwrap_or_default());
+            let state = make(&mut client, register)?;
+            let attends = serde_json::from_value::<SessionState>(state.clone())
+                .map_err(|e| fault(format!("the daemon's answer to session.register: {e}")))?
+                .attends;
+            if attends.is_none() {
+                return Ok(state);
             }
         }
         make(&mut client, call)
@@ -226,6 +229,21 @@ fn fault(message: String) -> ToolError {
         message,
     }
 }
+
+/// The daemon of `state`, reached as an attended session's server: connected, and `hello`
+/// answered, within a second, or taken as absent (design, "When the daemon is down"); its
+/// calls are then given the usual time, since a `start` runs the agent.
+fn connect(state: &StateDir) -> Result<Client, ToolError> {
+    let mut client =
+        Client::connect_within(state, "mcp", CONNECT_WITHIN).map_err(|e| tool_error(&e))?;
+    client
+        .answers_within(descant_client::ANSWER_TIMEOUT)
+        .map_err(|e| tool_error(&e))?;
+    Ok(client)
+}
+
+/// How long an attended session's server waits to reach the daemon.
+const CONNECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Makes `call` and answers with its result.
 fn make(client: &mut Client, call: Call) -> Result<Value, ToolError> {

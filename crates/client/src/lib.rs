@@ -19,7 +19,8 @@ use descant_protocol::{
 use serde::de::DeserializeOwned;
 
 /// How long a call may wait for its answer.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a call waits for the daemon's answer, unless the client says otherwise.
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A connection to the daemon, past `hello`.
 #[derive(Debug)]
@@ -183,6 +184,18 @@ impl Client {
         }
         this.daemon = answer.daemon;
         Ok(this)
+    }
+
+    /// Every answer from now on due within `wait`: a client that connected within a short
+    /// time gives the daemon longer for the calls it makes.
+    ///
+    /// # Errors
+    ///
+    /// When the connection's timeouts cannot be set.
+    pub fn answers_within(&mut self, wait: Duration) -> Result<(), ClientError> {
+        self.writer.set_read_timeout(Some(wait))?;
+        self.writer.set_write_timeout(Some(wait))?;
+        Ok(())
     }
 
     /// The daemon's version, as it said in `hello`.

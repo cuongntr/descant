@@ -2,6 +2,7 @@
 //! `descant team close`: the Human closes a team, whose workers stop.
 
 use std::path::Path;
+use std::time::Duration;
 
 use descant_client::Client;
 use descant_protocol::{FoundArgs, Refusal, StateDir};
@@ -98,6 +99,7 @@ impl descant_mcp::Founding for Founding {
     }
 
     fn start_daemon(&self, state: &StateDir) -> Result<(), String> {
-        daemon::start_telling(state, &mut std::io::stderr())
+        // An attended session's server waits a second for a daemon, as it does for any call.
+        daemon::start_telling(state, &mut std::io::stderr(), Duration::from_secs(1))
     }
 }

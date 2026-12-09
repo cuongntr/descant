@@ -177,7 +177,18 @@ fn main() -> ExitCode {
         hook(agent, event, state_dir);
         return ExitCode::SUCCESS;
     }
-    match run(cli.command) {
+    // The attended server's state directory is its argument, whatever the environment says.
+    let outcome = if let Command::Mcp {
+        attended: true,
+        state_dir: Some(dir),
+        ..
+    } = &cli.command
+    {
+        descant_mcp::run_attended(StateDir::at(dir), &team::Founding).map_err(|e| e.to_string())
+    } else {
+        run(cli.command)
+    };
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("descant: {message}");
@@ -239,8 +250,7 @@ fn run(command: Command) -> Result<(), String> {
             credential_file: Some(credential_file),
             ..
         } => descant_mcp::run(state, credential_file).map_err(|e| e.to_string()),
-        Command::Mcp { state_dir, .. } => {
-            let state = state_dir.map_or(state, |dir| StateDir::at(&dir));
+        Command::Mcp { .. } => {
             descant_mcp::run_attended(state, &team::Founding).map_err(|e| e.to_string())
         }
         Command::Inbox => {
