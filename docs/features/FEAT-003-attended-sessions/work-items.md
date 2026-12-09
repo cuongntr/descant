@@ -10,7 +10,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 
 | WP | Status | Evidence |
 |---|---|---|
-| WP-001 | doing |  |
+| WP-001 | done | done — 39e621f — full verification pass at tree 2060aa18 — check: PASS by Codex GPT-6 (round 4) |
 | WP-002 | todo |  |
 | WP-003 | todo |  |
 | WP-004 | todo |  |
