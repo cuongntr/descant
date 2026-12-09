@@ -21,7 +21,8 @@ use descant_domain::batch::Batch;
 use descant_domain::ids::{AgentTurnId, ParticipantId, SessionId, TurnId};
 use descant_domain::turn::{AbandonCause, Outcome, ReportedEnd};
 use descant_protocol::{
-    Credential, SessionCaller, Settled, TurnEndArgs, TurnEnded, TurnOutcome, TurnStarted,
+    Credential, SessionAgent, SessionCaller, Settled, TurnEndArgs, TurnEnded, TurnOutcome,
+    TurnStarted,
 };
 use descant_store::{Joined, NewSession, Process, Store, StoreError};
 use sha2::{Digest, Sha256};
@@ -100,6 +101,9 @@ fn resolve(store: &mut Store, caller: &SessionCaller) -> Result<Option<SessionId
             None => register(store, caller, Some(process))?,
         },
         (Some(_), None) => register(store, caller, None)?,
+        // Named by its process alone, as Claude Code's server names it: only a live process of
+        // the agent it names, so no other process of the Human's stands in for a session.
+        (None, Some(process)) if !runs_agent(process, caller.agent) => return Ok(None),
         (None, Some(process)) => match store.session_of_process(agent, process)? {
             Some((session, _)) => session,
             None => register(store, caller, Some(process))?,
@@ -138,6 +142,21 @@ fn named_by_both(
         ending.left_behind(store, attended, other)?;
     }
     store.join_sessions(session, process, other, how, &ending.batches)
+}
+
+/// Whether `process` runs `agent`'s program. Only Claude Code names a session by its process
+/// alone; its program is `claude`.
+fn runs_agent(process: Process, agent: SessionAgent) -> bool {
+    let identity = descant_supervisor::Identity {
+        pid: process.pid,
+        start: process.start,
+        boot: process.boot,
+    };
+    agent == SessionAgent::ClaudeCode
+        && matches!(
+            descant_supervisor::program_of(identity),
+            Ok(Some(program)) if program == descant_agents::claude_code::PROGRAM
+        )
 }
 
 /// Whether `process` runs: the same process, not another with its pid.

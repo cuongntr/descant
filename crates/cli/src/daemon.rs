@@ -3,7 +3,7 @@
 //! itself.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -24,9 +24,16 @@ pub(crate) fn as_human(state: &StateDir) -> Result<(Client, Credential), String>
 }
 
 pub(crate) fn start(state: &StateDir) -> Result<(), String> {
+    start_telling(state, &mut std::io::stdout())
+}
+
+/// Starts the daemon of `state`, saying so on `out`: stdout for `descant daemon start`, stderr
+/// for `descant mcp`, whose stdout is MCP's. Notices go to stderr either way.
+pub(crate) fn start_telling(state: &StateDir, out: &mut dyn Write) -> Result<(), String> {
     match Client::connect(state, "cli") {
         Ok(client) => {
-            println!(
+            let _ = writeln!(
+                out,
                 "the daemon is already running (descant {})",
                 client.daemon_version()
             );
@@ -67,6 +74,9 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("finding the descant binary: {e}"))?;
     let mut child = Command::new(exe)
         .args(["daemon", "run"])
+        // The state directory this start was given, which may not be the environment's: the
+        // one in `descant mcp --attended --state-dir`.
+        .env("DESCANT_STATE_DIR", state.root())
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log.try_clone().map_err(|e| e.to_string())?)
@@ -88,7 +98,8 @@ pub(crate) fn start(state: &StateDir) -> Result<(), String> {
                     eprintln!("notice: {notice}");
                 }
             }
-            println!(
+            let _ = writeln!(
+                out,
                 "the daemon is running (descant {})",
                 client.daemon_version()
             );

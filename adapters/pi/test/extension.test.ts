@@ -83,6 +83,11 @@ function parsed(result: { content: { text: string }[] }): Record<string, unknown
 
 test("the tools are the schema's, and each calls the daemon", { skip: !bin && "DESCANT_BIN is not set" }, async () => {
   const { tools } = await load({ DESCANT_STATE_DIR: state, DESCANT_CREDENTIAL_FILE: credentialFile });
+  // A worker's set, written here: the attended tools of the schema are not a worker's.
+  assert.deepEqual(
+    tools.map((t) => t.name).sort(),
+    ["send", "start", "team"],
+  );
   assert.deepEqual(
     tools.map((t) => [t.name, t.description, t.parameters]),
     Object.entries(TOOLS).map(([name, t]) => [name, t.description, t.parameters]),

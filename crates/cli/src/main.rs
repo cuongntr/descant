@@ -93,11 +93,23 @@ enum Command {
         state_dir: std::path::PathBuf,
     },
     /// Serve Descant's tools to a coding agent over stdio, as the participant whose credential
-    /// is in the file. The daemon names this command in each worker's configuration.
+    /// is in the file. The daemon names this command in each worker's configuration; `descant
+    /// setup` names it with `--attended` in the Human's own agent's.
     Mcp {
         /// The participant's credential file.
+        #[arg(
+            long,
+            required_unless_present = "attended",
+            conflicts_with = "attended"
+        )]
+        credential_file: Option<std::path::PathBuf>,
+        /// Serve an attended session of the Human's: as that session, with the tools `team`,
+        /// `send`, `start`, `found` and `attend`.
         #[arg(long)]
-        credential_file: std::path::PathBuf,
+        attended: bool,
+        /// The state directory of the Descant that set the session up.
+        #[arg(long, requires = "attended")]
+        state_dir: Option<std::path::PathBuf>,
     },
     /// Send a mail as the Human.
     Send {
@@ -223,8 +235,13 @@ fn run(command: Command) -> Result<(), String> {
             DaemonAction::Status => daemon::status(&state),
         },
         Command::Health => health::health(&state),
-        Command::Mcp { credential_file } => {
-            descant_mcp::run(state, credential_file).map_err(|e| e.to_string())
+        Command::Mcp {
+            credential_file: Some(credential_file),
+            ..
+        } => descant_mcp::run(state, credential_file).map_err(|e| e.to_string()),
+        Command::Mcp { state_dir, .. } => {
+            let state = state_dir.map_or(state, |dir| StateDir::at(&dir));
+            descant_mcp::run_attended(state, &team::Founding).map_err(|e| e.to_string())
         }
         Command::Inbox => {
             let (mut client, credential) = daemon::as_human(&state)?;

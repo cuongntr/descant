@@ -219,6 +219,12 @@ fn session_state(store: &Store, session: SessionId) -> Result<SessionState, Stor
     Ok(SessionState {
         session: session.get(),
         attends: store.attended_membership(session)?.map(|m| m.name),
+        open_teams: store
+            .human_memberships()?
+            .into_iter()
+            .filter(|m| !m.closed)
+            .map(|m| m.name)
+            .collect(),
     })
 }
 

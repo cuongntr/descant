@@ -15,7 +15,11 @@ struct StandIn {
 }
 
 impl Daemon for StandIn {
-    fn call(&mut self, tool: Tool, arguments: Value) -> Result<Value, ToolError> {
+    fn tools(&self) -> &'static [Tool] {
+        &Tool::WORKER
+    }
+
+    fn call(&mut self, tool: Tool, arguments: Value, _meta: &Value) -> Result<Value, ToolError> {
         self.asked.push((tool, arguments));
         self.answer.clone().expect("the test set an answer")
     }
@@ -73,7 +77,7 @@ fn the_tools_are_listed_from_protocol() {
     let mut daemon = StandIn::default();
     let answers = session(&mut daemon, &[request(1, "tools/list", json!({}))]);
     let listed = answers[0]["result"]["tools"].as_array().unwrap();
-    let expected: Vec<Value> = Tool::ALL
+    let expected: Vec<Value> = Tool::WORKER
         .iter()
         .map(|t| json!({"name": t.name(), "description": t.description(), "inputSchema": t.input_schema()}))
         .collect();

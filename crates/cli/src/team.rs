@@ -55,7 +55,7 @@ pub(crate) fn close(state: &StateDir, team: &str) -> Result<(), String> {
 
 /// A shipped score by name, unless a file of that name exists; otherwise a score file, named
 /// by its file name without `.toml`.
-fn read(score: &str) -> Result<(String, String), String> {
+pub(crate) fn read(score: &str) -> Result<(String, String), String> {
     let path = Path::new(score);
     if !path.exists()
         && let Some(text) = descant_score::shipped(score)
@@ -75,4 +75,18 @@ fn read(score: &str) -> Result<(String, String), String> {
         .unwrap_or(score)
         .to_owned();
     Ok((name, text))
+}
+
+/// What `descant mcp --attended` needs of this binary for the tool `found`: the score read as
+/// `descant team found` reads it, and the daemon started as it starts it, saying so on stderr.
+pub(crate) struct Founding;
+
+impl descant_mcp::Founding for Founding {
+    fn read_score(&self, score: &str) -> Result<(String, String), String> {
+        read(score)
+    }
+
+    fn start_daemon(&self, state: &StateDir) -> Result<(), String> {
+        daemon::start_telling(state, &mut std::io::stderr())
+    }
 }

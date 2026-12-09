@@ -66,6 +66,20 @@ impl Pinned {
         Ok(proc_args(self.pid).map(|args| crate::tags_in(crate::procargs::entries(&args))))
     }
 
+    /// The program's name, as `pbi_name` keeps it, or `pbi_comm` when that is empty; `None`
+    /// when the process is gone.
+    #[allow(clippy::unnecessary_wraps)] // the same signature as on Linux
+    pub fn program(&self) -> io::Result<Option<String>> {
+        Ok(bsd_info(self.pid).map(|info| {
+            let name = c_chars(&info.pbi_name);
+            if name.is_empty() {
+                c_chars(&info.pbi_comm)
+            } else {
+                name
+            }
+        }))
+    }
+
     /// Sends `signal` if the process still started when it did at the pin.
     pub fn signal(&self, signal: Signal) -> io::Result<()> {
         match bsd_info(self.pid) {
@@ -128,6 +142,16 @@ fn bsd_info(pid: Pid) -> Option<libc::proc_bsdinfo> {
     // SAFETY: `info` started zeroed, a valid value of this all-integer struct, and
     // `proc_pidinfo` filled it whole.
     (written == size).then(|| unsafe { info.assume_init() })
+}
+
+/// A C string of `chars`, up to its first NUL.
+fn c_chars(chars: &[libc::c_char]) -> String {
+    let bytes: Vec<u8> = chars
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| c.to_ne_bytes()[0])
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn start_of(info: &libc::proc_bsdinfo) -> u64 {

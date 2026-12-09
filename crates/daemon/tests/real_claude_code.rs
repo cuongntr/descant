@@ -640,7 +640,7 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
     // The tools were given to the agent as `protocol` defines them: names, descriptions and
     // parameters.
     let listed = listed_tools(&told);
-    let defined: Vec<Value> = Tool::ALL
+    let defined: Vec<Value> = Tool::WORKER
         .iter()
         .map(|t| json!({"name": t.name(), "description": t.description(), "inputSchema": t.input_schema()}))
         .collect();
@@ -655,7 +655,7 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
             .unwrap_or_else(|| panic!("no call of {name}: {calls:#?}"))
     };
     // Every parameter the agent sent is one the tool takes, and every one it requires is sent.
-    for tool in Tool::ALL {
+    for tool in Tool::WORKER {
         let (used, _, _) = call(tool);
         let schema = tool.input_schema();
         let sent: Vec<&String> = used["input"].as_object().unwrap().keys().collect();

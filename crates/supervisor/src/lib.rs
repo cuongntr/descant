@@ -102,6 +102,22 @@ pub fn identity_of(pid: u32) -> io::Result<Option<Identity>> {
     }))
 }
 
+/// The name of the program `identity`'s process runs, as the system keeps it (Linux's `comm`,
+/// macOS's `pbi_name`), such as `claude`; `None` when that process no longer runs.
+///
+/// # Errors
+///
+/// When the system cannot be asked.
+pub fn program_of(identity: Identity) -> io::Result<Option<String>> {
+    let Some(pinned) = os::Pinned::open(identity.pid)? else {
+        return Ok(None);
+    };
+    let program = pinned.program()?;
+    // Read after the pin, then checked to be the same process: a pid used again meanwhile
+    // gives nothing.
+    Ok(if runs(identity)? { program } else { None })
+}
+
 /// Whether the process `identity` names still runs: it exists, is the same process, and has not
 /// ended (one that has ended but is not reaped yet runs nothing).
 ///

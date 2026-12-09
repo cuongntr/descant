@@ -5,94 +5,23 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 
 use serde_json::{Value, json};
 
 mod common;
 
 use common::Home;
+use common::mcp::Mcp;
 
-/// A `descant mcp` process, past `initialize`.
-struct Mcp {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    next: u64,
-}
-
-impl Mcp {
-    fn start(home: &Home, credential_file: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_descant"))
-            .args(["mcp", "--credential-file"])
-            .arg(credential_file)
-            .env("DESCANT_STATE_DIR", &home.state)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let input = child.stdin.take().unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
-        let mut mcp = Self {
-            child,
-            input,
-            output,
-            next: 1,
-        };
-        let init = mcp.request(
-            "initialize",
-            &json!({"protocolVersion": "2025-06-18", "capabilities": {},
-                    "clientInfo": {"name": "test", "version": "0"}}),
-        );
-        assert_eq!(init["result"]["serverInfo"]["name"], "descant", "{init}");
-        mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        mcp
-    }
-
-    fn send(&mut self, message: &Value) {
-        writeln!(self.input, "{message}").unwrap();
-        self.input.flush().unwrap();
-    }
-
-    fn request(&mut self, method: &str, params: &Value) -> Value {
-        let id = self.next;
-        self.next += 1;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
-        let answer: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(answer["id"], id, "{answer}");
-        answer
-    }
-
-    /// Calls `tool`: its result, or its error, each as the JSON of its text.
-    fn call(&mut self, tool: &str, arguments: &Value) -> Result<Value, Value> {
-        let answer = self.request("tools/call", &json!({"name": tool, "arguments": arguments}));
-        let result = &answer["result"];
-        let text: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        if result["isError"] == true {
-            Err(text)
-        } else {
-            Ok(text)
-        }
-    }
-
-    /// The refusal code of `tool`'s call, which must be refused.
-    fn refused(&mut self, tool: &str, arguments: &Value) -> String {
-        let error = self.call(tool, arguments).unwrap_err();
-        error["refusal"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no refusal code: {error}"))
-            .to_owned()
-    }
-}
-
-impl Drop for Mcp {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+/// A worker's `descant mcp`, with its credential file.
+fn serve(home: &Home, credential_file: &Path) -> Mcp {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_descant"));
+    command
+        .args(["mcp", "--credential-file"])
+        .arg(credential_file)
+        .env("DESCANT_STATE_DIR", &home.state);
+    Mcp::spawn(command)
 }
 
 fn fixture(name: &str) -> String {
@@ -114,7 +43,7 @@ fn a_worker_answers_the_human_through_its_tools() {
     let home = Home::new();
     home.ok(&["team", "found", "lead-peer"]);
     let (peer, credential) = start(&home, "peer");
-    let mut mcp = Mcp::start(&home, &credential);
+    let mut mcp = serve(&home, &credential);
 
     let listed = mcp.request("tools/list", &json!({}));
     let names: Vec<&str> = listed["result"]["tools"]
@@ -156,7 +85,7 @@ fn a_workers_tools_are_refused_with_the_clis_codes() {
     let home = Home::new();
     home.ok(&["team", "found", &fixture("four-roles.toml")]);
     let (_, credential) = start(&home, "builder");
-    let mut mcp = Mcp::start(&home, &credential);
+    let mut mcp = serve(&home, &credential);
     // `descant: <code>: <message>`
     let cli = |args: &[&str]| home.refused(args).split(": ").nth(1).unwrap().to_owned();
 
@@ -214,7 +143,7 @@ fn a_tool_call_with_the_daemon_gone_is_unreachable_and_leaves_nothing() {
     let home = Home::new();
     home.ok(&["team", "found", "lead-peer"]);
     let (_, credential) = start(&home, "peer");
-    let mut mcp = Mcp::start(&home, &credential);
+    let mut mcp = serve(&home, &credential);
     mcp.call("team", &json!({})).unwrap();
 
     let pid = std::fs::read_to_string(home.state.join("daemon.lock")).unwrap();
@@ -248,7 +177,7 @@ fn a_tool_call_with_the_daemon_gone_is_unreachable_and_leaves_nothing() {
     // Stopped as the Human stops it, the daemon takes the credential files with it; a call is
     // still told the daemon is down, not that its credential is no one's.
     let (_, credential) = start(&home, "peer");
-    let mut mcp = Mcp::start(&home, &credential);
+    let mut mcp = serve(&home, &credential);
     home.ok(&["daemon", "stop"]);
     assert!(!credential.exists());
     assert_eq!(mcp.refused("send", &send), "daemon_unreachable");
@@ -302,7 +231,7 @@ fn a_call_the_daemon_dies_in_is_unreachable() {
             reader.read_line(&mut line).unwrap();
             line
         });
-        let mut mcp = Mcp::start(&home, &credential);
+        let mut mcp = serve(&home, &credential);
         let send = json!({"to": "lead", "body": "x", "client_id": "c1"});
         let error = mcp.call("send", &send).unwrap_err();
         assert_eq!(
@@ -346,7 +275,8 @@ fn team_as_configured(file: &Path, dir: &Path) -> Value {
     let at = lines.iter().position(|l| *l == "--mcp-config").unwrap();
     let config: Value = serde_json::from_str(lines[at + 1]).unwrap();
     let server = &config["mcpServers"]["descant"];
-    let mut child = Command::new(server["command"].as_str().unwrap())
+    let mut command = Command::new(server["command"].as_str().unwrap());
+    command
         .args(
             server["args"]
                 .as_array()
@@ -358,17 +288,8 @@ fn team_as_configured(file: &Path, dir: &Path) -> Value {
             "DESCANT_STATE_DIR",
             server["env"]["DESCANT_STATE_DIR"].as_str().unwrap(),
         )
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("running {server}: {e}"));
-    let mut mcp = Mcp {
-        input: child.stdin.take().unwrap(),
-        output: BufReader::new(child.stdout.take().unwrap()),
-        child,
-        next: 1,
-    };
+        .current_dir(dir);
+    let mut mcp = Mcp::spawn(command);
     mcp.call("team", &json!({})).unwrap()
 }
 

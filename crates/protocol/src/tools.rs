@@ -7,13 +7,20 @@
 //! since a worker is in exactly one: `team` is `team.describe`, `send` is `send` and `start` is
 //! `start`. A tool answers with the method's result as JSON; a refusal is an error whose text is
 //! the JSON of a [`ToolError`] carrying the same code the CLI gets.
+//!
+//! An attended session (FEAT-003) has two tools more, `found` and `attend`
+//! ([`Tool::ATTENDED`]), and makes each call as its session, with the registration key, instead
+//! of a credential; a worker's set stays [`Tool::WORKER`].
 
 use schemars::generate::{SchemaGenerator, SchemaSettings};
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{Authenticated, Call, Credential, MailText, Refusal, SendArgs, StartArgs, TeamArgs};
+use crate::{
+    AttendArgs, Authenticated, Call, Credential, FoundArgs, MailText, Refusal, SendArgs,
+    SessionCaller, StartArgs, TeamArgs,
+};
 
 /// The params of the `team` tool: none.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -42,6 +49,53 @@ pub struct StartParams {
     pub role: String,
 }
 
+/// The params of the `found` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FoundParams {
+    /// A shipped score's name, such as `lead-peer`, or a score file's absolute path.
+    pub score: String,
+    /// The team's name; by default the score's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The params of the `attend` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttendParams {
+    /// One of the Human's open teams, by name, as `team` lists them.
+    pub team: String,
+}
+
+/// Who makes a tool's call: a worker by its credential, or an attended session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum By {
+    /// A worker, with its credential.
+    Worker(Credential),
+    /// An attended session.
+    Session(SessionCaller),
+}
+
+impl By {
+    /// `args`, with this caller's credential or session.
+    #[must_use]
+    pub fn authenticated<T>(&self, args: T) -> Authenticated<T> {
+        match self {
+            Self::Worker(credential) => Authenticated {
+                credential: Some(credential.clone()),
+                session: None,
+                args,
+            },
+            Self::Session(session) => Authenticated {
+                credential: None,
+                session: Some(session.clone()),
+                args,
+            },
+        }
+    }
+}
+
 /// What a refused or failed tool call answers, as JSON in the error's text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolError {
@@ -62,11 +116,24 @@ pub enum Tool {
     Send,
     /// `start`.
     Start,
+    /// `found`, of an attended session only.
+    Found,
+    /// `attend`, of an attended session only.
+    Attend,
 }
 
 impl Tool {
-    /// Every tool, in the design's order.
-    pub const ALL: [Self; 3] = [Self::Team, Self::Send, Self::Start];
+    /// A worker's tools, in the design's order.
+    pub const WORKER: [Self; 3] = [Self::Team, Self::Send, Self::Start];
+
+    /// An attended session's tools, the same on every agent (REQ-006).
+    pub const ATTENDED: [Self; 5] = [
+        Self::Team,
+        Self::Send,
+        Self::Start,
+        Self::Found,
+        Self::Attend,
+    ];
 
     /// The tool's name; each agent shows it under its own prefix, such as Claude Code's
     /// `mcp__descant__send`.
@@ -76,13 +143,15 @@ impl Tool {
             Self::Team => "team",
             Self::Send => "send",
             Self::Start => "start",
+            Self::Found => "found",
+            Self::Attend => "attend",
         }
     }
 
-    /// The tool named `name`, if there is one.
+    /// The tool named `name` among `set`, if there is one.
     #[must_use]
-    pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tool| tool.name() == name)
+    pub fn named(set: &[Self], name: &str) -> Option<Self> {
+        set.iter().copied().find(|tool| tool.name() == name)
     }
 
     /// What the tool does, for the agent.
@@ -103,6 +172,17 @@ impl Tool {
                 "Start a new worker in your team in Descant for a role the team's score lets you \
                  start. Answers with its participant id, which you can send mail to."
             }
+            Self::Found => {
+                "Found a team in Descant from a score, a shipped score's name such as \
+                 `lead-peer` or a score file's absolute path, in this session's working \
+                 directory; this session then attends it, as the Human's participant. Starts \
+                 Descant when it is not running."
+            }
+            Self::Attend => {
+                "Attend one of the Human's open teams in Descant, which `team` lists: this \
+                 session then acts there as the Human's participant, taking the team from \
+                 another session attending it."
+            }
         }
     }
 
@@ -113,6 +193,8 @@ impl Tool {
             Self::Team => "team.describe",
             Self::Send => "send",
             Self::Start => "start",
+            Self::Found => "team.found",
+            Self::Attend => "team.attend",
         }
     }
 
@@ -136,15 +218,18 @@ impl Tool {
             Self::Team => generator.root_schema_for::<TeamParams>(),
             Self::Send => generator.root_schema_for::<SendParams>(),
             Self::Start => generator.root_schema_for::<StartParams>(),
+            Self::Found => generator.root_schema_for::<FoundParams>(),
+            Self::Attend => generator.root_schema_for::<AttendParams>(),
         }
     }
 
-    /// The call this tool makes with `arguments`, as `credential`'s participant.
+    /// The call this tool makes with `arguments`, as `by`. `found`, whose score its caller
+    /// reads first, is made by [`Tool::found`] instead.
     ///
     /// # Errors
     ///
     /// The arguments' fault, in words, when they are not the tool's params.
-    pub fn call(self, arguments: Value, credential: Credential) -> Result<Call, String> {
+    pub fn call(self, arguments: Value, by: &By) -> Result<Call, String> {
         // An agent may send no arguments, or `null`, for a tool that takes none.
         let arguments = if arguments.is_null() {
             json!({})
@@ -155,53 +240,80 @@ impl Tool {
         Ok(match self {
             Self::Team => {
                 let TeamParams {} = serde_json::from_value(arguments).map_err(fault)?;
-                Call::TeamDescribe(Authenticated {
-                    credential: Some(credential),
-                    session: None,
-                    args: TeamArgs { team: None },
-                })
+                Call::TeamDescribe(by.authenticated(TeamArgs { team: None }))
             }
             Self::Send => {
                 let params: SendParams = serde_json::from_value(arguments).map_err(fault)?;
-                Call::Send(Authenticated {
-                    credential: Some(credential),
-                    session: None,
-                    args: SendArgs {
-                        team: None,
-                        to: params.to,
-                        client_id: params.client_id,
-                        body: params.body,
-                    },
-                })
+                Call::Send(by.authenticated(SendArgs {
+                    team: None,
+                    to: params.to,
+                    client_id: params.client_id,
+                    body: params.body,
+                }))
             }
             Self::Start => {
                 let params: StartParams = serde_json::from_value(arguments).map_err(fault)?;
-                Call::Start(Authenticated {
-                    credential: Some(credential),
-                    session: None,
-                    args: StartArgs {
-                        team: None,
-                        role: Some(params.role),
-                        participant: None,
-                        // A worker's start runs what the Human's configuration sets.
-                        agent: None,
-                        model: None,
-                    },
-                })
+                Call::Start(by.authenticated(StartArgs {
+                    team: None,
+                    role: Some(params.role),
+                    participant: None,
+                    // A tool's start runs what the Human's configuration sets.
+                    agent: None,
+                    model: None,
+                }))
             }
+            Self::Attend => {
+                let params: AttendParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::TeamAttend(by.authenticated(AttendArgs { team: params.team }))
+            }
+            Self::Found => return Err("`found` is made by `Tool::found`".to_owned()),
         })
+    }
+
+    /// The params of a `found` call, for its caller to read the score they name.
+    ///
+    /// # Errors
+    ///
+    /// The arguments' fault, in words, when they are not `found`'s params.
+    pub fn found_params(arguments: Value) -> Result<FoundParams, String> {
+        let arguments = if arguments.is_null() {
+            json!({})
+        } else {
+            arguments
+        };
+        serde_json::from_value(arguments).map_err(|e| format!("the arguments of `found`: {e}"))
+    }
+
+    /// The `team.found` call of `found`, as `by`: `score`, read as `score_text`, founded in
+    /// `directory`.
+    #[must_use]
+    pub fn found(
+        by: &By,
+        params: FoundParams,
+        (score, score_text): (String, String),
+        directory: String,
+    ) -> Call {
+        Call::TeamFound(by.authenticated(FoundArgs {
+            score,
+            score_text,
+            directory,
+            name: params.name,
+        }))
     }
 }
 
-/// The tools for the committed schema: each one's description, its params by reference into
-/// the document's `$defs`, and the method it calls, whose result `x-results` names.
-pub(crate) fn document(generator: &mut SchemaGenerator) -> Value {
+/// The tools of `set` for the committed schema: each one's description, its params by
+/// reference into the document's `$defs`, and the method it calls, whose result `x-results`
+/// names.
+pub(crate) fn document(generator: &mut SchemaGenerator, set: &[Tool]) -> Value {
     let mut tools = Map::new();
-    for tool in Tool::ALL {
+    for &tool in set {
         let params = match tool {
             Tool::Team => generator.subschema_for::<TeamParams>(),
             Tool::Send => generator.subschema_for::<SendParams>(),
             Tool::Start => generator.subschema_for::<StartParams>(),
+            Tool::Found => generator.subschema_for::<FoundParams>(),
+            Tool::Attend => generator.subschema_for::<AttendParams>(),
         };
         tools.insert(
             tool.name().to_owned(),

@@ -78,6 +78,13 @@ impl Pinned {
         }
     }
 
+    /// The program's name, as `comm` keeps it; `None` when the process is gone.
+    pub fn program(&self) -> io::Result<Option<String>> {
+        Ok(self
+            .read("comm")?
+            .map(|comm| String::from_utf8_lossy(&comm).trim_end().to_owned()))
+    }
+
     /// Sends `signal` through the pin.
     pub fn signal(&self, signal: Signal) -> io::Result<()> {
         match rustix::process::pidfd_send_signal(&self.fd, signal) {

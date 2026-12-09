@@ -95,7 +95,8 @@ pub fn document() -> Value {
             generator.subschema_for::<TurnEnded>().to_value(),
         ),
     ]);
-    let tools = tools::document(&mut generator);
+    let tools = tools::document(&mut generator, &tools::Tool::WORKER);
+    let attended_tools = tools::document(&mut generator, &tools::Tool::ATTENDED);
     let tool_error = generator.subschema_for::<tools::ToolError>().to_value();
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -106,6 +107,7 @@ pub fn document() -> Value {
         "anyOf": [request.to_value(), response.to_value()],
         "x-results": results,
         "x-tools": tools,
+        "x-attended-tools": attended_tools,
         "x-tool-error": tool_error,
         "$defs": generator.take_definitions(true),
     })

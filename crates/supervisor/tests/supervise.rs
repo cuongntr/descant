@@ -503,3 +503,22 @@ fn a_leader_that_ends_is_seen_while_a_process_it_left_keeps_its_output_open() {
     worker.stop().unwrap();
     assert!(gone(leader));
 }
+
+/// A process's program is named as the system keeps it, and no longer once it has ended.
+#[test]
+fn a_process_names_its_program_while_it_runs() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let identity = descant_supervisor::identity_of(child.id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        descant_supervisor::program_of(identity).unwrap().as_deref(),
+        Some("sleep")
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(descant_supervisor::program_of(identity).unwrap(), None);
+}

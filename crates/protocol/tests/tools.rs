@@ -1,18 +1,24 @@
 //! The agent tools: their names and params as every agent is given them (AC-005), and the call
 //! each makes.
 
-use descant_protocol::tools::{Tool, ToolError};
-use descant_protocol::{Call, Credential, Refusal};
+use descant_protocol::tools::{By, FoundParams, Tool, ToolError};
+use descant_protocol::{Call, Credential, Refusal, SessionAgent, SessionCaller};
 use serde_json::{Value, json};
 
 #[test]
-fn the_tools_are_team_send_and_start() {
-    let names: Vec<&str> = Tool::ALL.iter().map(|t| t.name()).collect();
-    assert_eq!(names, ["team", "send", "start"]);
-    for tool in Tool::ALL {
-        assert_eq!(Tool::named(tool.name()), Some(tool));
+fn a_workers_tools_are_team_send_and_start_and_a_sessions_found_and_attend_besides() {
+    let names = |set: &[Tool]| -> Vec<&str> { set.iter().map(|t| t.name()).collect() };
+    assert_eq!(names(&Tool::WORKER), ["team", "send", "start"]);
+    assert_eq!(
+        names(&Tool::ATTENDED),
+        ["team", "send", "start", "found", "attend"]
+    );
+    for tool in Tool::ATTENDED {
+        assert_eq!(Tool::named(&Tool::ATTENDED, tool.name()), Some(tool));
     }
-    assert_eq!(Tool::named("stop"), None);
+    for name in ["found", "attend", "stop"] {
+        assert_eq!(Tool::named(&Tool::WORKER, name), None, "{name}");
+    }
 }
 
 /// The params as an agent sees them: one object, nothing referred to outside it, and no
@@ -20,7 +26,7 @@ fn the_tools_are_team_send_and_start() {
 #[test]
 fn each_tool_gives_its_params_whole() {
     let schema = |tool: Tool| tool.input_schema();
-    for tool in Tool::ALL {
+    for tool in Tool::ATTENDED {
         let schema = schema(tool);
         assert_eq!(schema["type"], "object", "{}", tool.name());
         assert_eq!(schema["additionalProperties"], false, "{}", tool.name());
@@ -51,12 +57,16 @@ fn each_tool_gives_its_params_whole() {
     assert_eq!(schema(Tool::Send)["properties"]["body"]["type"], "string");
     assert_eq!(properties(Tool::Start), ["role"]);
     assert_eq!(required(Tool::Start), [json!("role")]);
+    assert_eq!(properties(Tool::Found), ["name", "score"]);
+    assert_eq!(required(Tool::Found), [json!("score")]);
+    assert_eq!(properties(Tool::Attend), ["team"]);
+    assert_eq!(required(Tool::Attend), [json!("team")]);
 }
 
 #[test]
 fn each_tool_makes_its_call_as_the_worker_with_no_team() {
-    let credential = Credential::new("ab");
-    let call = |tool: Tool, arguments: Value| tool.call(arguments, credential.clone()).unwrap();
+    let by = By::Worker(Credential::new("ab"));
+    let call = |tool: Tool, arguments: Value| tool.call(arguments, &by).unwrap();
     let wire = |call: Call| serde_json::to_value(call).unwrap();
 
     for none in [Value::Null, json!({})] {
@@ -81,7 +91,7 @@ fn each_tool_makes_its_call_as_the_worker_with_no_team() {
 /// A worker cannot name another team, nor pass anything the tool does not take.
 #[test]
 fn arguments_beyond_the_params_are_refused() {
-    let credential = Credential::new("ab");
+    let by = By::Worker(Credential::new("ab"));
     for (tool, arguments) in [
         (Tool::Team, json!({"team": "other"})),
         (
@@ -93,14 +103,62 @@ fn arguments_beyond_the_params_are_refused() {
         (Tool::Start, json!({"role": "peer", "participant": 3})),
         (Tool::Start, json!({})),
         (Tool::Start, json!("peer")),
+        (Tool::Attend, json!({})),
+        (Tool::Attend, json!({"team": "t", "session": 1})),
     ] {
-        let fault = tool
-            .call(arguments.clone(), credential.clone())
-            .unwrap_err();
+        let fault = tool.call(arguments.clone(), &by).unwrap_err();
         assert!(
             fault.starts_with(&format!("the arguments of `{}`", tool.name())),
             "{arguments}: {fault}"
         );
+    }
+}
+
+/// A session's call carries the session, never a credential; `found` carries the score as its
+/// caller read it, and the directory it is founded in. No tool takes a session's id.
+#[test]
+fn a_sessions_tools_make_their_calls_as_the_session() {
+    let by = By::Session(SessionCaller {
+        key: Credential::new("k"),
+        agent: SessionAgent::Codex,
+        session_id: Some("s1".into()),
+        process: None,
+        directory: "/work".into(),
+        codex_home: None,
+    });
+    let session = json!({"key": "k", "agent": "codex", "session_id": "s1", "directory": "/work"});
+    let wire = |call: Call| serde_json::to_value(call).unwrap();
+    assert_eq!(
+        wire(Tool::Attend.call(json!({"team": "t"}), &by).unwrap()),
+        json!({"method": "team.attend", "params": {"session": session, "team": "t"}})
+    );
+    assert_eq!(
+        wire(Tool::Team.call(json!({}), &by).unwrap()),
+        json!({"method": "team.describe", "params": {"session": session}})
+    );
+    let params = Tool::found_params(json!({"score": "lead-peer"})).unwrap();
+    assert_eq!(
+        params,
+        FoundParams {
+            score: "lead-peer".into(),
+            name: None
+        }
+    );
+    let found = Tool::found(
+        &by,
+        params,
+        ("lead-peer".into(), "text".into()),
+        "/p".into(),
+    );
+    assert_eq!(
+        wire(found),
+        json!({"method": "team.found", "params": {"session": session, "score": "lead-peer",
+            "score_text": "text", "directory": "/p"}})
+    );
+    assert!(Tool::found_params(json!({"score": "x", "session_id": "other"})).is_err());
+    for tool in Tool::ATTENDED {
+        let schema = tool.input_schema().to_string();
+        assert!(!schema.contains("session"), "{}: {schema}", tool.name());
     }
 }
 
@@ -127,8 +185,15 @@ fn a_refused_tool_call_carries_the_code_the_cli_gets() {
 #[test]
 fn the_committed_schema_names_each_tool_and_its_method() {
     let document = descant_protocol::schema::document();
-    for tool in Tool::ALL {
-        let entry = &document["x-tools"][tool.name()];
+    let listed =
+        |key: &str| -> Vec<String> { document[key].as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(listed("x-tools"), ["send", "start", "team"]);
+    assert_eq!(
+        listed("x-attended-tools"),
+        ["attend", "found", "send", "start", "team"]
+    );
+    for tool in Tool::ATTENDED {
+        let entry = &document["x-attended-tools"][tool.name()];
         assert_eq!(entry["method"], tool.method());
         assert_eq!(entry["description"], tool.description());
         assert!(

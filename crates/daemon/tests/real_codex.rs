@@ -536,14 +536,14 @@ fn a_real_codex_worker_is_given_descants_tools_and_refused_with_the_clis_codes()
     );
     assert_eq!(real.wait_acknowledged(mail).get(), worker);
 
-    let defined: Vec<Value> = Tool::ALL
+    let defined: Vec<Value> = Tool::WORKER
         .iter()
         .map(|t| json!({"name": t.name(), "description": t.description(), "inputSchema": t.input_schema()}))
         .collect();
     assert_eq!(listed_tools(&told), defined);
 
     let calls = tool_calls(&asked, &told);
-    for tool in Tool::ALL {
+    for tool in Tool::WORKER {
         let (sent, _) = calls
             .iter()
             .find(|(sent, _)| sent["name"] == tool.name())

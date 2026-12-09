@@ -31,6 +31,21 @@ struct World {
     _dir: tempfile::TempDir,
     state: StateDir,
     project: PathBuf,
+    /// The test's `claude`: a process whose program is named `claude`, standing for the
+    /// Claude Code process of the sessions [`Session::hook`] names.
+    claude: std::process::Child,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = self.claude.kill();
+        let _ = self.claude.wait();
+    }
+}
+
+thread_local! {
+    /// The pid of this test's `claude`.
+    static CLAUDE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl World {
@@ -40,10 +55,33 @@ impl World {
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
         let project = project.canonicalize().unwrap();
+        let script = dir.path().join("claude");
+        // The shell is the process named `claude`; a short sleep left behind when it is killed
+        // ends soon, and holds none of the test's output.
+        std::fs::write(&script, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        // Another test's thread may fork while the script is still open for writing, which
+        // makes it busy for a moment: start it again then.
+        let claude = loop {
+            match std::process::Command::new(&script)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                started => break started.unwrap(),
+            }
+        };
+        CLAUDE.with(|pid| pid.set(claude.id()));
         let world = Self {
             _dir: dir,
             state,
             project,
+            claude,
         };
         world.write_key(KEY);
         world
@@ -117,7 +155,7 @@ impl Session {
             key: KEY.into(),
             agent: "claude-code",
             id: Some(id.into()),
-            process: Some(std::process::id()),
+            process: Some(CLAUDE.with(std::cell::Cell::get)),
         }
     }
 

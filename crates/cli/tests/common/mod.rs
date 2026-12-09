@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod mcp;
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -16,7 +18,7 @@ pub struct Home {
     pub state: PathBuf,
     /// Found first on the daemon's `PATH`: a stand-in `claude` that gives a version when asked
     /// and otherwise reads its input and says nothing, so no test runs the real agent.
-    bin: PathBuf,
+    pub bin: PathBuf,
 }
 
 impl Home {

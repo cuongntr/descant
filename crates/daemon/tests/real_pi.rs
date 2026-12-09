@@ -570,7 +570,7 @@ fn a_real_pi_worker_is_given_descants_tools_and_starts_no_sub_agent() {
     sorted.sort_unstable();
     expected.sort_unstable();
     assert_eq!(sorted, expected, "{tools:?}");
-    for tool in Tool::ALL {
+    for tool in Tool::WORKER {
         let given = tools
             .iter()
             .find(|t| t["name"] == tool.name())
@@ -637,7 +637,7 @@ fn a_real_pi_worker_is_refused_with_the_clis_codes() {
             .unwrap_or_else(|| panic!("no end of {}", tool.name()));
         (started["args"].clone(), ended.clone())
     };
-    for tool in Tool::ALL {
+    for tool in Tool::WORKER {
         let (args, _) = call(tool);
         let schema = tool.input_schema();
         let takes = schema["properties"]

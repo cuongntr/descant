@@ -320,6 +320,9 @@ pub struct SessionState {
     /// The team it attends, by name; `None` when it attends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attends: Option<String>,
+    /// The Human's open teams, by name, any of which it may attend.
+    #[serde(default)]
+    pub open_teams: Vec<String>,
 }
 
 /// The params of `session.turn_start`.

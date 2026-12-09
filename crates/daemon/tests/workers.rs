@@ -2159,7 +2159,7 @@ fn a_pi_worker_does_not_start_at_a_breaking_version_and_is_warned_at_an_untested
 #[test]
 fn a_pi_worker_is_given_every_tool_of_descants() {
     let given: Vec<&str> = descant_agents::pi::TOOLS.split(',').collect();
-    let descants: Vec<&str> = descant_protocol::tools::Tool::ALL
+    let descants: Vec<&str> = descant_protocol::tools::Tool::WORKER
         .iter()
         .map(|t| t.name())
         .collect();

@@ -9,13 +9,21 @@
 //!
 //! MCP itself is answered here ([`serve`]); reaching the daemon is behind [`Daemon`], so the
 //! framing can be tested without one.
+//!
+//! With `--attended` (FEAT-003 design, "Attending") the server is an attended session's, the
+//! Human's own Claude Code or Codex session: it serves [`Tool::ATTENDED`] and makes each call as
+//! that session, with the registration key read from the state directory at each call and the
+//! session as the agent names it: Codex's session id from each call's `_meta`, or for Claude
+//! Code, which gives its server none, the `claude` process the server runs under ([`Attended`]).
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use descant_client::{Client, ClientError, read_credential};
-use descant_protocol::tools::{Tool, ToolError};
-use descant_protocol::{Refusal, StateDir};
+use descant_protocol::tools::{By, Tool, ToolError};
+use descant_protocol::{
+    Call, Credential, NoArgs, Refusal, SessionAgent, SessionCaller, SessionState, StateDir,
+};
 use serde_json::{Value, json};
 
 /// The MCP versions this server speaks, newest first. Their tools are the same: a list, and a
@@ -30,14 +38,18 @@ mod code {
     pub const INVALID_PARAMS: i64 = -32602;
 }
 
-/// Where a tool call goes: the daemon, in [`Connected`].
+/// Where a tool call goes: the daemon, in [`Connected`] or [`Attended`].
 pub trait Daemon {
-    /// Makes `tool`'s call with `arguments`, and answers with the method's result.
+    /// The tools this server serves.
+    fn tools(&self) -> &'static [Tool];
+
+    /// Makes `tool`'s call with `arguments`, and answers with the method's result. `meta` is
+    /// the call's `_meta`, `null` when it has none.
     ///
     /// # Errors
     ///
     /// [`ToolError`] when the call is refused or cannot be made.
-    fn call(&mut self, tool: Tool, arguments: Value) -> Result<Value, ToolError>;
+    fn call(&mut self, tool: Tool, arguments: Value, meta: &Value) -> Result<Value, ToolError>;
 }
 
 /// The daemon of a state directory, reached as the participant whose credential is in a file.
@@ -59,29 +71,166 @@ impl Connected {
 }
 
 impl Daemon for Connected {
-    fn call(&mut self, tool: Tool, arguments: Value) -> Result<Value, ToolError> {
+    fn tools(&self) -> &'static [Tool] {
+        &Tool::WORKER
+    }
+
+    fn call(&mut self, tool: Tool, arguments: Value, _meta: &Value) -> Result<Value, ToolError> {
         // The daemon first: when it is down, that is the answer, whatever became of the file.
         let mut client = Client::connect(&self.state, "mcp").map_err(|e| tool_error(&e))?;
         let credential = read_credential(&self.credential_file).map_err(|e| tool_error(&e))?;
         let call = tool
-            .call(arguments, credential)
-            .map_err(|message| ToolError {
-                refusal: None,
-                message,
-            })?;
-        client.call(call).map_err(|e| match e {
-            // The request may have reached the daemon before it stopped answering.
-            ClientError::Io(e) => ToolError {
-                refusal: Some(Refusal::DaemonUnreachable),
-                message: format!(
-                    "the daemon did not answer ({e}): it may have stopped while serving this \
+            .call(arguments, &By::Worker(credential))
+            .map_err(fault)?;
+        make(&mut client, call)
+    }
+}
+
+/// What the server of an attended session needs of the `descant` binary for `found`: reading a
+/// score as `descant team found` does, and starting the daemon, which only `found` does.
+pub trait Founding {
+    /// The score `score` names, a shipped score's name or a score file's path: its name and
+    /// text.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong, in words.
+    fn read_score(&self, score: &str) -> Result<(String, String), String>;
+
+    /// Starts the daemon of `state`, writing nothing to stdout, which is MCP's.
+    ///
+    /// # Errors
+    ///
+    /// Why it did not start, in words.
+    fn start_daemon(&self, state: &StateDir) -> Result<(), String>;
+}
+
+/// The daemon of a state directory, reached as an attended session.
+pub struct Attended<'a> {
+    state: StateDir,
+    founding: &'a dyn Founding,
+    /// The session's working directory, the server's: a team it founds runs there.
+    directory: String,
+}
+
+impl std::fmt::Debug for Attended<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attended")
+            .field("state", &self.state)
+            .field("directory", &self.directory)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Attended<'a> {
+    /// The daemon of `state`, as the session this server serves, working in `directory`.
+    #[must_use]
+    pub fn new(state: StateDir, founding: &'a dyn Founding, directory: String) -> Self {
+        Self {
+            state,
+            founding,
+            directory,
+        }
+    }
+
+    /// The session making a call with `meta`: Codex's, by the session id in `_meta`; otherwise
+    /// Claude Code's, by this server's parent, the `claude` process.
+    fn session(&self, meta: &Value) -> Result<By, ToolError> {
+        let key = std::fs::read_to_string(self.state.attended_key()).map_err(|_| ToolError {
+            refusal: Some(Refusal::NotRegistered),
+            message: "Descant is not set up for this session: it has no registration key; \
+                      `descant setup` sets it up"
+                .to_owned(),
+        })?;
+        let codex = meta
+            .get("sessionId")
+            .or_else(|| meta.get("x-codex-turn-metadata")?.get("session_id"))
+            .and_then(Value::as_str);
+        let caller = match codex {
+            Some(id) => SessionCaller {
+                key: Credential::new(&key),
+                agent: SessionAgent::Codex,
+                session_id: Some(id.to_owned()),
+                process: None,
+                directory: self.directory.clone(),
+                codex_home: std::env::var("CODEX_HOME").ok(),
+            },
+            None => SessionCaller {
+                key: Credential::new(&key),
+                agent: SessionAgent::ClaudeCode,
+                session_id: None,
+                process: Some(std::os::unix::process::parent_id()),
+                directory: self.directory.clone(),
+                codex_home: None,
+            },
+        };
+        Ok(By::Session(caller))
+    }
+
+    /// `found`: reads the score, starts the daemon when none runs, and founds the team in the
+    /// session's working directory; the session then attends it.
+    fn found(&self, by: &By, arguments: Value) -> Result<Value, ToolError> {
+        let params = Tool::found_params(arguments).map_err(fault)?;
+        let score = self.founding.read_score(&params.score).map_err(fault)?;
+        let mut client = match Client::connect(&self.state, "mcp") {
+            Err(e) if e.refusal() == Some(Refusal::DaemonUnreachable) => {
+                self.founding.start_daemon(&self.state).map_err(fault)?;
+                Client::connect(&self.state, "mcp").map_err(|e| tool_error(&e))?
+            }
+            connected => connected.map_err(|e| tool_error(&e))?,
+        };
+        let call = Tool::found(by, params, score, self.directory.clone());
+        make(&mut client, call)
+    }
+}
+
+impl Daemon for Attended<'_> {
+    fn tools(&self) -> &'static [Tool] {
+        &Tool::ATTENDED
+    }
+
+    fn call(&mut self, tool: Tool, arguments: Value, meta: &Value) -> Result<Value, ToolError> {
+        let by = self.session(meta)?;
+        if tool == Tool::Found {
+            return self.found(&by, arguments);
+        }
+        // Only `found` starts the daemon: every other tool finds it absent.
+        let mut client = Client::connect(&self.state, "mcp").map_err(|e| tool_error(&e))?;
+        let call = tool.call(arguments, &by).map_err(fault)?;
+        if tool == Tool::Team {
+            // A session attending nothing is told the Human's open teams, to attend one.
+            let register = Call::SessionRegister(by.authenticated(NoArgs {}));
+            let state: SessionState = client.call(register).map_err(|e| tool_error(&e))?;
+            if state.attends.is_none() {
+                return Ok(serde_json::to_value(state).unwrap_or_default());
+            }
+        }
+        make(&mut client, call)
+    }
+}
+
+/// A tool's arguments, or what `found` needs, at fault.
+fn fault(message: String) -> ToolError {
+    ToolError {
+        refusal: None,
+        message,
+    }
+}
+
+/// Makes `call` and answers with its result.
+fn make(client: &mut Client, call: Call) -> Result<Value, ToolError> {
+    client.call(call).map_err(|e| match e {
+        // The request may have reached the daemon before it stopped answering.
+        ClientError::Io(e) => ToolError {
+            refusal: Some(Refusal::DaemonUnreachable),
+            message: format!(
+                "the daemon did not answer ({e}): it may have stopped while serving this \
                      call. Once it runs again, a `send` given again with the same client_id is \
                      recorded at most once"
-                ),
-            },
-            other => tool_error(&other),
-        })
-    }
+            ),
+        },
+        other => tool_error(&other),
+    })
 }
 
 /// What an agent is told of a failed call: the refusal's code when there is one, the same the
@@ -162,7 +311,8 @@ fn answer(line: &str, daemon: &mut dyn Daemon) -> Option<Value> {
         }
         "ping" => result(&id, &json!({})),
         "tools/list" => {
-            let tools: Vec<Value> = Tool::ALL
+            let tools: Vec<Value> = daemon
+                .tools()
                 .iter()
                 .map(|tool| {
                     json!({
@@ -179,15 +329,17 @@ fn answer(line: &str, daemon: &mut dyn Daemon) -> Option<Value> {
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let Some(tool) = Tool::named(name) else {
+            let Some(tool) = Tool::named(daemon.tools(), name) else {
+                let names: Vec<&str> = daemon.tools().iter().map(|t| t.name()).collect();
                 return Some(error(
                     &id,
                     code::INVALID_PARAMS,
-                    &format!("no tool `{name}`; the tools are team, send and start"),
+                    &format!("no tool `{name}`; the tools are {}", names.join(", ")),
                 ));
             };
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-            result(&id, &called(daemon.call(tool, arguments)))
+            let meta = params.get("_meta").cloned().unwrap_or(Value::Null);
+            result(&id, &called(daemon.call(tool, arguments, &meta)))
         }
         other => error(
             &id,
@@ -221,5 +373,17 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 /// When stdin cannot be read or stdout written.
 pub fn run(state: StateDir, credential_file: PathBuf) -> io::Result<()> {
     let mut daemon = Connected::new(state, credential_file);
+    serve(io::stdin().lock(), io::stdout().lock(), &mut daemon)
+}
+
+/// Serves an attended session's tools on stdin and stdout, as `descant mcp --attended`, in the
+/// session's working directory, this process's.
+///
+/// # Errors
+///
+/// When the working directory, stdin or stdout cannot be used.
+pub fn run_attended(state: StateDir, founding: &dyn Founding) -> io::Result<()> {
+    let directory = std::env::current_dir()?.to_string_lossy().into_owned();
+    let mut daemon = Attended::new(state, founding, directory);
     serve(io::stdin().lock(), io::stdout().lock(), &mut daemon)
 }
