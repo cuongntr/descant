@@ -208,3 +208,75 @@ EVIDENCE: the WP-004 evidence block, plus the tests added in the check rounds: a
 CHECK: three Codex rounds; round 3's finding fixed in the package by the owner's choice, without a fourth round
 NOT ADOPTED: round 1's two findings on forged identity (_meta, a process named claude): the design's key is the authority (decision 3, Security)
 ```
+
+```text
+ITEM: FEAT-003/WP-005
+RESULT: ready for the independent check (risk contract, integration)
+COMMIT: 028f278
+TREE: e7b81eb9c4854468433a34c843956c2f7797a54a
+VERIFIED: full — cargo xtask verify — pass on this tree
+ACCEPTANCE:
+  mail sent while the session is idle wakes it once, and the wake turn takes the batch — pass — cli tests/waking.rs mail_sent_while_the_session_is_idle_wakes_it_once (a second waiter before the wake's turn gives no second wake; after the turn, no wake for taken mail)
+           seen failing: with the one-wake-at-a-time guard removed
+  mail sent during a turn that started with none wakes the session at that turn's end and not before — pass — mail_sent_during_a_turn_with_none_wakes_the_session_at_its_end
+           seen failing: n/a, new
+  after /clear the earlier session's waiter wakes nothing — pass — after_clear_the_earlier_sessions_waiter_wakes_nothing (released with exit 0 when the new session takes the process)
+           seen failing: n/a, new
+  after a daemon restart no wake until the session shows a turn, and the view says why — pass — after_a_daemon_restart_no_wake_comes_until_the_session_shows_a_turn (the waiter calls again through the restart; reason not_woken_unknown)
+           seen failing: n/a, new
+  a waiter's call closing makes the view say not woken — pass — a_waiters_call_closing_makes_the_view_say_not_woken (reason not_woken_no_waiter)
+           seen failing: n/a, new
+  with a worker that always replies, the tenth wake is the last until the person's next prompt, and the view says why — pass — the_tenth_wake_in_a_row_is_the_last_until_the_persons_prompt (reason not_woken_wakes); daemon unit tests in waking.rs
+           seen failing: n/a, new
+  a person's prompt between a wake and its turn resets the count once, and the wake's own turn does not — pass — a_persons_prompt_between_a_wake_and_its_turn_resets_the_count_once
+           seen failing: with every turn taken as the person's
+  the waiting view's attended items — pass — domain waiting::the_humans_mail_waits_as_its_session_does (woken, after_turn, in_turn, not_woken_no_waiter, not_woken_wakes, not_woken_unknown)
+           seen failing: n/a, new
+OUTSIDE THE PACKAGE: agents hooks (`prompt`, `wakes_in`), client unchanged; cli tests: the Session helper moved to tests/common/session.rs
+DECISIONS: the waiter is `descant hook claude-code Stop --wait` (design's setup table amended to say so); `session.wait` answers `Waited { wake }`; `session.turn_start` carries only the wake marks found in the prompt, never the prompt; waking is checked on the writer's thread after every call; one wake waits for its turn before another is given; the marks of the last 32 wakes are kept; the busy reason says a turn the person interrupted ends only at their next prompt
+NOT DONE: none
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-003/WP-005
+CHECK: SEND BACK
+ROUND: 1 of 3
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: e7b81eb9c4854468433a34c843956c2f7797a54a, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/daemon/src/waking.rs:140 — a wake sent to a waiter whose call had closed was counted and left the session woken — fixed in b088971: taken back when its answer cannot be written (unit test) | crates/daemon/src/waking.rs:144 — marks were evicted after 32 wakes, so a late wake's turn could reset the count — fixed: a mark is kept until its turn comes, up to 1024 (unit test, fails with the 32 cap) | crates/daemon/src/server.rs:117 — held waiters took the 128 connection slots — fixed: a held waiter gives its slot back and holds one of 256 waiter slots (held_waiters_keep_no_call_out, fails without it) | crates/cli/tests/waking.rs:256 — the ten-wake test injects the worker's replies — not adopted: a worker's reply reaches the daemon as a send with its credential, which is what the test makes; the agent's own reply path is FEAT-002's and WP-007 runs a real worker
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-005
+CHECK: SEND BACK
+ROUND: 2 of 3
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: 19d48f06ffaa9cd4882aca5b5c9fa99db7452645, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/daemon/src/server.rs:247 — a close seen before an already-given wake was counted it — fixed in aee090c: Wakes::closed takes the wake back (unit test) | crates/daemon/src/server.rs:223 — at the waiter limit a wake given on registration stayed counted — fixed the same way | crates/daemon/src/waking.rs:162 — marks still evicted after 1024 — fixed: kept until their turn comes, for the session's life (unit test past 1100)
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-005
+CHECK: SEND BACK
+ROUND: 3 of 3 (round 1: a wake counted though its waiter had closed, marks evicted, waiters taking connection slots — fixed; injected worker replies — not adopted; round 2: a close before a given wake, the waiter limit, marks evicted after 1024 — fixed)
+BY: Codex (GPT-6), read-only exec, not the implementer's session
+TREE: 6470c4063547be1a022ad9f15c7155582d843c1d, recorded verification reused
+RAN: read the diff; no reruns
+FINDINGS: crates/daemon/src/waking.rs:96 — a late wake's turn ended a later wake's wait, allowing a second wake | crates/daemon/src/calls.rs:213 — a waiter was not bound to its turn, so one reaching the daemon after the next prompt was not released | crates/cli/tests/waking.rs:217 — no test restarted the daemon during a live turn — the owner chose to fix all three in this package: fixed in a2313c7, with unit tests (a late wake's turn, a superseded waiter) and a_daemon_restart_during_a_live_turn_gives_no_wake_before_its_end
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-003/WP-005
+CLOSED: a2313c7 (series 028f278, b088971, aee090c, a2313c7)
+TREE: 548687790434f3fb679a0b796ce92ed65266f343
+VERIFIED: full — cargo xtask verify — pass on this tree
+EVIDENCE: the WP-005 evidence block, plus the tests added in the check rounds: held waiters keep no call out; a wake whose answer was not written; marks kept for the session's life; a late wake's turn; a superseded waiter; a restart during a live turn
+CHECK: three Codex rounds; round 3's findings fixed in the package by the owner's choice, without a fourth round
+NOT ADOPTED: round 1's request to drive a replying worker in the ten-wake test: the reply reaches the daemon as the worker's send, which the test makes; WP-007 runs a real worker
+```
