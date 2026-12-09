@@ -61,9 +61,9 @@ decision 7 words them.
 ### WP-004 — The attended tools through `descant mcp --attended`
 
 - outcome: `descant mcp --attended` serves the attended tool set `team`, `send`, `start`, `found`, `attend`, naming its session by Claude Code's parent process or Codex's `_meta`; `found` starts the daemon when none runs and is the only attended call that does
-- acceptance: the same tool names, parameters and refusal codes for Claude Code's and Codex's identification (REQ-006); `team` from a session attending nothing lists the Human's open teams; `found` with no daemon running founds the team in the session's working directory and the session attends it; every other tool with no daemon answers `daemon_unreachable`; a server whose parent is no registered session is `not_registered`
+- acceptance: the same tool names, parameters and refusal codes for Claude Code's and Codex's identification (REQ-006); `team` from a session attending nothing lists the Human's open teams; `found` with no daemon running founds the team in the session's working directory and the session attends it, for a Claude Code session whose hooks all ran before any daemon existed (registered by its process, given its session id at its next hook) and for a Codex session; every other tool with no daemon answers `daemon_unreachable`; a server whose parent is no registered session is `not_registered`
 - reads: design.md#attending, design.md#contracts, design.md#when-the-daemon-is-down
-- depends: WP-002
+- depends: WP-003
 - risk: auth, contract
 
 ### WP-005 — An idle Claude Code session is woken by mail
@@ -77,7 +77,7 @@ decision 7 words them.
 ### WP-006 — Setup and removal for Claude Code
 
 - outcome: `descant setup` lists what it would change and the statements AC-008 requires, changing nothing; with `--yes` it writes the registration key, backs up each file once, and adds Descant's hooks to Claude Code's user `settings.json` and its server through `claude mcp add --scope user`, recording in `setup.json` what it added; `descant setup --remove` lists, and with `--yes` takes out, exactly what setup added; both refuse while a Claude Code process of the Human's runs
-- acceptance: AC-012 and AC-003 for Claude Code on a temporary configuration directory; setup twice changes nothing the second time; two setups, and a setup and a removal, started together run one after the other, including when the first is interrupted; setup and removal interrupted after each change and run again finish the work; an entry of Descant's form that was there before stays after removal; a `descant` server that is not Descant's makes setup refuse the agent; a write to `settings.json` between setup's read and its rename refuses the file; setup's text holds each statement of AC-008; a Claude Code worker started with setup applied runs none of the entries (INV-008)
+- acceptance: AC-012 and AC-003 for Claude Code on a temporary configuration directory; setup twice changes nothing the second time; two setups, and a setup and a removal, started together run one after the other, including when the first is interrupted; setup and removal interrupted after each change and run again finish the work, including after the Human removed an entry that setup then re-added, and after a full setup and removal cycle; an entry of Descant's form that was there before stays after removal; a `descant` server that is not Descant's makes setup refuse the agent; a write to `settings.json` between setup's read and its rename refuses the file; setup's text holds each statement of AC-008; a Claude Code worker started with setup applied runs none of the entries (INV-008)
 - reads: design.md#setup-and-removal, design.md#security, ../../research/turn-events-claude-code.md#changes-to-the-humans-agent-home
 - depends: WP-003, WP-004
 - risk: data
@@ -109,10 +109,10 @@ decision 7 words them.
 ### WP-010 — pi sessions: the extension's attended mode and its setup
 
 - outcome: Descant's pi extension, with no worker credential, runs attended: it registers with the key and pi's session id, gives the batch from `before_agent_start`, settles on `agent_settled`, holds the waiting call and keeps a wake for a busy pi until its next settle; setup writes `pi/descant-pi.js` from the binary and the loader `extensions/descant.js`, and each daemon start writes the bundle again
-- acceptance: the extension's tests against a daemon of the tree: completed, aborted, provider-failed and shut-down runs as in WP-003; a wake while busy is given at the next settle; AC-003 and AC-012 for pi; with no daemon ever started, a pi session started after setup has the attended tools and `found` founds a team; worker mode unchanged (the existing worker tests pass)
-- reads: design.md#turns-of-an-attended-session, design.md#waking, design.md#setup-and-removal, ../../research/turn-events-pi.md#what-the-design-must-account-for
+- acceptance: the extension's tests against a daemon of the tree: completed, aborted, provider-failed and shut-down runs as in WP-003; a wake while busy is given at the next settle; AC-003 and AC-012 for pi, with the ownership, interruption and concurrent-caller cases of WP-006 for the loader; a registration with no key or a wrong key refused; with no daemon ever started, a pi session started after setup has the attended tools and `found` founds a team; worker mode unchanged (the existing worker tests pass)
+- reads: design.md#turns-of-an-attended-session, design.md#waking, design.md#setup-and-removal, design.md#attending, ../../research/turn-events-pi.md#what-the-design-must-account-for
 - depends: WP-005, WP-006
-- risk: contract, integration
+- risk: contract, integration, data, auth
 
 ### WP-011 — Permission prompts of attended sessions in the waiting view
 

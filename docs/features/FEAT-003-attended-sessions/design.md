@@ -111,9 +111,16 @@ agent file setup did not list.
 ### Attending
 
 An attended session is a coding-agent session of the Human's, of pi, Claude Code or Codex, with
-Descant set up. It is **registered** once one of Descant's hooks, its server or its extension
-has presented the key with its session id; it then **attends** at most one team, which it
-founded or named.
+Descant set up. It is **registered** by the first call of Descant's hooks, its server or its
+extension that reaches the daemon with the key: every such call registers the session it names
+when the daemon does not know it yet, so no single call has to come first. A call names its
+session as the agent lets it: by session id (hooks, Codex's `_meta`, pi), or by the `claude`
+process for Claude Code's server. A Claude Code session first named by its process alone (the
+server's `found`, when no hook reached a daemon before it) is registered by that process, and
+gets its session id at its next hook, which carries both; until then the daemon knows it as
+that process's session, which is all its server's calls need. The session then **attends** at
+most one team, which it founded or named. A test founds a team from a Claude Code session whose
+hooks all ran before any daemon existed.
 
 - The tool `found` founds a team from a shipped score's name or a score file's absolute path,
   in the session's working directory, exactly as `descant team found` does from that directory,
@@ -308,11 +315,14 @@ directory for their whole run, so two of them never change the same files, backu
 **What setup added.** Removal takes out only what setup added, not everything that looks like
 Descant's: an entry of Descant's form that was already there (left by an earlier install, or
 written by the Human) stays. `setup.json` records, per entry, *intended* before the file is
-changed and *added* after; an entry found already present is recorded *present before* and
-never added. An interrupted setup leaves an entry *intended*: the next setup or removal reads
-the file's backup, taken before any change, to tell whether the entry was there before; if not,
-it was setup's. Removal takes out entries recorded *added*, and *intended* ones that the backup
-shows setup added.
+changed, together with whether the entry was in the file at that moment, read just then, and
+*added* after; an entry found already present is recorded *present before* and never added. An
+interrupted setup leaves an entry *intended* with its state before the change, so the next setup
+or removal knows whether it was setup's without looking at older backups. Removal takes out
+entries recorded *added*, and *intended* ones recorded as absent before; it records each as
+*intended removal* before it takes it out, so an interrupted removal finishes the same way. Tests
+interrupt setup after the Human removed and setup re-added an entry, and after a full setup and
+removal cycle.
 
 `descant setup` lists, for each agent it finds (on `PATH`, or with its home present), every file
 it would change and how, the backup it would make, and the statements AC-008 requires: Descant
