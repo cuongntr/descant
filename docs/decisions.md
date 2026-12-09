@@ -30,4 +30,7 @@ decision changes; git keeps the old one.
 
 Awaiting the owner. Work must not rely on these.
 
-None.
+| ID | Decision | Reason | Detail |
+|---|---|---|---|
+| D-009 | An attended session takes the Human's seat in the one team it attends; one session attends a team at a time, the newest taking the place of an older one | the Human keeps one participant per team, mail to the Human is acknowledged by the session's turns, and scores need no role for sessions | [FEAT-003 design](features/FEAT-003-attended-sessions/design.md#decisions-needed-from-the-owner) |
+| D-010 | An attended session is identified by a registration key in the state directory and the session id its agent gives Descant's hooks, server or extension (for Claude Code's MCP server, its parent process) | the model never chooses the identity, and the Human's credential is not given to sessions | [FEAT-003 design](features/FEAT-003-attended-sessions/design.md#decisions-needed-from-the-owner) |
