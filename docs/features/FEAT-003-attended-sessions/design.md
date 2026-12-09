@@ -19,7 +19,7 @@ which observed at the tested versions every behaviour this design relies on.
 
 The owner agreed to decisions 1 to 4 on 2026-12-09 and had the spike of decision 5 run before
 the plan; its results are in this design. Decisions 6 and 7 came from the design's first
-independent review. Accepting the design puts D-009 and D-010 in force and makes the changes of
+independent review; the second review's findings changed no decision. Accepting the design puts D-009 and D-010 in force and makes the changes of
 decision 7.
 
 1. **An attended session takes the Human's seat in a team (proposed D-009).** The Human already
@@ -56,8 +56,8 @@ decision 7.
    approved without asking, and Descant's hooks in `hooks.json`; per brief decision 1 nothing is
    written into its hook trust, and setup's text tells the Human to start Codex with
    `--dangerously-bypass-hook-trust` (setup edits no shell file). pi: one file in its
-   extensions folder that loads the extension the daemon writes from its binary, so an upgrade
-   of Descant needs no new setup. Every file is backed up once before its first change.
+   extensions folder that loads the extension setup and each daemon start write from the binary,
+   so pi has the tools from the first session and an upgrade of Descant needs no new setup. Every file is backed up once before its first change.
 5. **The spike, run on 2026-12-09** ([note](../../research/spike-attended-delivery.md)): every
    behaviour this design relies on was observed at the tested versions, among them a Claude Code
    session woken after an idle of an hour and Codex running untrusted hooks with
@@ -110,8 +110,11 @@ has presented the key with its session id; it then **attends** at most one team,
 founded or named.
 
 - The tool `found` founds a team from a shipped score's name or a score file's absolute path,
-  in the session's working directory, exactly as `descant team found` does from that directory;
-  the session then attends it.
+  in the session's working directory, exactly as `descant team found` does from that directory,
+  including starting the daemon when none runs: a session is the Human, and founding is how the
+  Human first starts it (the overview's "Only the Human starts the daemon"). The session then
+  attends it. `found` is the only attended call that starts the daemon; every other one, the
+  hooks included, finds it absent and acts as below.
 - The tool `attend` names one of the Human's open teams; the session attends it.
 - A session that founds or attends another team stops attending the first. A session that
   attends a team another session attends takes its place: the other one's open turn ends
@@ -156,10 +159,19 @@ for the Human holds no batch and is not recorded as a turn.
 
 **Busy or idle.** Every turn of an attended session is seen, whether or not it holds a batch: the
 hooks and the extension report each turn's start and end to the daemon, which keeps for each
-session whether it is *busy* (a turn started and has not ended) or *idle*, in memory. Waking
-and the waiting view read this, never the existence of an open batch. A Claude Code turn that
-the person interrupts gives no end (turn-events note), so the session stays busy until its next
-prompt or its end; the waiting view says so (below).
+session whether it is *busy* (a turn started and has not ended), *idle*, or *unknown*, in
+memory. Waking and the waiting view read this, never the existence of an open batch. A Claude
+Code turn that the person interrupts gives no end (turn-events note), so the session stays busy
+until its next prompt or its end; the waiting view says so (below).
+
+Every session is *unknown* when the daemon starts, since a turn may have started or ended while
+it was down, and an unknown session is never woken. It becomes busy or idle at its next turn
+start or end, or, for pi, when Descant's extension calls again and reports `ctx.isIdle()`. A
+Claude Code waiter that reconnects after a restart does not make its session idle: a turn may
+have started since the waiter did. So mail that arrives after a restart, for a Claude Code or
+Codex session idle all the while, waits for the person's next prompt; the waiting view says *not
+woken: the session's state is unknown since the daemon started*. A test restarts the daemon
+during a live turn of each agent, sends mail, and checks no wake comes before that turn's end.
 
 **The batch's mark.** Giving a hook's output to the agent is the delivery's write step, and the
 daemon cannot see whether it happened: a hook stopped by its timeout, or killed after the daemon
@@ -197,7 +209,15 @@ is busy waits for the turn's end, which makes the session idle and starts the wa
 - **Codex:** the daemon runs `codex queue --thread <session id> --message "Descant: new mail."`,
   with the `CODEX_HOME` the session's hooks ran under and the `codex` its `PATH` finds. Codex
   starts the message as a new turn when the session is next idle, never inside a running turn. At
-  most one wake is queued per session until its next `UserPromptSubmit`.
+  most one wake is queued per session until its next `UserPromptSubmit`. The daemon notes the
+  wake as queued before it runs the command, in memory. A command that fails (a non-zero exit,
+  or no answer within 10 seconds) is run again after 2, 4, then 8 seconds; after the fourth
+  failure the waiting view says *not woken: `codex queue` failed*, with its message, until the
+  session's next turn. A daemon killed around the command loses the note and the session's
+  state with it, so the session is unknown (above) and no second wake is queued for it until it
+  shows a turn; a wake that Codex had already taken starts a turn that holds the batch, or
+  nothing if the mail was taken meanwhile. Tests kill the daemon just before and just after the
+  command.
 - **pi:** Descant's extension keeps a waiting call open to the daemon, which the daemon answers
   *wake* only while the session is idle with mail pending. If pi has become busy meanwhile
   (`ctx.isIdle()` false), the extension keeps the wake and gives it at its next `agent_settled`;
@@ -279,7 +299,11 @@ check for every hook of that session. It changes nothing (AC-003, AC-012). With 
    directory, before its first change;
 3. makes the changes one at a time, each written to a new file that replaces the old by rename
    (or, for `~/.claude.json`, through `claude mcp add`), and records each in `setup.json` once it
-   is made. Every change is idempotent: adding an entry that is there, or taking out one that is
+   is made. Agents rewrite their own files while they run (Codex wrote `config.toml` during the
+   spike), so before the rename setup reads the file again and compares it with what it read
+   first; if it changed, the change is made again on the new content, up to three times, then
+   that file is refused with a message to run setup again. The window between that last read
+   and the rename is a few microseconds, and is accepted. Every change is idempotent: adding an entry that is there, or taking out one that is
    not, does nothing. So setup or removal interrupted at any point, then run again, finishes the
    work, and `health` reports an agent whose setup is partial: some of its entries present and
    not others.
@@ -290,7 +314,7 @@ check for every hook of that session. It changes nothing (AC-003, AC-012). With 
 | Claude Code | `~/.claude.json`, through `claude mcp add --scope user` | the server `descant`: `<descant> mcp --attended` |
 | Codex | `config.toml` | `[mcp_servers.descant]` with `command`, `args = ["mcp", "--attended"]`, `default_tools_approval_mode = "approve"` |
 | Codex | `hooks.json` | hook entries for `SessionStart`, `UserPromptSubmit`, `Stop`, `Interrupt`, `PermissionRequest`, `PostToolUse`, `SessionEnd`, running `<descant> hook codex <event>` |
-| pi | `extensions/descant.js` in its agent directory | a loader of `pi/descant-pi.js` in the state directory |
+| pi | `extensions/descant.js` in its agent directory | a loader of `pi/descant-pi.js` in the state directory, which setup writes from its binary as well, so pi has Descant's tools before any daemon has run; each daemon start writes it again, so an upgrade needs no new setup |
 
 `descant setup --remove` lists the entries that are Descant's, as above, in each agent's files,
 and changes nothing; with `--yes` it takes out exactly those (`claude mcp remove --scope user
@@ -358,7 +382,7 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
 | RISK-001 | A Claude Code session idle for longer than the waiter's timeout is no longer woken | decision 6: the bound is stated; the daemon sees the waiter's call close, the waiting view says *not woken*, and the person's next prompt takes the mail |
 | RISK-002 | A later Codex version runs hooks elsewhere (the earlier spike saw a shared managed app-server; the 2026-12-09 spike saw the interactive process) or drops the flag | Codex sessions end by `SessionEnd` or by being replaced, which hold either way; the real attended tests run Codex with the flag at each tested version |
 | RISK-003 | An agent version changes its hook input, its transcript or its extension events | hook inputs and transcripts are recorded fixtures per tested version (REQ-041); a hook that cannot read its input exits 0 and `health` reports it |
-| RISK-004 | Setup corrupts a file the agent rewrites while it runs (`~/.claude.json`) | that file is changed only through `claude mcp add` and `remove`; the others are parsed and written with their formatting kept, and setup refuses a file it cannot parse |
+| RISK-004 | Setup corrupts a file, or loses a change the agent makes to it while setup runs | `~/.claude.json` is changed only through `claude mcp add` and `remove`; the others are parsed and written with their formatting kept, read again before each rename and redone when changed; a file that cannot be parsed is refused; a test writes the file between setup's read and its rename |
 | RISK-005 | A later version writes `additionalContext` to its transcript differently, so no attended turn completes | the mark is searched for as text anywhere in the transcript, not in one field; recorded transcripts per tested version are fixtures of the `Stop` hook's check |
 
 ## Verification
@@ -373,7 +397,7 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
   part). The domain's property and compile-fail tests extended to the Human's turns (INV-001).
 - **With the real agents**, behind the `DESCANT_REAL_*` settings, each attended session driven in
   a pseudo-terminal like a person, with the agent's home in a temporary directory set up by
-  `descant setup --yes`: AC-001, AC-002, AC-004, AC-005, AC-006, AC-010, AC-011. The Human's own
+  `descant setup --yes`, AC-001 from a state directory with no daemon ever started: AC-001, AC-002, AC-004, AC-005, AC-006, AC-010, AC-011. The Human's own
   agent files are compared before and after.
 - `cargo xtask exit` gains these criteria and the setup check on a clean container for AC-008's
   text.
