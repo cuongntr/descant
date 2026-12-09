@@ -188,3 +188,10 @@ thinking `low`) often replied without calling its bash tool, for the allowed rol
 refused one; the same test failed three times in three at `v0.0.1`, so the model's behaviour had
 changed, not Descant. The test now asks each worker again, up to five times, until it calls the
 tool (commit `2f0a132`), and passed four times in four before this run.
+
+Tag `v0.0.2` at commit `99519ae`, which adds only this record to the tree run above; the release
+workflow's run `48360497748` built the three archives, and its install check passed on
+`ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`. Each read setup's text for Claude Code from
+the installed binary, every statement AC-008 requires, with nothing changed, and found none of
+the test hooks in it. The release is a draft for the owner to publish; its notes say Codex and pi
+sessions are not attended yet.
