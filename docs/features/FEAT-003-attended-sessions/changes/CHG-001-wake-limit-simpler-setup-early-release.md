@@ -21,8 +21,11 @@ feature: FEAT-003
    not filter mail.*
 3. **Setup is simpler (design, Setup and removal).** An entry is Descant's when it has Descant's
    form and names this state directory; removal takes out every such entry. Dropped: the
-   per-entry records in `setup.json`, the lock on each agent's home, and the case of an entry of
-   Descant's form the Human wrote. Kept: one `setup.lock`, the backups, the refusal of an agent
+   per-entry records and `setup.json` itself (the backups, synced before each file's first
+   change, are the record), the lock on each agent's home, and the case of an entry of Descant's
+   form the Human wrote. Accepted: a write in the moment between setup's final read and its
+   rename is lost, and two Descants setting up one agent's home at the same moment are not
+   serialised. Kept: one `setup.lock`, the backups, the refusal of an agent
    whose home holds another Descant's entries, and the refusal of a file changed since setup read
    it.
 4. **Setup warns, not refuses, while an agent runs (design, Setup and removal).** It lists the

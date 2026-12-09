@@ -257,15 +257,21 @@ A wake that starts a turn with nothing left pending is harmless: the turn opens 
 sends mail during a turn that started with none, for each agent, and checks the wake comes at
 that turn's end and not before.
 
-**Wakes without the person** (decision 8). The daemon counts, per session, the wakes given since
-the last turn the person started, in memory. A turn is the person's when it starts with no wake
-outstanding for the session: a Claude Code waiter answered *wake*, a `codex queue` run, or a pi
-`triggerTurn`, each outstanding until the session's next turn start. At ten the daemon gives no
-more wakes to that session; mail waits for the person's next prompt, which resets the count, and
-the waiting view says *not woken: ten wakes in a row without the person*. A daemon start resets
-the count, as the session is then unknown and not woken until it shows a turn. A test exchanges
-mail between an attended session and a worker that always replies, and checks the tenth wake is
-the last.
+**Wakes without the person** (decision 8). Every wake's text carries its own mark,
+`descant-wake:<nonce>`: the Claude Code waiter's message, the `codex queue` message, and the
+message pi's extension sends. The daemon counts, per session and in memory, the wakes it has
+given since the last turn the person started, counting a wake when it gives it, whether or not
+its turn follows (a failed `codex queue`, a pi wake held until the next settle). A turn is the
+person's when its start carries no mark of a wake the daemon gave: the `prompt` of Claude Code's
+and Codex's `UserPromptSubmit`, which holds the wake's text (spike, points 1 and 2), or, for pi,
+whether the run was started by the extension's own `sendMessage`, which it reports with the
+turn's start. Only a person's turn resets the count, so the order of a wake and a person's
+prompt does not matter. At ten the daemon gives no more wakes to that session; mail waits for
+the person's next prompt, and the waiting view says *not woken: ten wakes in a row without the
+person*. A daemon start resets the count, as the session is then unknown and not woken until it
+shows a turn. Tests exchange mail between an attended session and a worker that always replies
+and check the tenth wake is the last, and give a person's prompt between a wake and its turn,
+and after a failed or held wake, and check the count resets once.
 
 ### When the daemon is down
 
@@ -318,16 +324,20 @@ form and names this state directory: a hook whose command is `<descant> hook <ag
 --state-dir <this>`, an MCP server named `descant` whose command is a `descant` binary with the
 arguments `mcp --attended --state-dir <this>`, and a loader whose first line is `// descant
 loader` and which names this state directory. Setup adds only such entries and removal takes out
-every one of them, whoever wrote it. If an agent's file holds a `descant` MCP server or a
+every one of them. Only a Descant with this state directory writes an entry naming it, so one
+found before setup is left from an earlier setup whose removal did not finish, and is Descant's
+to remove; removal lists it as present in the backup (AC-003). If an agent's file holds a `descant` MCP server or a
 `descant.js` that is not of this form, or Descant's entries naming another state directory
 (a second Descant, `DESCANT_STATE_DIR`, for tests and development), setup refuses that agent,
 naming the entry, and changes nothing for it. Two Descants setting up one agent's home at the
 same moment are not guarded against: only tests and development run a second one.
 
 **One caller at a time.** Setup and removal hold an exclusive lock on `setup.lock` in the state
-directory for their whole run, so two of them never change the same backups or `setup.json` at
-once; a second one waits for the first, or with `--no-wait` refuses. `setup.json` lists the files
-setup changed and their backups, for removal's comparison.
+directory for their whole run, so two of them never change the same backups at
+once; a second one waits for the first, or with `--no-wait` refuses. No other record is kept:
+each backup in `setup-backup/` is named after the file it copies, and is written and synced
+before that file's first change, so the backups are the list of files setup changed, whatever
+point it was stopped at.
 
 `descant setup` lists, for each agent it finds (on `PATH`, or with its home present), every file
 it would change and how, the backup it would make, and the statements AC-008 requires: Descant
@@ -338,7 +348,8 @@ check for every hook of that session. It changes nothing (AC-003, AC-012). With 
 
 1. writes the registration key, `attended.key` (0600), to the state directory if it is absent;
 2. copies each file it will change, the first time only, to `setup-backup/` in the state
-   directory, before its first change;
+   directory, written to a new file, synced and renamed into place before the file's first
+   change;
 3. makes the changes one at a time, each written to a new file that replaces the old by rename
    (or, for `~/.claude.json`, through `claude mcp add`, Claude Code's own writer). Agents
    rewrite their own files while they run (Codex wrote `config.toml` during the spike), and no
@@ -374,7 +385,7 @@ run them again.
 |---|---|
 | `domain` | a turn for the Human's participant while attended; authorization of a session's calls as the Human's participant, and of `found` and `attend`; the new waiting items |
 | `store` | the `session` table, attendance and a turn's session; the write rule opens a turn for a worker or an attended Human's participant |
-| `protocol` | the session methods, the session principal, the attended tool set; protocol 3 |
+| `protocol` | the session methods, the session principal, the attended tool set; protocol 3, then 4 |
 | `agents` | per agent, the hook input and output (Claude Code, Codex) and the sub-agent report; Codex's worker launch as above |
 | new crate `attended` | the hook command (`descant hook <agent> <event>`) and setup and removal; it depends on `client`, `protocol` and `agents` |
 | `mcp` | the attended mode: the key, and the session from Codex's `_meta` or Claude Code's parent process |
@@ -388,7 +399,7 @@ run them again.
 
 | Contract | Change | Consumers | Compatibility | Check |
 |---|---|---|---|---|
-| Control channel | protocol 3: `session.register`, `session.turn_start`, `session.turn_end`, `session.wait`, `session.end`, `team.found` and `team.attend` from a session; a call may carry a session (the key, the agent, and its session id or, for Claude Code's server, its parent process) instead of a credential | the hook command, `descant mcp --attended`, the pi extension | exact version match, as now; FEAT-002's methods unchanged | the committed schema; tests of each method's authorization |
+| Control channel | protocol 3, released with the Claude Code slice (plan, WP-015), then protocol 4 with `session.fault` and `health`'s new fields: `session.register`, `session.turn_start`, `session.turn_end`, `session.wait`, `session.end`, `session.fault`, `team.found` and `team.attend` from a session; a call may carry a session (the key, the agent, and its session id or, for Claude Code's server, its parent process) instead of a credential | the hook command, `descant mcp --attended`, the pi extension | exact version match, as now; FEAT-002's methods unchanged | the committed schema; tests of each method's authorization |
 | Agent tools | an attended set: `team`, `send`, `start`, `found {score, name?}`, `attend {team}`; the worker set unchanged | the three agents' attended sessions | the same names, parameters and refusal codes on all three (REQ-006); no new refusal code | AC-002 and AC-007 on each agent |
 | The Human's agent files | written by setup, removed by removal, as listed above | the three agents | removal leaves each file equal to its backup apart from the agent's own rewrites, which it lists | AC-003 |
 | Hook command | `descant hook <agent> <event>`, reading the agent's hook JSON on stdin | Claude Code, Codex | exits 0 with no output whenever Descant is absent or fails | tests on recorded hook inputs; AC-005 |
@@ -433,7 +444,7 @@ Nothing of FEAT-002's rows changes; a database of version 4 migrates with no ses
 | RISK-001 | A Claude Code session idle for longer than the waiter's timeout is no longer woken | decision 6: the bound is stated; the daemon sees the waiter's call close, the waiting view says *not woken*, and the person's next prompt takes the mail |
 | RISK-002 | A later Codex version runs hooks elsewhere (the earlier spike saw a shared managed app-server; the 2026-12-09 spike saw the interactive process) or drops the flag | Codex sessions end by `SessionEnd` or by being replaced, which hold either way; the real attended tests run Codex with the flag at each tested version |
 | RISK-003 | An agent version changes its hook input, its transcript or its extension events | hook inputs and transcripts are recorded fixtures per tested version (REQ-041); a hook, or the pi extension, that cannot read an input exits 0 (or carries on) and reports the failure to the daemon with `session.fault` when it can reach it; the daemon keeps the latest per agent and event, and `health` reports it as a problem with the agent's version and the fix |
-| RISK-004 | Setup corrupts a file, or loses a change the agent makes to it while setup runs | `~/.claude.json` is changed only through `claude mcp add` and `remove`; the others are parsed and written with their formatting kept, read again before each rename and refused when changed; a file that cannot be parsed is refused; a test writes the file between setup's read and its rename |
+| RISK-004 | Setup corrupts a file, or loses a change the agent makes to it while setup runs | `~/.claude.json` is changed only through `claude mcp add` and `remove`; the others are parsed and written with their formatting kept, and read again before each rename and refused when changed; a file that cannot be parsed is refused; a test writes the file between setup's read and its final read. Accepted by CHG-001: a write in the moment between the final read and the rename is lost (no lock is shared with the agents), and so are the changes of two Descants of different state directories setting up one agent's home at the same moment (only tests and development run a second one); setup's text states the first |
 | RISK-005 | A later version writes `additionalContext` to its transcript differently, so no attended turn completes | the mark is searched for as text anywhere in the transcript, not in one field; recorded transcripts per tested version are fixtures of the `Stop` hook's check |
 
 ## Verification

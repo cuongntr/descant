@@ -59,7 +59,7 @@ sessions in the waiting view (Phase 3).
 | AC-004 | REQ-013 | For each agent, an attended turn interrupted by the person (Escape, or for Claude Code the next prompt), and the session closed mid-turn, leave the mail offered in that turn unacknowledged and redelivered with the mark. |
 | AC-005 | REQ-038 | With the daemon stopped, an attended session of each agent starts and completes a turn as if Descant were absent; its tool call reports the team unreachable. |
 | AC-007 | REQ-011, REQ-039 | A session without the registration key cannot register; one registered session cannot act as another through the tools. |
-| AC-008 | REQ-028, REQ-039 | Setup's text states in plain words that Descant runs as the Human's user, that level `none` prevents nothing, which code setup installs into each agent and where, what a credential does not protect, and that mail to the Human's session is read by it as input and can lead it to act with the Human's rights and agent configuration, also in turns a wake starts with no person present. |
+| AC-008 | REQ-028, REQ-039 | Setup's text states in plain words that Descant runs as the Human's user, that level `none` prevents nothing, which code setup installs into each agent and where, what a credential does not protect, and that mail to the Human's session is read by it as input and can lead it to act with the Human's rights and agent configuration, also in turns a wake starts with no person present, and that Descant does not filter mail. |
 | AC-009 | REQ-013 | Mail to the Human that FEAT-002 left pending is taken by the Human's attended session in a turn and acknowledged only when that turn completes. |
 
 ## Route
