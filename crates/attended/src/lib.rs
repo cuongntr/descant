@@ -18,11 +18,30 @@ use descant_protocol::{
 /// lost: its mark is then not in the transcript, and the turn ends unfinished.
 const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long a hook may take in all, connecting and every answer included, before it gives
+/// nothing: the daemon is then taken as absent, whatever it is doing.
+const HOOK_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// What the hook of `agent` for `event` answers the agent, given its `input`, with the daemon
 /// of `state`: the text to print, or `None` to print nothing. Only Claude Code is attended so
-/// far; any other agent gets nothing.
+/// far; any other agent gets nothing. It answers within [`HOOK_WITHIN`]: the work goes on in a
+/// thread of its own, left behind when the time is up, which the command's exit then ends.
 #[must_use]
 pub fn hook(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<String> {
+    let (answer, answered) = std::sync::mpsc::channel();
+    let (state, agent, event, input) = (
+        state.clone(),
+        agent.to_owned(),
+        event.to_owned(),
+        input.to_owned(),
+    );
+    std::thread::spawn(move || {
+        let _ = answer.send(hook_now(&state, &agent, &event, &input));
+    });
+    answered.recv_timeout(HOOK_WITHIN).ok().flatten()
+}
+
+fn hook_now(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<String> {
     if agent != SessionAgent::ClaudeCode.name() {
         return None;
     }
