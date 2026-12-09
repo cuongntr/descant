@@ -452,22 +452,64 @@ fn a_session_started_anew_in_its_process_keeps_its_attendance() {
     // The server, by process alone, now calls as the new session.
     let answer = server.call(&mut c, "team.describe", json!({}));
     assert_eq!(answer["result"]["participant"], human.get(), "{answer}");
-    let answer = before.call(&mut c, "session.register", json!({}));
-    assert_ne!(
-        session_of(&answer),
-        first,
-        "an ended session's id names a new one"
-    );
+    // A late call of the session before, from its process, names no session: it neither
+    // takes the place back nor ends the new session.
+    for (method, args) in [
+        ("session.register", json!({})),
+        ("team.attend", json!({"team": "crew"})),
+        ("session.end", json!({})),
+    ] {
+        let answer = before.call(&mut c, method, args);
+        assert_eq!(refusal(&answer), "not_registered", "{method}: {answer}");
+    }
+    assert_eq!(world.store().attended_by(human).unwrap(), Some(second));
     assert_eq!(
         world.attendance(team),
         [
             "session 1 (claude-code) attends".to_owned(),
             "session 1 (claude-code) was replaced by session 2 (claude-code)".to_owned(),
             "session 2 (claude-code) attends".to_owned(),
-            "session 2 (claude-code) was replaced by session 3 (claude-code)".to_owned(),
-            "session 3 (claude-code) attends".to_owned(),
         ]
     );
+}
+
+/// A session named by its process alone and by its id alone, registered as two before a call
+/// names it by both: that call joins them, the one by id attends what the other attended, and
+/// the other's open turn ends unfinished.
+#[test]
+fn a_session_named_two_ways_apart_is_joined_once_named_by_both() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let (team, human) = world.found(&mut c, &daemon, "crew");
+    let server = Session {
+        id: None,
+        ..Session::hook("unused")
+    };
+    let by_process = session_of(&server.attend(&mut c, "crew"));
+    let by_id = Session {
+        process: None,
+        ..Session::hook("a")
+    };
+    let joined = session_of(&by_id.call(&mut c, "session.register", json!({})));
+    assert_ne!(joined, by_process);
+    let (_, completed) = open_turn(&world, team, human, by_process);
+
+    let answer = Session::hook("a").call(&mut c, "session.register", json!({}));
+    assert_eq!(session_of(&answer), joined);
+    assert_eq!(answer["result"]["attends"], "crew", "{answer}");
+    let mut store = world.store();
+    assert_eq!(store.attended_by(human).unwrap(), Some(joined));
+    assert!(store.session(by_process).unwrap().unwrap().ended.is_some());
+    assert!(store.open_turn_of(human).unwrap().is_none());
+    assert!(matches!(
+        store.apply(&completed),
+        Err(StoreError::Refused(_))
+    ));
+    drop(store);
+    // The server's calls are the joined session's now.
+    let answer = server.call(&mut c, "session.register", json!({}));
+    assert_eq!(session_of(&answer), joined, "{answer}");
 }
 
 /// `session.end` ends its open turn and its attendance; its later calls register anew.

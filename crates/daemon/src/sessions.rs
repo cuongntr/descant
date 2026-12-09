@@ -66,15 +66,20 @@ fn resolve(store: &mut Store, caller: &SessionCaller) -> Result<Option<SessionId
             Ok(None) | Err(_) => return Ok(None),
         },
     };
-    if let Some(id) = caller.session_id.as_deref()
-        && let Some(session) = store.open_session(agent, id)?
-    {
-        // Named by its session id alone so far: its process, once a call carries both, names
-        // it from then on, for its server and for a session started anew in that process.
-        if let Some(process) = process {
-            store.set_session_process(session, process)?;
+    if let Some(id) = caller.session_id.as_deref() {
+        if let Some(session) = store.open_session(agent, id)? {
+            if let Some(process) = process {
+                named_by_both(store, session, process, agent)?;
+            }
+            return Ok(Some(session));
         }
-        return Ok(Some(session));
+        // A late call of a session a new one took the place of in its process, which still
+        // runs: it names no session, rather than a new one that would take the place back.
+        if let Some(earlier) = store.succeeded_in(agent, id)?
+            && runs(earlier)
+        {
+            return Ok(None);
+        }
     }
     let session = match (caller.session_id.as_deref(), process) {
         (Some(id), Some(process)) => match store.session_of_process(agent, process)? {
@@ -95,6 +100,39 @@ fn resolve(store: &mut Store, caller: &SessionCaller) -> Result<Option<SessionId
         (None, None) => return Ok(None),
     };
     Ok(Some(session))
+}
+
+/// `session`, named by its session id, is named with its `process` too. Named by its id alone
+/// so far, it gets the process, which names it from then on, for its server and for a session
+/// started anew there; a session named by that process alone so far was the same session, and
+/// is joined to it.
+fn named_by_both(
+    store: &mut Store,
+    session: SessionId,
+    process: Process,
+    agent: &str,
+) -> Result<(), StoreError> {
+    if store.session(session)?.is_none_or(|s| s.process.is_some()) {
+        return Ok(());
+    }
+    match store.session_of_process(agent, process)? {
+        Some((other, None)) if other != session => {
+            let mut ending = Ending::default();
+            if let Some(attended) = store.session(other)?.and_then(|s| s.attends) {
+                ending.left_behind(store, attended, other)?;
+            }
+            store.join_sessions(session, process, other, &ending.batches)
+        }
+        _ => store.set_session_process(session, process),
+    }
+}
+
+/// Whether `process` runs: the same process, not another with its pid.
+fn runs(process: Process) -> bool {
+    matches!(
+        descant_supervisor::identity_of(process.pid),
+        Ok(Some(identity)) if identity.start == process.start && identity.boot == process.boot
+    )
 }
 
 fn register(

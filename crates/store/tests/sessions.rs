@@ -308,4 +308,10 @@ fn a_session_started_anew_takes_the_place_of_the_one_before_whole() {
             .iter()
             .any(|r| r.kind == descant_store::RecordKind::Abandoned && r.detail.starts_with(&ended))
     );
+    // The one before is known as succeeded in its process; a session ended otherwise is not.
+    let process = f.store.session(old).unwrap().unwrap().process;
+    assert!(process.is_some());
+    assert_eq!(f.store.succeeded_in("claude-code", "old").unwrap(), process);
+    f.store.end_session(anew, "SessionEnd", &[]).unwrap();
+    assert_eq!(f.store.succeeded_in("claude-code", "new").unwrap(), None);
 }

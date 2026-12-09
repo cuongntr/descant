@@ -116,7 +116,7 @@ impl Store {
             // Nothing is left behind, so no batch belongs here.
             None => end_turns(&tx, ending, &[])?,
         }
-        end_in(&tx, earlier, "a new session started in its process", &[])?;
+        end_in(&tx, earlier, SUCCEEDED, &[])?;
         tx.commit()?;
         Ok(session)
     }
@@ -243,6 +243,71 @@ impl Store {
         found
             .map(|(id, agent_session)| Ok((SessionId::new(codec::id(id)?), agent_session)))
             .transpose()
+    }
+
+    /// Joins `other`, an open session named by `process` alone, to `session`, the same session
+    /// named by its session id alone, once a call carries both: in one transaction `session`
+    /// gets `process`, attends what `other` attended if it attends nothing, and `other` ends.
+    /// `ending` ends `other`'s open turn, as [`Store::attend`] takes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::attend`].
+    pub fn join_sessions(
+        &mut self,
+        session: SessionId,
+        process: Process,
+        other: SessionId,
+        ending: &[Batch],
+    ) -> Result<(), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        open_session(&tx, session)?;
+        open_session(&tx, other)?;
+        set_process(&tx, session, process)?;
+        let why = format!("it was session {}, named by its process", session.get());
+        match (attended(&tx, session)?, attended(&tx, other)?) {
+            (None, Some(p)) => {
+                attend_in(&tx, session, Some(p), ending)?;
+                end_in(&tx, other, &why, &[])?;
+            }
+            _ => end_in(&tx, other, &why, ending)?,
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The process of the newest session of `agent` named `agent_session` that ended because a
+    /// new session started in its process ([`Store::succeed`]), if it is the newest of that name.
+    /// A call naming it from that process, while the process runs, is a late call of that
+    /// session, not a new one.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`], [`StoreError::Corrupt`].
+    pub fn succeeded_in(
+        &self,
+        agent: &str,
+        agent_session: &str,
+    ) -> Result<Option<Process>, StoreError> {
+        let found: Option<(i64, Option<String>)> = self
+            .conn
+            .prepare_cached(
+                "SELECT id, ended_why FROM session WHERE agent = ?1 AND agent_session = ?2
+                 ORDER BY id DESC LIMIT 1",
+            )?
+            .query_row((agent, agent_session), |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((id, Some(why))) = found else {
+            return Ok(None);
+        };
+        if why != SUCCEEDED {
+            return Ok(None);
+        }
+        Ok(self
+            .session(SessionId::new(codec::id(id)?))?
+            .and_then(|s| s.process))
     }
 
     /// Gives an open session named by its session id alone its process, once a call carries
@@ -571,4 +636,21 @@ fn insert(conn: &Connection, new: &NewSession<'_>) -> Result<SessionId, StoreErr
         ),
     )?;
     Ok(SessionId::new(codec::id(conn.last_insert_rowid())?))
+}
+
+/// Why a session ended that a new session in its process succeeded ([`Store::succeed`]).
+const SUCCEEDED: &str = "a new session started in its process";
+
+fn set_process(conn: &Connection, session: SessionId, process: Process) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE session SET pid = ?2, pid_start = ?3, pid_boot = ?4
+         WHERE id = ?1 AND pid IS NULL AND ended_at IS NULL",
+        (
+            sql(session.get())?,
+            process.pid,
+            sql(process.start)?,
+            format!("{:032x}", process.boot),
+        ),
+    )?;
+    Ok(())
 }
