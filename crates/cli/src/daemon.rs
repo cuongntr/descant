@@ -96,7 +96,9 @@ pub(crate) fn start_telling(
 
     let deadline = Instant::now() + WAIT;
     loop {
-        if let Ok(client) = Client::connect(state, "cli") {
+        // Within the probe's time: a daemon that holds the state but does not answer is not
+        // waited on, and the child that cannot take its place is seen to have ended.
+        if let Ok(client) = Client::connect_within(state, "cli", probe) {
             // What else the daemon said the Human must know as it started, such as where the
             // copy of the database is.
             let mut said = String::new();

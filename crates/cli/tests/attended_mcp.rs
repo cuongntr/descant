@@ -485,3 +485,36 @@ fn the_state_directory_given_is_used_with_none_in_the_environment() {
     assert_eq!(founded["team"], "lead-peer", "{founded}");
     started_here(&home);
 }
+
+/// `found` with a daemon that holds the state and takes connections but never answers: the
+/// daemon `found` starts cannot take its place and ends, and `found` says so within seconds,
+/// not after a call's usual wait.
+#[test]
+fn found_does_not_wait_on_a_daemon_that_does_not_answer() {
+    let (home, work) = set_up();
+    let lock = std::fs::File::create(home.state.join("daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _stand_in = stand_in(&home, 8, move |stream| {
+        let _ = tx.send(stream);
+    });
+    let mut mcp = codex(&home, &work);
+    let start = Instant::now();
+    let refused = mcp
+        .call("found", &json!({"score": "lead-peer"}))
+        .unwrap_err();
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not start"),
+        "{refused}"
+    );
+    drop(rx);
+    drop(lock);
+}
