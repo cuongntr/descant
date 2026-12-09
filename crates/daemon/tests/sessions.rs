@@ -689,3 +689,45 @@ fn a_session_named_by_id_first_is_named_by_its_process_after() {
         Some(session_of(&answer))
     );
 }
+
+/// A session registered by its id alone, whose process runs another named session when a call
+/// first names it by both, is the session that process runs now: it takes the other's place
+/// as a session started anew there does, and a late call of the other names no session.
+#[test]
+fn a_session_named_by_id_alone_succeeds_the_one_its_process_ran() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let (team, human) = world.found(&mut c, &daemon, "crew");
+    let before = Session::hook("before");
+    let earlier = session_of(&before.attend(&mut c, "crew"));
+    let by_id = Session {
+        process: None,
+        ..Session::hook("after")
+    };
+    let later = session_of(&by_id.call(&mut c, "session.register", json!({})));
+    let (_, completed) = open_turn(&world, team, human, earlier);
+
+    let answer = Session::hook("after").call(&mut c, "session.register", json!({}));
+    assert_eq!(session_of(&answer), later);
+    assert_eq!(answer["result"]["attends"], "crew", "{answer}");
+    let mut store = world.store();
+    assert_eq!(store.attended_by(human).unwrap(), Some(later));
+    assert!(store.session(earlier).unwrap().unwrap().ended.is_some());
+    assert!(store.open_turn_of(human).unwrap().is_none());
+    assert!(matches!(
+        store.apply(&completed),
+        Err(StoreError::Refused(_))
+    ));
+    drop(store);
+    let answer = before.call(&mut c, "session.register", json!({}));
+    assert_eq!(refusal(&answer), "not_registered", "{answer}");
+    let server = Session {
+        id: None,
+        ..Session::hook("unused")
+    };
+    assert_eq!(
+        session_of(&server.call(&mut c, "session.register", json!({}))),
+        later
+    );
+}

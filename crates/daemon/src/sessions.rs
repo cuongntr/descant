@@ -17,7 +17,7 @@ use descant_domain::batch::Batch;
 use descant_domain::ids::{ParticipantId, SessionId};
 use descant_domain::turn::AbandonCause;
 use descant_protocol::{Credential, SessionCaller};
-use descant_store::{NewSession, Process, Store, StoreError};
+use descant_store::{Joined, NewSession, Process, Store, StoreError};
 
 use crate::{crash_point, credential};
 
@@ -104,8 +104,8 @@ fn resolve(store: &mut Store, caller: &SessionCaller) -> Result<Option<SessionId
 
 /// `session`, named by its session id, is named with its `process` too. Named by its id alone
 /// so far, it gets the process, which names it from then on, for its server and for a session
-/// started anew there; a session named by that process alone so far was the same session, and
-/// is joined to it.
+/// started anew there. A session named by that process alone so far was the same session; one
+/// with another id is the one the process ran before it: either is joined to it.
 fn named_by_both(
     store: &mut Store,
     session: SessionId,
@@ -115,16 +115,22 @@ fn named_by_both(
     if store.session(session)?.is_none_or(|s| s.process.is_some()) {
         return Ok(());
     }
-    match store.session_of_process(agent, process)? {
-        Some((other, None)) if other != session => {
-            let mut ending = Ending::default();
-            if let Some(attended) = store.session(other)?.and_then(|s| s.attends) {
-                ending.left_behind(store, attended, other)?;
-            }
-            store.join_sessions(session, process, other, &ending.batches)
-        }
-        _ => store.set_session_process(session, process),
+    let Some((other, named)) = store
+        .session_of_process(agent, process)?
+        .filter(|(other, _)| *other != session)
+    else {
+        return store.set_session_process(session, process);
+    };
+    let how = if named.is_some() {
+        Joined::Succeeded
+    } else {
+        Joined::Same
+    };
+    let mut ending = Ending::default();
+    if let Some(attended) = store.session(other)?.and_then(|s| s.attends) {
+        ending.left_behind(store, attended, other)?;
     }
+    store.join_sessions(session, process, other, how, &ending.batches)
 }
 
 /// Whether `process` runs: the same process, not another with its pid.

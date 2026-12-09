@@ -245,10 +245,10 @@ impl Store {
             .transpose()
     }
 
-    /// Joins `other`, an open session named by `process` alone, to `session`, the same session
-    /// named by its session id alone, once a call carries both: in one transaction `session`
-    /// gets `process`, attends what `other` attended if it attends nothing, and `other` ends.
-    /// `ending` ends `other`'s open turn, as [`Store::attend`] takes it.
+    /// Joins `other`, an open session of `process`, to `session`, named by its session id alone
+    /// so far, once a call carries both: in one transaction `session` gets `process`, attends
+    /// what `other` attended if it attends nothing, and `other` ends, as `how` says. `ending`
+    /// ends `other`'s open turn, as [`Store::attend`] takes it.
     ///
     /// # Errors
     ///
@@ -258,6 +258,7 @@ impl Store {
         session: SessionId,
         process: Process,
         other: SessionId,
+        how: Joined,
         ending: &[Batch],
     ) -> Result<(), StoreError> {
         let tx = self
@@ -266,7 +267,10 @@ impl Store {
         open_session(&tx, session)?;
         open_session(&tx, other)?;
         set_process(&tx, session, process)?;
-        let why = format!("it was session {}, named by its process", session.get());
+        let why = match how {
+            Joined::Same => format!("it was session {}, named by its process", session.get()),
+            Joined::Succeeded => SUCCEEDED.to_owned(),
+        };
         match (attended(&tx, session)?, attended(&tx, other)?) {
             (None, Some(p)) => {
                 attend_in(&tx, session, Some(p), ending)?;
@@ -636,6 +640,15 @@ fn insert(conn: &Connection, new: &NewSession<'_>) -> Result<SessionId, StoreErr
         ),
     )?;
     Ok(SessionId::new(codec::id(conn.last_insert_rowid())?))
+}
+
+/// How [`Store::join_sessions`] joins a session of a process to the session a call names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joined {
+    /// It was the same session, named by its process alone.
+    Same,
+    /// It was the session the process ran before, as [`Store::succeed`] takes.
+    Succeeded,
 }
 
 /// Why a session ended that a new session in its process succeeded ([`Store::succeed`]).

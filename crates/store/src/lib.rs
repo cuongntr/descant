@@ -32,7 +32,7 @@ pub use read::{
     TeamView, Worker,
 };
 pub use schema::{Schema, Upgrade, VERSION};
-pub use session::{NewSession, Session};
+pub use session::{Joined, NewSession, Session};
 
 /// The state database.
 #[derive(Debug)]
