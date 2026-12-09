@@ -556,6 +556,41 @@
       },
       "type": "object"
     },
+    "Authenticated_WaitArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "agent_turn": {
+          "description": "The agent's id of the turn whose end started the waiter: a waiter that reaches the daemon\nafter a later turn of its session started is released at once.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        }
+      },
+      "type": "object"
+    },
     "CloseResult": {
       "description": "The result of `team.close`: the team takes no call, and its workers have stopped.",
       "properties": {
@@ -1457,7 +1492,7 @@
               "type": "string"
             },
             "params": {
-              "$ref": "#/$defs/Authenticated_NoArgs"
+              "$ref": "#/$defs/Authenticated_WaitArgs"
             }
           },
           "required": [

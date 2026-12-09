@@ -11,7 +11,7 @@ use descant_agents::hooks::{self, HookInput};
 use descant_client::{Client, ClientError};
 use descant_protocol::{
     Authenticated, Call, NoArgs, Refusal, SessionAgent, SessionCaller, SessionState, StateDir,
-    TurnEndArgs, TurnEnded, TurnOutcome, TurnStartArgs, TurnStarted, Waited,
+    TurnEndArgs, TurnEnded, TurnOutcome, TurnStartArgs, TurnStarted, WaitArgs, Waited,
 };
 
 /// How long a hook waits for each answer of the daemon before taking it as absent (FEAT-003
@@ -94,7 +94,7 @@ pub fn wait(state: &StateDir, agent: &str, input: &str) -> Option<String> {
     loop {
         // The key read at each call: removed, it ends the waiter.
         let caller = caller(state, &input)?;
-        match wait_once(state, &caller) {
+        match wait_once(state, &caller, input.turn.clone()) {
             Ok(waited) => return waited.wake,
             Err(e) if e.refusal() == Some(Refusal::DaemonUnreachable) || e.refusal().is_none() => {
                 std::thread::sleep(RETRY_AFTER);
@@ -105,10 +105,15 @@ pub fn wait(state: &StateDir, agent: &str, input: &str) -> Option<String> {
     }
 }
 
-fn wait_once(state: &StateDir, caller: &SessionCaller) -> Result<Waited, ClientError> {
+fn wait_once(
+    state: &StateDir,
+    caller: &SessionCaller,
+    agent_turn: Option<String>,
+) -> Result<Waited, ClientError> {
     let mut client = Client::connect_within(state, "hook", ANSWER_WITHIN)?;
     client.answers_within(WAIT_AT_MOST)?;
-    client.call(Call::SessionWait(session_with(caller, NoArgs {})))
+    let args = WaitArgs { agent_turn };
+    client.call(Call::SessionWait(session_with(caller, args)))
 }
 
 fn claude_code(client: &mut Client, caller: &SessionCaller, input: &HookInput) -> Option<String> {

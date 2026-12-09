@@ -19,7 +19,8 @@ use descant_domain::waiting::Attending;
 use descant_protocol::{
     Call, Caller, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail,
     MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, SessionState,
-    StartArgs, Stopping, TeamDescription, TeamHealth, TeamSummary, View, ViewArgs, rpc_error,
+    StartArgs, Stopping, TeamDescription, TeamHealth, TeamSummary, View, ViewArgs, Waited,
+    rpc_error,
 };
 use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
@@ -210,8 +211,12 @@ fn session_call(
                 sessions::turn_end(store, caller.human, caller.attended, session, &end.args)?;
             return Ok(Served::Answer(Response::result(id, &ended)));
         }
-        (SessionAction::Wait, _) => {
-            let (waiter, answer) = caller.attended.wakes.wait(session);
+        (SessionAction::Wait, Call::SessionWait(wait)) => {
+            let turn = wait.args.agent_turn.as_deref();
+            let Some((waiter, answer)) = caller.attended.wakes.wait(session, turn) else {
+                // A later turn has started since the one whose end started this waiter.
+                return Ok(Served::Answer(Response::result(id, &Waited { wake: None })));
+            };
             return Ok(Served::Wait {
                 id,
                 session,
@@ -219,7 +224,7 @@ fn session_call(
                 answer,
             });
         }
-        (SessionAction::TurnStart | SessionAction::TurnEnd, _) => {
+        (SessionAction::TurnStart | SessionAction::TurnEnd | SessionAction::Wait, _) => {
             unreachable!("`Call::action` maps each turn method to its own action")
         }
         (SessionAction::Register, _) => {}

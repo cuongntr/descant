@@ -34,8 +34,11 @@ pub(crate) struct Wakes {
 #[derive(Debug, Default)]
 struct Waking {
     waiter: Option<Waiter>,
-    /// The waiter a wake was given to, while that wake's turn has not started.
-    woken: Option<u64>,
+    /// The waiter a wake was given to and the wake's mark, while that wake's turn has not
+    /// started and no turn of the person's came since.
+    woken: Option<(u64, String)>,
+    /// The agent's id of the session's latest turn to start.
+    last_turn: Option<String>,
     /// The wakes given since the person's last turn.
     wakes: u32,
     /// The marks of the wakes given whose turn has not come, newest last.
@@ -61,16 +64,27 @@ impl Wakes {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A new waiter of `session`, which releases the one before it: its id, and its answer.
-    pub(crate) fn wait(&self, session: SessionId) -> (u64, Answer) {
+    /// A new waiter of `session`, started by the end of `agent_turn`, which releases the one
+    /// before it: its id, and its answer. `None` when a later turn of the session has started
+    /// since: that turn's start released it already.
+    pub(crate) fn wait(
+        &self,
+        session: SessionId,
+        agent_turn: Option<&str>,
+    ) -> Option<(u64, Answer)> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (answer, answered) = oneshot::channel();
         let mut sessions = self.sessions();
         let waking = sessions.entry(session).or_default();
+        if let (Some(turn), Some(last)) = (agent_turn, waking.last_turn.as_deref())
+            && turn != last
+        {
+            return None;
+        }
         if let Some(older) = waking.waiter.replace(Waiter { id, answer }) {
             older.release();
         }
-        (id, answered)
+        Some((id, answered))
     }
 
     /// The call of `session`'s waiter `id` closed: the session has no waiter, unless a newer
@@ -84,20 +98,28 @@ impl Wakes {
         }
     }
 
-    /// A turn of `session` started, its prompt holding the wake marks `marks`: its waiter is
-    /// released, and a turn whose prompt holds none of the wakes given is the person's, which
-    /// starts the count again.
-    pub(crate) fn turn_started(&self, session: SessionId, marks: &[String]) {
+    /// The turn `agent_turn` of `session` started, its prompt holding the wake marks `marks`:
+    /// its waiter is released. A turn whose prompt holds none of the wakes given is the
+    /// person's, which starts the count again and takes the place of any wake still to come;
+    /// a wake's own turn ends that wake's wait, and only that one's.
+    pub(crate) fn turn_started(&self, session: SessionId, agent_turn: &str, marks: &[String]) {
         let mut sessions = self.sessions();
         let waking = sessions.entry(session).or_default();
+        waking.last_turn = Some(agent_turn.to_owned());
         if let Some(waiter) = waking.waiter.take() {
             waiter.release();
         }
-        waking.woken = None;
         let before = waking.given.len();
         waking.given.retain(|given| !marks.contains(given));
         if waking.given.len() == before {
             waking.wakes = 0;
+            waking.woken = None;
+        } else if waking
+            .woken
+            .as_ref()
+            .is_some_and(|(_, mark)| marks.contains(mark))
+        {
+            waking.woken = None;
         }
     }
 
@@ -113,11 +135,10 @@ impl Wakes {
     pub(crate) fn lost(&self, session: SessionId, id: u64) {
         let mut sessions = self.sessions();
         if let Some(waking) = sessions.get_mut(&session)
-            && waking.woken == Some(id)
+            && let Some((_, mark)) = waking.woken.take_if(|(woken, _)| *woken == id)
         {
-            waking.woken = None;
             waking.wakes = waking.wakes.saturating_sub(1);
-            waking.given.pop();
+            waking.given.retain(|given| *given != mark);
         }
     }
 
@@ -158,7 +179,7 @@ impl Wakes {
         let mark = format!("{WAKE_PREFIX}{}", nonce());
         let text = format!("Descant: new mail for you; it is attached to this turn. ({mark})");
         if waiter.answer.send(Some(text)).is_ok() {
-            waking.woken = Some(id);
+            waking.woken = Some((id, mark.clone()));
             waking.wakes += 1;
             // Kept until its turn comes, for the session's life, so that turn is never taken
             // for the person's however late it comes.
@@ -233,8 +254,8 @@ mod tests {
     #[test]
     fn a_newer_waiter_releases_the_older_and_a_wake_is_counted() {
         let wakes = Wakes::default();
-        let (_, mut first) = wakes.wait(S);
-        let (second_id, mut second) = wakes.wait(S);
+        let (_, mut first) = wakes.wait(S, None).unwrap();
+        let (second_id, mut second) = wakes.wait(S, None).unwrap();
         assert_eq!(first.try_recv(), Ok(None));
         wakes.wake(S);
         let text = second.try_recv().unwrap().unwrap();
@@ -245,9 +266,9 @@ mod tests {
         wakes.gone(S, second_id);
         // The wake's own turn keeps the count; the person's starts it again.
         let marks = descant_agents::hooks::wakes_in(&text);
-        wakes.turn_started(S, &marks);
+        wakes.turn_started(S, "t", &marks);
         assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 1);
-        wakes.turn_started(S, &[]);
+        wakes.turn_started(S, "t", &[]);
         assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 0);
         assert_eq!(wakes.attending(S, idle), Attending::NoWaiter);
     }
@@ -256,20 +277,20 @@ mod tests {
     fn the_tenth_wake_is_the_last_until_the_persons_turn() {
         let wakes = Wakes::default();
         for _ in 0..WAKES_WITHOUT_PERSON {
-            let (_, mut answer) = wakes.wait(S);
+            let (_, mut answer) = wakes.wait(S, None).unwrap();
             wakes.wake(S);
             let text = answer.try_recv().unwrap().unwrap();
-            wakes.turn_started(S, &descant_agents::hooks::wakes_in(&text));
+            wakes.turn_started(S, "t", &descant_agents::hooks::wakes_in(&text));
         }
-        let (_, mut answer) = wakes.wait(S);
+        let (_, mut answer) = wakes.wait(S, None).unwrap();
         wakes.wake(S);
         assert!(answer.try_recv().is_err(), "no eleventh wake");
         assert_eq!(
             wakes.attending(S, Some(&Activity::Idle)),
             Attending::WakesSpent
         );
-        wakes.turn_started(S, &[]);
-        let (_, mut answer) = wakes.wait(S);
+        wakes.turn_started(S, "t", &[]);
+        let (_, mut answer) = wakes.wait(S, None).unwrap();
         wakes.wake(S);
         assert!(answer.try_recv().unwrap().is_some());
     }
@@ -277,7 +298,7 @@ mod tests {
     #[test]
     fn a_wake_whose_answer_was_not_written_is_not_counted() {
         let wakes = Wakes::default();
-        let (id, mut answer) = wakes.wait(S);
+        let (id, mut answer) = wakes.wait(S, None).unwrap();
         wakes.wake(S);
         assert!(answer.try_recv().unwrap().is_some());
         wakes.lost(S, id);
@@ -287,7 +308,7 @@ mod tests {
             Attending::NoWaiter
         );
         // The next waiter is woken.
-        let (_, mut answer) = wakes.wait(S);
+        let (_, mut answer) = wakes.wait(S, None).unwrap();
         wakes.wake(S);
         assert!(answer.try_recv().unwrap().is_some());
     }
@@ -295,23 +316,23 @@ mod tests {
     #[test]
     fn a_wake_is_told_apart_however_late_its_turn_comes() {
         let wakes = Wakes::default();
-        let (_, mut answer) = wakes.wait(S);
+        let (_, mut answer) = wakes.wait(S, None).unwrap();
         wakes.wake(S);
         let late = answer.try_recv().unwrap().unwrap();
         // The person's turns and many wakes come before the first wake's turn.
         for _ in 0..1100 {
-            wakes.turn_started(S, &[]);
-            let (_, mut answer) = wakes.wait(S);
+            wakes.turn_started(S, "t", &[]);
+            let (_, mut answer) = wakes.wait(S, None).unwrap();
             wakes.wake(S);
             let text = answer.try_recv().unwrap().unwrap();
-            wakes.turn_started(S, &descant_agents::hooks::wakes_in(&text));
+            wakes.turn_started(S, "t", &descant_agents::hooks::wakes_in(&text));
         }
-        let (_, mut answer) = wakes.wait(S);
+        let (_, mut answer) = wakes.wait(S, None).unwrap();
         wakes.wake(S);
         answer.try_recv().unwrap().unwrap();
         // Two since the person's last turn.
         assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 2);
-        wakes.turn_started(S, &descant_agents::hooks::wakes_in(&late));
+        wakes.turn_started(S, "t", &descant_agents::hooks::wakes_in(&late));
         assert_eq!(
             wakes.sessions().get(&S).unwrap().wakes,
             2,
@@ -322,7 +343,7 @@ mod tests {
     #[test]
     fn a_waiter_closed_after_its_wake_was_given_leaves_it_uncounted() {
         let wakes = Wakes::default();
-        let (id, _answer) = wakes.wait(S);
+        let (id, _answer) = wakes.wait(S, None).unwrap();
         wakes.wake(S);
         wakes.closed(S, id);
         assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 0);
@@ -331,18 +352,50 @@ mod tests {
             Attending::NoWaiter
         );
         // A newer waiter's close takes back nothing of another's.
-        let (_, mut first) = wakes.wait(S);
+        let (_, mut first) = wakes.wait(S, None).unwrap();
         wakes.wake(S);
         assert!(first.try_recv().unwrap().is_some());
-        let (other, _) = wakes.wait(S);
+        let (other, _) = wakes.wait(S, None).unwrap();
         wakes.closed(S, other);
         assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 1);
     }
 
     #[test]
+    fn a_late_wakes_turn_leaves_a_later_wake_waiting() {
+        let wakes = Wakes::default();
+        let (_, mut a) = wakes.wait(S, None).unwrap();
+        wakes.wake(S);
+        let a = a.try_recv().unwrap().unwrap();
+        // The person prompts, and a later wake B is given before A's turn comes.
+        wakes.turn_started(S, "p", &[]);
+        let (_, mut b) = wakes.wait(S, Some("p")).unwrap();
+        wakes.wake(S);
+        let b = b.try_recv().unwrap().unwrap();
+        wakes.turn_started(S, "a", &descant_agents::hooks::wakes_in(&a));
+        // B still waits for its turn: no other wake meanwhile.
+        let (_, mut c) = wakes.wait(S, Some("a")).unwrap();
+        wakes.wake(S);
+        assert!(c.try_recv().is_err());
+        wakes.turn_started(S, "b", &descant_agents::hooks::wakes_in(&b));
+        assert_eq!(c.try_recv(), Ok(None), "released by B's turn");
+        let (_, mut d) = wakes.wait(S, Some("b")).unwrap();
+        wakes.wake(S);
+        assert!(d.try_recv().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_waiter_of_a_turn_a_later_one_followed_is_released_at_once() {
+        let wakes = Wakes::default();
+        wakes.turn_started(S, "p1", &[]);
+        wakes.turn_started(S, "p2", &[]);
+        assert!(wakes.wait(S, Some("p1")).is_none());
+        assert!(wakes.wait(S, Some("p2")).is_some());
+    }
+
+    #[test]
     fn a_waiter_whose_call_closed_takes_no_wake() {
         let wakes = Wakes::default();
-        let (id, answer) = wakes.wait(S);
+        let (id, answer) = wakes.wait(S, None).unwrap();
         drop(answer);
         wakes.wake(S);
         assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 0);

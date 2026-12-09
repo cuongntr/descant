@@ -135,7 +135,7 @@ pub enum Call {
     /// a newer waiter of the session, its next turn or its end releases this one. A session
     /// keeps one waiter. An attended session only. Answered with [`Waited`].
     #[serde(rename = "session.wait")]
-    SessionWait(Authenticated<NoArgs>),
+    SessionWait(Authenticated<WaitArgs>),
 }
 
 impl Call {
@@ -224,8 +224,8 @@ impl Call {
             | Self::Inbox(call)
             | Self::Status(call)
             | Self::SessionRegister(call)
-            | Self::SessionEnd(call)
-            | Self::SessionWait(call) => call.caller(),
+            | Self::SessionEnd(call) => call.caller(),
+            Self::SessionWait(call) => call.caller(),
             Self::TeamClose(call) => call.caller(),
             Self::View(call) => call.caller(),
             Self::TeamFound(call) => call.caller(),
@@ -344,6 +344,15 @@ pub struct TurnStartArgs {
     /// the prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wakes: Vec<String>,
+}
+
+/// The params of `session.wait`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitArgs {
+    /// The agent's id of the turn whose end started the waiter: a waiter that reaches the daemon
+    /// after a later turn of its session started is released at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_turn: Option<String>,
 }
 
 /// The answer of `session.wait`.

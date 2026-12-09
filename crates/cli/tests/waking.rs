@@ -139,9 +139,19 @@ fn reasons(session: &Session) -> Vec<String> {
         .collect()
 }
 
-/// A wake, then its turn taking the batch and completing: the wake's text.
-fn woken_round(session: &Session, round: usize) -> String {
-    let waiter = Waiter::start(session, &format!("r{round}"));
+/// The turn before round `round`'s wake: the session's first, or the wake's turn before it.
+fn last(round: usize) -> String {
+    if round == 1 {
+        "p0".to_owned()
+    } else {
+        format!("w{}", round - 1)
+    }
+}
+
+/// A wake, at the end of the turn `last`, then its turn `w<round>` taking the batch and
+/// completing: the wake's text.
+fn woken_round(session: &Session, round: usize, last: &str) -> String {
+    let waiter = Waiter::start(session, last);
     session.mail(&format!("m{round}"), &format!("reply {round}"));
     let wake = waiter.ended().expect("woken");
     let batch = wake_turn(session, &format!("w{round}"), &wake).expect("a batch");
@@ -186,11 +196,13 @@ fn mail_sent_during_a_turn_with_none_wakes_the_session_at_its_end() {
     // turn before is released.
     assert_eq!(session.prompt("p1"), None);
     assert_eq!(earlier.ended(), None);
+    // The waiter of the turn before, reaching the daemon only now, is released at once.
+    assert_eq!(Waiter::start(&session, "p0").ended(), None);
 
     session.mail("2", "during");
     assert_eq!(reasons(&session), ["after_turn"]);
-    // A waiter while the session is busy does not wake it.
-    let mut waiter = Waiter::start(&session, "p0");
+    // A waiter of this turn come before its end does not wake it.
+    let mut waiter = Waiter::start(&session, "p1");
     assert!(waiter.waits(), "busy: no wake before the turn's end");
 
     session.stop("p1");
@@ -238,6 +250,28 @@ fn after_a_daemon_restart_no_wake_comes_until_the_session_shows_a_turn() {
     assert_eq!(waiter.ended(), None);
 }
 
+/// The design's case: the daemon restarted during a live turn, then mail sent, gives no wake
+/// before that turn's end, and the view says the session's state is unknown.
+#[test]
+fn a_daemon_restart_during_a_live_turn_gives_no_wake_before_its_end() {
+    let session = idle();
+    assert_eq!(session.prompt("p1"), None);
+    session.home.ok(&["daemon", "stop"]);
+    session.home.ok(&["daemon", "start"]);
+    let peer = session.peer.to_string();
+    session.home.ok(&["start", "--again", &peer]);
+    session.mail("2", "during the live turn");
+    assert_eq!(reasons(&session), ["not_woken_unknown"]);
+    // A waiter of the live turn, come early, does not wake it.
+    let mut waiter = Waiter::start(&session, "p1");
+    assert!(waiter.waits(), "unknown: no wake before the turn's end");
+    // The turn's end shows the session idle: then it is woken.
+    session.stop("p1");
+    let wake = waiter.ended().expect("woken at the turn's end");
+    let batch = wake_turn(&session, "w1", &wake).unwrap();
+    assert_eq!(mails(&batch), [("during the live turn".to_owned(), false)]);
+}
+
 #[test]
 fn a_waiters_call_closing_makes_the_view_say_not_woken() {
     let session = idle();
@@ -258,7 +292,7 @@ fn a_waiters_call_closing_makes_the_view_say_not_woken() {
 fn the_tenth_wake_in_a_row_is_the_last_until_the_persons_prompt() {
     let session = idle();
     for round in 1..=10 {
-        woken_round(&session, round);
+        woken_round(&session, round, &last(round));
     }
     let mut waiter = Waiter::start(&session, "w10");
     session.mail("m11", "reply 11");
@@ -270,7 +304,7 @@ fn the_tenth_wake_in_a_row_is_the_last_until_the_persons_prompt() {
     assert_eq!(waiter.ended(), None);
     session.seen(&batch);
     session.stop("p1");
-    woken_round(&session, 12);
+    woken_round(&session, 12, "p1");
 }
 
 /// A person's prompt between a wake and its turn starts the count again once: the wake's own
@@ -279,7 +313,7 @@ fn the_tenth_wake_in_a_row_is_the_last_until_the_persons_prompt() {
 fn a_persons_prompt_between_a_wake_and_its_turn_resets_the_count_once() {
     let session = idle();
     for round in 1..=9 {
-        woken_round(&session, round);
+        woken_round(&session, round, &last(round));
     }
     // The tenth wake, and the person types before its turn starts.
     let waiter = Waiter::start(&session, "w9");
@@ -289,13 +323,14 @@ fn a_persons_prompt_between_a_wake_and_its_turn_resets_the_count_once() {
     session.seen(&batch);
     session.stop("p1");
     // One wake since the person's prompt.
-    woken_round(&session, 11);
+    woken_round(&session, 11, "p1");
     // The tenth wake's own turn, late, holds its mark: it is not the person's.
     assert_eq!(wake_turn(&session, "w10", &tenth), None);
     session.stop("w10");
     // So nine more wakes, ten since the person's prompt, are the last.
-    for round in 12..=20 {
-        woken_round(&session, round);
+    woken_round(&session, 12, "w10");
+    for round in 13..=20 {
+        woken_round(&session, round, &last(round));
     }
     let mut waiter = Waiter::start(&session, "w20");
     session.mail("m21", "reply 21");

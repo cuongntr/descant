@@ -358,7 +358,9 @@ pub(crate) fn turn_start(
 ) -> Result<TurnStarted, StoreError> {
     let agent_turn = args.agent_turn.as_str();
     attended.set(session, Some(Activity::Busy(agent_turn.to_owned())));
-    attended.wakes.turn_started(session, &args.wakes);
+    attended
+        .wakes
+        .turn_started(session, agent_turn, &args.wakes);
     let Some(participant) = store.session(session)?.and_then(|s| s.attends) else {
         return Ok(TurnStarted { batch: None });
     };
