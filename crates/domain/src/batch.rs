@@ -37,6 +37,10 @@ pub enum Refused {
     /// A change of attendance would leave this turn open for a session that no longer attends
     /// its participant.
     OpenTurnLeft(TurnId),
+    /// A batch given with a change of attendance does not end its turn unfinished because the
+    /// session left (`None`: it changes no turn), so it could not be the end of a turn that
+    /// change leaves behind.
+    NotLeftBehind(Option<TurnId>),
 }
 
 /// Changes to apply together, all or none.

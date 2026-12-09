@@ -2,6 +2,8 @@
 //! attends, and their end. A change of attendance is one transaction with the batches that end
 //! the turns it leaves behind, and is refused if any turn stays open for a session that no
 //! longer attends its participant ([`Refused::OpenTurnLeft`](descant_domain::batch::Refused)).
+//! Each of those batches must end its turn unfinished because the session left: a takeover or
+//! a session's end never completes the turn it leaves behind (`Refused::NotLeftBehind`).
 
 use descant_domain::batch::Batch;
 use descant_domain::ids::{ParticipantId, ParticipantKind, SessionId};
@@ -107,6 +109,7 @@ impl Store {
             }
         }
         for batch in ending {
+            write::left_behind(batch)?;
             write::apply(&tx, batch)?;
         }
         let replaced = match participant {
@@ -146,6 +149,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         open_session(&tx, session)?;
         for batch in ending {
+            write::left_behind(batch)?;
             write::apply(&tx, batch)?;
         }
         let s = sql(session.get())?;

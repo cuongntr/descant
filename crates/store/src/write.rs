@@ -118,6 +118,21 @@ fn write_turn(conn: &Connection, change: &TurnChange) -> Result<Option<Participa
     Ok(Some(owner))
 }
 
+/// A batch given with a change of attendance must end its turn unfinished because the session
+/// left; a completion, or any other change, is refused.
+pub(crate) fn left_behind(batch: &Batch) -> Result<(), StoreError> {
+    use descant_domain::turn::{AbandonCause, UnfinishedReason};
+    match batch.turn() {
+        Some(change)
+            if *change.next()
+                == TurnRow::Unfinished(UnfinishedReason::Abandoned(AbandonCause::SessionLeft)) =>
+        {
+            Ok(())
+        }
+        other => Err(Refused::NotLeftBehind(other.map(TurnChange::turn)).into()),
+    }
+}
+
 /// After a change of attendance: the first turn left open for a session that does not attend
 /// its participant (any more), which refuses the change.
 pub(crate) fn attendance_holds(conn: &Connection) -> Result<(), StoreError> {

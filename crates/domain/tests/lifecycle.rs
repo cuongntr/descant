@@ -227,6 +227,21 @@ fn a_session_leaving_ends_its_turn_unfinished_and_cannot_leave_it_open() {
         .abandon(AbandonCause::SessionLeft)
         .return_batch(&store.offered_in(T10))
         .unwrap();
+    // A takeover, or leaving, never completes the turn it leaves behind.
+    let twin = store.open_turn(T10);
+    let Settlement::Completed(proof) = twin.settle(&end(Outcome::Completed, Some("p1"))) else {
+        panic!("its own prompt completes it")
+    };
+    let completed = proof.acknowledge(&store.offered_in(T10)).unwrap();
+    assert_eq!(
+        store.attend(S2, Some(HUMAN), std::slice::from_ref(&completed)),
+        Err(Refused::NotLeftBehind(Some(T10)))
+    );
+    assert_eq!(
+        store.attend(S1, None, &[completed]),
+        Err(Refused::NotLeftBehind(Some(T10)))
+    );
+    assert_eq!(store, before);
     store.attend(S2, Some(HUMAN), &[ended]).unwrap();
     assert_eq!(
         store.turns[&T10].1,

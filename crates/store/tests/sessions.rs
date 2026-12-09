@@ -7,7 +7,9 @@ use common::fixture;
 use descant_domain::batch::{Refused, TurnRow};
 use descant_domain::ids::{AgentTurnId, ClientId, ParticipantKind, SessionId};
 use descant_domain::mail::{Body, MailState};
-use descant_domain::turn::{AbandonCause, OpenTurn, UnfinishedReason};
+use descant_domain::turn::{
+    AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement, UnfinishedReason,
+};
 use descant_store::{NewMail, NewSession, Process, Store, StoreError};
 
 fn session(store: &mut Store, id: &str) -> SessionId {
@@ -90,6 +92,32 @@ fn a_newer_session_takes_the_participant_and_the_older_ones_turn_ends_with_it() 
     assert_eq!(f.store.attended_by(f.human).unwrap(), Some(old));
 
     let offered = f.store.offered_in(id).unwrap();
+    // Nor does a takeover or a session's end complete the turn it leaves behind.
+    let twin = f.store.open_turn_of(f.human).unwrap().unwrap();
+    let Settlement::Completed(proof) = twin.settle(&ReportedEnd {
+        agent_turn: Some(AgentTurnId::new("p1")),
+        outcome: Outcome::Completed,
+    }) else {
+        panic!("its own prompt completes it")
+    };
+    let completed = proof.acknowledge(&offered).unwrap();
+    for refused in [
+        f.store
+            .attend(new, Some(f.human), std::slice::from_ref(&completed)),
+        f.store
+            .end_session(old, "SessionEnd", std::slice::from_ref(&completed))
+            .map(|()| None),
+    ] {
+        assert!(matches!(
+            refused,
+            Err(StoreError::Refused(Refused::NotLeftBehind(Some(t)))) if t == id
+        ));
+    }
+    assert_eq!(
+        f.store.offered_in(id).unwrap().len(),
+        1,
+        "nothing was acknowledged"
+    );
     let ended = turn
         .abandon(AbandonCause::SessionLeft)
         .return_batch(&offered)

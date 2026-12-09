@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use descant_domain::batch::{Batch, MailRow, Refused, TurnRow};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, SessionId, TurnId};
 use descant_domain::mail::{Mail, MailState};
-use descant_domain::turn::OpenTurn;
+use descant_domain::turn::{AbandonCause, OpenTurn, UnfinishedReason};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Store {
@@ -115,6 +115,15 @@ impl Store {
     ) -> Result<(), Refused> {
         let mut next = self.clone();
         for batch in ending {
+            let left = TurnRow::Unfinished(UnfinishedReason::Abandoned(AbandonCause::SessionLeft));
+            match batch.turn() {
+                Some(change) if *change.next() == left => {}
+                other => {
+                    return Err(Refused::NotLeftBehind(
+                        other.map(descant_domain::batch::TurnChange::turn),
+                    ));
+                }
+            }
             next.apply(batch)?;
         }
         next.attended.retain(|_, s| *s != session);

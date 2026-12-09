@@ -42,6 +42,8 @@ enum Op {
         session: u64,
         take: bool,
         end_turn: bool,
+        /// The turns left behind are given completed instead, which must be refused.
+        complete: bool,
     },
     Bind {
         turn: usize,
@@ -117,11 +119,13 @@ fn op() -> impl Strategy<Value = Op> {
         1..=2u64,
         prop::bool::weighted(0.7),
         prop::bool::weighted(0.6),
+        prop::bool::weighted(0.25),
     )
-        .prop_map(|(session, take, end_turn)| Op::Attend {
+        .prop_map(|(session, take, end_turn, complete)| Op::Attend {
             session,
             take,
             end_turn,
+            complete,
         });
     let bind = (0..8usize, prop::bool::weighted(0.2))
         .prop_map(|(turn, unbound)| Op::Bind { turn, unbound });
@@ -334,7 +338,8 @@ impl Pair {
                 session,
                 take,
                 end_turn,
-            } => self.attend_op(SessionId::new(*session), *take, *end_turn),
+                complete,
+            } => self.attend_op(SessionId::new(*session), *take, *end_turn, *complete),
             Op::Bind { turn, unbound } => {
                 let Some(mut open) = self.restore(*turn, *unbound) else {
                     return;
@@ -360,7 +365,7 @@ impl Pair {
     /// `session` takes the Human's participant (`take`) or leaves; with `end_turn`, the turns
     /// this leaves behind end in the same change: the session's own, and, when it takes the
     /// participant, the open turn of the session it replaces.
-    fn attend_op(&mut self, session: SessionId, take: bool, end_turn: bool) {
+    fn attend_op(&mut self, session: SessionId, take: bool, end_turn: bool, complete: bool) {
         let mut ending = Vec::new();
         if end_turn {
             for (id, s) in self.model.turn_sessions.clone() {
@@ -369,11 +374,22 @@ impl Pair {
                 {
                     let open = self.model.open_turn(id);
                     let offered = self.model.offered_in(id);
-                    ending.push(
+                    // With `complete`, the turn is given completed instead: a forgery.
+                    let batch = if complete {
+                        let own = open.agent_turn().cloned();
+                        let Settlement::Completed(proof) = open.settle(&ReportedEnd {
+                            agent_turn: own,
+                            outcome: Outcome::Completed,
+                        }) else {
+                            unreachable!("its own id completes it")
+                        };
+                        proof.acknowledge(&offered).unwrap()
+                    } else {
                         open.abandon(AbandonCause::SessionLeft)
                             .return_batch(&offered)
-                            .unwrap(),
-                    );
+                            .unwrap()
+                    };
+                    ending.push(batch);
                 }
             }
         }
@@ -611,6 +627,7 @@ fn the_sequences_reach_every_refusal() {
         Refused::MailLeftOffered(MailId::new(0)),
         Refused::NotAttended(ParticipantId::new(0)),
         Refused::OpenTurnLeft(TurnId::new(0)),
+        Refused::NotLeftBehind(None),
     ];
     for why in every {
         let kind = format!("{why:?}");
