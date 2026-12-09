@@ -221,7 +221,7 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>, slot: OwnedSemaphor
             } => {
                 // Held in a waiter's slot, not a connection's.
                 let Ok(_held) = Arc::clone(&shared.waiters).try_acquire_owned() else {
-                    shared.attended.wakes.gone(session, waiter);
+                    shared.attended.wakes.closed(session, waiter);
                     let none = Waited { wake: None };
                     let text = as_line(&Response::result(id, &none));
                     let _ =
@@ -244,8 +244,9 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>, slot: OwnedSemaphor
                         // The daemon is stopping: the waiter calls again.
                         Err(_) => return,
                     },
+                    // A wake given in the meantime reached no one.
                     _ = reader.read(&mut more) => {
-                        shared.attended.wakes.gone(session, waiter);
+                        shared.attended.wakes.closed(session, waiter);
                         return;
                     }
                 }

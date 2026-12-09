@@ -20,11 +20,6 @@ use crate::sessions::{Activity, Attended};
 /// The most wakes given to a session since the person's last turn.
 pub(crate) const WAKES_WITHOUT_PERSON: u32 = 10;
 
-/// How many marks of wakes whose turn has not come a session keeps, to tell a wake's turn
-/// from the person's: far more than can be given between two of the person's turns, so only a
-/// session that never shows its wakes' turns loses its oldest.
-const MARKS_KEPT: usize = 1024;
-
 /// A waiter's answer: the wake's text, or `None` when it is released without one.
 pub(crate) type Answer = oneshot::Receiver<Option<String>>;
 
@@ -80,7 +75,7 @@ impl Wakes {
 
     /// The call of `session`'s waiter `id` closed: the session has no waiter, unless a newer
     /// one took its place.
-    pub(crate) fn gone(&self, session: SessionId, id: u64) {
+    fn gone(&self, session: SessionId, id: u64) {
         let mut sessions = self.sessions();
         if let Some(waking) = sessions.get_mut(&session)
             && waking.waiter.as_ref().is_some_and(|w| w.id == id)
@@ -104,6 +99,13 @@ impl Wakes {
         if waking.given.len() == before {
             waking.wakes = 0;
         }
+    }
+
+    /// The call of `session`'s waiter `id` closed, or was answered with no wake for want of a
+    /// waiter's slot: it is no longer a waiter, and a wake already given to it reached no one.
+    pub(crate) fn closed(&self, session: SessionId, id: u64) {
+        self.gone(session, id);
+        self.lost(session, id);
     }
 
     /// The wake given to waiter `id` of `session` never reached it: its call closed before the
@@ -158,10 +160,9 @@ impl Wakes {
         if waiter.answer.send(Some(text)).is_ok() {
             waking.woken = Some(id);
             waking.wakes += 1;
+            // Kept until its turn comes, for the session's life, so that turn is never taken
+            // for the person's however late it comes.
             waking.given.push(mark);
-            if waking.given.len() > MARKS_KEPT {
-                waking.given.remove(0);
-            }
         }
     }
 
@@ -298,7 +299,7 @@ mod tests {
         wakes.wake(S);
         let late = answer.try_recv().unwrap().unwrap();
         // The person's turns and many wakes come before the first wake's turn.
-        for _ in 0..40 {
+        for _ in 0..1100 {
             wakes.turn_started(S, &[]);
             let (_, mut answer) = wakes.wait(S);
             wakes.wake(S);
@@ -316,6 +317,26 @@ mod tests {
             2,
             "not the person's"
         );
+    }
+
+    #[test]
+    fn a_waiter_closed_after_its_wake_was_given_leaves_it_uncounted() {
+        let wakes = Wakes::default();
+        let (id, _answer) = wakes.wait(S);
+        wakes.wake(S);
+        wakes.closed(S, id);
+        assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 0);
+        assert_eq!(
+            wakes.attending(S, Some(&Activity::Idle)),
+            Attending::NoWaiter
+        );
+        // A newer waiter's close takes back nothing of another's.
+        let (_, mut first) = wakes.wait(S);
+        wakes.wake(S);
+        assert!(first.try_recv().unwrap().is_some());
+        let (other, _) = wakes.wait(S);
+        wakes.closed(S, other);
+        assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 1);
     }
 
     #[test]
