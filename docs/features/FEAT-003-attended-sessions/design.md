@@ -133,7 +133,9 @@ hooks all ran before any daemon existed.
   attends a team another session attends takes its place: the other one's open turn ends
   unfinished and its later calls are `not_a_member`, with a message naming the team. The change
   of attendance and the end of the displaced session's turn are one transaction on the writer's
-  thread, so no completion of that turn can be settled after it. The newer
+  thread, so no completion of that turn can be settled after it. The same holds for a session
+  that founds or attends another team: leaving the first, ending its open turn there, and
+  attending the second are one transaction. The newer
   session wins because the older one may be gone without having said so (a killed terminal).
 - A session stops attending when it ends: Claude Code's `SessionEnd` hook, Codex's, pi's
   `session_shutdown`, or, for Claude Code and pi, the session's process found gone. A session
@@ -310,12 +312,15 @@ agent, naming the entry, and changes nothing for it.
 
 **One caller at a time.** Setup and removal hold an exclusive lock on `setup.lock` in the state
 directory for their whole run, so two of them never change the same backups or `setup.json` at
-once; a second one waits for the first, or with `--no-wait` refuses. Two Descants with different
-state directories (`DESCANT_STATE_DIR`) may share an agent's home, so each setup and removal also
-holds an advisory lock (`flock`) on the directory holding each agent file it changes, from its
-read to its rename; the directory, unlike a file replaced by rename, keeps its identity. Each
-Descant records ownership in its own `setup.json`, so an entry another one added is *present
-before* to it and is never removed by it.
+once; a second one waits for the first, or with `--no-wait` refuses. **One Descant per agent home.** Every entry setup writes names its state directory
+explicitly (`--state-dir <path>` in each hook's and the server's arguments, the path in the
+loader), so a session always reaches the Descant that set it up. An agent's home can hold the
+entries of one state directory only: setup refuses an agent whose home holds Descant's entries
+for another state directory, naming it, and changes nothing there; removal takes out only
+entries naming its own. So two Descants (`DESCANT_STATE_DIR`, for tests and development) never
+share an agent's home. Each setup and removal also holds an advisory lock (`flock`) on the
+directory holding each agent file it changes, from its read to its rename, so a second Descant
+reading the same home at that moment sees the first's entries and refuses.
 
 **What setup added.** Removal takes out only what setup added, not everything that looks like
 Descant's: an entry of Descant's form that was already there (left by an earlier install, or
