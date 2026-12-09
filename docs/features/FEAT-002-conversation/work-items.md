@@ -1,6 +1,6 @@
 ---
 type: work-items
-status: active
+status: archived
 owner: <owner>
 summary: Status of the work packages in plan.md, for a project without a tracker.
 feature: FEAT-002

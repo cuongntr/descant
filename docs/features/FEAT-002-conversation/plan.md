@@ -1,6 +1,6 @@
 ---
 type: plan
-status: active
+status: archived
 owner: Repository owner
 summary: Phase 1 core in twenty-eight work packages, ordered so a Claude Code worker answers the Human's mail end to end with WP-011, with release artifacts built early.
 feature: FEAT-002

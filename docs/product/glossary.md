@@ -22,6 +22,7 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Score | The file that declares a team's shape and rules |  |
 | Team | The participants running together under one score | room |
 | Role | A named position in a score with its permissions |  |
+| Founder | The role the participant who founds a team takes, named by the score's `founder` |  |
 | Participant | One seat in a running team: an attended session, a worker, or the Human |  |
 | Human | The one person who owns the machine and acts in a team as a participant |  |
 | Attended session | A coding-agent session a person is using, joined to a team |  |
@@ -30,6 +31,7 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Work rules | The part of a score that governs assignments; a score without them is conversation-only |  |
 | Stall rule | What a score says happens, per role, when an item stops moving: whom to tell, how often to re-wake, when to escalate to the Human |  |
 | Enforcement | A permission check Descant itself performs against the score | gate |
+| Team record | The append-only log of a team's starts, stops, refusals and unfinished turns, kept in the store |  |
 
 ## Mail
 
@@ -39,6 +41,9 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Turn | One round in which a coding agent takes its input and works until it reports it is done; pi calls this a *run* and uses *turn* for one model response inside it |  |
 | Delivery | Giving mail to a recipient as input to its next turn; it does not acknowledge the mail |  |
 | Acknowledge | Record that the recipient completed a turn on a mail; nothing else acknowledges mail |  |
+| Batch | All the mail pending for one worker, offered together in one turn and settled together by its end |  |
+| Redelivered | The mark on a mail whose turn ended without completing, so it is offered again |  |
+| Waiting view | Every mail, turn or worker not in a final state, with why it waits and who must act |  |
 
 ## Work
 
@@ -60,4 +65,6 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 |---|---|---|
 | Daemon | The one local Descant process that owns all team state; its code is the kernel |  |
 | Adapter | The thin code inside or beside a coding agent that connects it to the daemon |  |
+| Control channel | The local connection every client, adapter and surface uses to call the daemon |  |
+| Health command | `descant health`: what is wrong with the daemon, each open team and each coding agent, and the fix |  |
 | Surface | A program that shows Descant's state to a person; it is never an authority |  |

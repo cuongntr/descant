@@ -1,6 +1,6 @@
 ---
 type: brief
-status: active
+status: archived
 owner: Repository owner
 summary: Phase 1 core - teams whose shape is a score, durable mail acknowledged only by completed turns, between the Human and started workers of pi, Claude Code and Codex.
 feature: FEAT-002

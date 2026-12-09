@@ -4,7 +4,8 @@
 
 Descant: a standalone local product that coordinates coding agents (pi, Claude Code, Codex) as
 teams whose shape is a *score* file, with an acknowledged mailbox and a typed work ledger.
-A Rust workspace (`crates/`, one binary `descant`) is being built under FEAT-002.
+A Rust workspace (`crates/`, one binary `descant`) and a TypeScript extension for pi
+(`adapters/pi`); how they fit is in [docs/architecture/overview.md](docs/architecture/overview.md).
 
 ## Commands
 
@@ -40,7 +41,9 @@ No tracker yet: status is in `work-items.md` beside each plan and changes only t
 | When you are about to | Open |
 |---|---|
 | do anything for the first time here | [docs/product/prd.md](docs/product/prd.md) §1–4 and [docs/product/glossary.md](docs/product/glossary.md) |
+| change the code | [docs/architecture/overview.md](docs/architecture/overview.md) and [docs/invariants.md](docs/invariants.md) |
 | propose or rely on a structural choice | [docs/decisions.md](docs/decisions.md) |
+| pick or order what comes next | [docs/roadmap.md](docs/roadmap.md) |
 | find out what is settled | each document's `status`; `draft` is not a basis for work, and each draft opens with the decisions it needs from the owner |
 | work on a feature | that feature's folder under `docs/features/`; `archived` ones are history |
 | work on adapters, turns or acknowledgement | `docs/research/turn-events-*.md` and `spike-attended-sessions.md`: what each coding agent actually signals and accepts |

@@ -1,6 +1,6 @@
 ---
 type: design
-status: active
+status: archived
 owner: Repository owner
 summary: One Rust binary, a pure domain core in an async shell over one SQLite store; workers of three agents, mail delivered at least once and acknowledged only through a completed-turn proof.
 feature: FEAT-002
