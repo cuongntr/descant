@@ -7,6 +7,8 @@
 //! (FEAT-003 design, "When the daemon is down"): [`hook`] answers `None`, and the command prints
 //! nothing and exits 0.
 
+pub mod setup;
+
 use descant_agents::hooks::{self, HookInput};
 use descant_client::{Client, ClientError};
 use descant_protocol::{

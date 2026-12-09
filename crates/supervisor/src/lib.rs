@@ -118,6 +118,25 @@ pub fn program_of(identity: Identity) -> io::Result<Option<String>> {
     Ok(if runs(identity)? { program } else { None })
 }
 
+/// The pids of this user's processes that run `program`, as [`program_of`] names it, such as
+/// `claude`.
+///
+/// # Errors
+///
+/// When the system cannot be asked.
+pub fn running(program: &str) -> io::Result<Vec<u32>> {
+    let mut found = Vec::new();
+    for pid in os::own_pids()? {
+        let Some(pinned) = os::Pinned::open(pid)? else {
+            continue;
+        };
+        if pinned.program()?.as_deref() == Some(program) {
+            found.push(pid);
+        }
+    }
+    Ok(found)
+}
+
 /// Whether the process `identity` names still runs: it exists, is the same process, and has not
 /// ended (one that has ended but is not reaped yet runs nothing).
 ///

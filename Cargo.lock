@@ -496,6 +496,8 @@ dependencies = [
  "descant-agents",
  "descant-client",
  "descant-protocol",
+ "getrandom 0.4.3",
+ "serde_json",
 ]
 
 [[package]]

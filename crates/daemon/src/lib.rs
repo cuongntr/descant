@@ -167,6 +167,16 @@ pub(crate) fn test_hold_migration() {
     }
 }
 
+/// The pids of the Human's processes running `program`, found as the daemon finds its workers'
+/// processes: `descant setup` warns while the agent it changes runs.
+///
+/// # Errors
+///
+/// When the system cannot be asked.
+pub fn processes_running(program: &str) -> std::io::Result<Vec<u32>> {
+    descant_supervisor::running(program)
+}
+
 /// The downgrade notice the daemon of `state` would give as it starts, read without changing
 /// anything: none when its database is new or current. `descant daemon start` shows it before
 /// it starts the daemon, which backs the database up, gives the notice again with where the

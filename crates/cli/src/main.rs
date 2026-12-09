@@ -3,6 +3,7 @@
 
 mod daemon;
 mod health;
+mod setup;
 mod status;
 mod team;
 
@@ -115,6 +116,9 @@ enum Command {
         #[arg(long, requires = "attended")]
         state_dir: Option<std::path::PathBuf>,
     },
+    /// List what setup changes in your own coding agents so that your sessions attend teams,
+    /// with what that means; `--yes` makes the changes, `--remove` takes them out.
+    Setup(setup::Args),
     /// Send a mail as the Human.
     Send {
         /// The team; may be left out when exactly one team is open.
@@ -265,6 +269,7 @@ fn run(command: Command) -> Result<(), String> {
             DaemonAction::Status => daemon::status(&state),
         },
         Command::Health => health::health(&state),
+        Command::Setup(args) => setup::setup(&state, &args),
         Command::Mcp {
             credential_file: Some(credential_file),
             ..

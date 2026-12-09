@@ -1,16 +1,22 @@
 [package]
 name = "descant-attended"
-description = "Attended sessions' side: the hook command of Claude Code and Codex sessions."
+description = "Attended sessions' side: the hook command of Claude Code and Codex sessions, and setup."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Crash points for the tests of setup and removal; never in a release.
+test-hooks = []
+
 [dependencies]
 descant-agents = { path = "../agents" }
 descant-client = { path = "../client" }
 descant-protocol = { path = "../protocol" }
+getrandom = "0.4"
+serde_json = "1"
 
 [lints]
 workspace = true

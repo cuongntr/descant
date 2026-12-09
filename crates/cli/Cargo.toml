@@ -25,6 +25,7 @@ descant-tui = { path = "../tui" }
 [dev-dependencies]
 # Its own tests run the binary built with the daemon's test hooks; a release build has none.
 descant-daemon = { path = "../daemon", features = ["test-hooks"] }
+descant-attended = { path = "../attended", features = ["test-hooks"] }
 serde_json = "1"
 tempfile = "3"
 

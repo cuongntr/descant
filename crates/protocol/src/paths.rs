@@ -196,6 +196,18 @@ impl StateDir {
         self.root.join("human.credential")
     }
 
+    /// `setup.lock`: held by `descant setup` and its removal for their whole run.
+    #[must_use]
+    pub fn setup_lock(&self) -> PathBuf {
+        self.root.join("setup.lock")
+    }
+
+    /// `setup-backup/`: a copy of each agent file setup changed, made before its first change.
+    #[must_use]
+    pub fn setup_backup(&self) -> PathBuf {
+        self.root.join("setup-backup")
+    }
+
     /// The registration key of attended sessions, which setup writes (FEAT-003, D-010).
     #[must_use]
     pub fn attended_key(&self) -> PathBuf {

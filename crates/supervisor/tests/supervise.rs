@@ -522,3 +522,18 @@ fn a_process_names_its_program_while_it_runs() {
     child.wait().unwrap();
     assert_eq!(descant_supervisor::program_of(identity).unwrap(), None);
 }
+
+#[test]
+fn the_users_processes_running_a_program_are_found() {
+    let ours = std::process::id();
+    let name =
+        descant_supervisor::program_of(descant_supervisor::identity_of(ours).unwrap().unwrap())
+            .unwrap()
+            .unwrap();
+    let found = descant_supervisor::running(&name).unwrap();
+    assert!(found.contains(&ours), "{name}: {found:?}");
+    assert_eq!(
+        descant_supervisor::running("no-such-program-x").unwrap(),
+        Vec::<u32>::new()
+    );
+}
