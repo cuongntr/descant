@@ -13,7 +13,9 @@ waits on another. WP-001 to WP-007 build the thinnest slice that runs end to end
 after `descant setup --yes`, an ordinary Claude Code session founds a team, starts a worker, and
 the worker's reply wakes the session and is acknowledged only by its completed turn. Codex and pi
 then reuse that slice (WP-008 to WP-010), attention and the sub-agent report follow, and the real
-journeys with the three agents close it.
+journeys with the three agents close it. The living docs are changed at the feature's close, as
+the design's [list](design.md#what-changes-in-the-living-docs) says; WP-014's acceptance
+includes it.
 
 ## Scope locked
 
@@ -36,7 +38,7 @@ decision 7 words them.
 ### WP-002 — Sessions register and attend over the control channel
 
 - outcome: protocol 3: a call may carry a session (the registration key, the agent and its session id, or for Claude Code's server its parent process) instead of a credential; `session.register`, `session.end`, and `team.found` and `team.attend` from a session; a session's calls are authorized as the Human's participant of the team it attends; takeover, leaving and the session's end as the design says
-- acceptance: a call with no key, a wrong key, or a key removed since is `not_registered`; one session cannot act as another (AC-007); a session that attends nothing gets `not_a_member` for `send` and `start`; a newer session takes an older one's place and the older one's open turn ends unfinished; a Claude Code or pi session started anew in the same process keeps its attendance; each is in the team's record; the committed schema at protocol 3
+- acceptance: a call with no key, a wrong key, or a key removed since is `not_registered`; one session cannot act as another (AC-007); a session that attends nothing gets `not_a_member` for `send` and `start`; a newer session takes an older one's place and the older one's open turn ends unfinished; a Claude Code or pi session started anew in the same process keeps its attendance; each is in the team's record; the committed schema at protocol 3, with the pi extension's generated types and bundle rebuilt from it (`cargo xtask verify` fails on a stale bundle), and the existing pi worker tests passing against the protocol-3 daemon
 - reads: design.md#attending, design.md#security, design.md#contracts, ../../decisions.md
 - depends: WP-001
 - risk: auth, contract
@@ -116,10 +118,10 @@ decision 7 words them.
 ### WP-012 — `health` reports attended sessions' sub-agents and partial setups
 
 - outcome: `health` reports, per agent, whether an attended session can start sub-agents by the agent's own means, and an agent whose setup is partial; the report of sub-agents does not make `health` fail
-- acceptance: AC-011 on temporary agent homes: Claude Code with and without `Agent` and `Task` denied, Codex with and without sub-agents off, pi with none; a partial setup is named with its fix and fails `health`
-- reads: design.md#sub-agents-of-attended-sessions, design.md#setup-and-removal
+- acceptance: AC-011 on temporary agent homes: Claude Code with and without `Agent` and `Task` denied, Codex with and without sub-agents off, pi with none; a partial setup is named with its fix and fails `health`; the `health` answer's new fields are in the committed schema, the protocol version rises with them, and the CLI, the pi extension's generated types and its bundle are updated with it
+- reads: design.md#sub-agents-of-attended-sessions, design.md#setup-and-removal, design.md#contracts
 - depends: WP-009, WP-010
-- risk: none
+- risk: contract
 
 ### WP-013 — The journeys with real sessions of the three agents
 
@@ -132,7 +134,7 @@ decision 7 words them.
 ### WP-014 — Exit suite for this feature
 
 - outcome: `cargo xtask exit` runs FEAT-003's criteria with the real agents together with FEAT-002's, and records them under `docs/research/`
-- acceptance: AC-001 to AC-012 pass together in one recorded run with FEAT-002's criteria; AC-008's text is checked from a release built on a clean container
+- acceptance: AC-001 to AC-012 pass together in one recorded run with FEAT-002's criteria; AC-008's text is checked from a release built on a clean container; the feature is then closed with every change the design's "What changes in the living docs" lists made in the architecture overview, the invariants, the glossary and `AGENTS.md`
 - reads: design.md#verification, ../FEAT-002-conversation/design.md#verification
 - depends: WP-012, WP-013
 - risk: none
