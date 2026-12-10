@@ -42,7 +42,7 @@ const CLAUDE_TOKEN_ENV: &str = "DESCANT_REAL_CLAUDE_TOKEN_FILE";
 
 /// The model the workers run, at the low reasoning effort the home's `config.toml` sets: the
 /// tests are of Descant, not of the answers.
-const MODEL: &str = "gpt-6-luna";
+const MODEL: &str = "gpt-5.6-luna";
 
 /// How long a real turn may take.
 const TURN_WAIT: Duration = Duration::from_secs(240);

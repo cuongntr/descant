@@ -38,9 +38,9 @@ const CLAUDE_ENV: &str = "DESCANT_REAL_CLAUDE_TOKEN_FILE";
 
 /// Each agent's cheapest model: the journeys are of Descant, not of the answers.
 const AGENTS: [(&str, &str); 3] = [
-    ("pi", "openai/gpt-6-luna:low"),
+    ("pi", "openai-codex/gpt-5.6-luna:low"),
     ("claude-code", "haiku"),
-    ("codex", "gpt-6-luna"),
+    ("codex", "gpt-5.6-luna"),
 ];
 
 /// How long a journey's mail may take to settle.

@@ -78,8 +78,8 @@ impl Agent {
     fn model(self) -> &'static str {
         match self {
             Self::ClaudeCode => "haiku",
-            Self::Codex => "gpt-6-luna",
-            Self::Pi => "openai/gpt-6-luna:low",
+            Self::Codex => "gpt-5.6-luna",
+            Self::Pi => "openai-codex/gpt-5.6-luna:low",
         }
     }
 

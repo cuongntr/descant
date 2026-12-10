@@ -36,7 +36,7 @@ const CLAUDE_TOKEN_ENV: &str = "DESCANT_REAL_CLAUDE_TOKEN_FILE";
 
 /// The model the workers run, at a low thinking level: the tests are of Descant, not of the
 /// answers.
-const MODEL: &str = "openai/gpt-6-luna:low";
+const MODEL: &str = "openai-codex/gpt-5.6-luna:low";
 
 /// How long a real turn may take.
 const TURN_WAIT: Duration = Duration::from_secs(240);
