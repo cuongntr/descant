@@ -449,32 +449,38 @@ fn add_server(doc: &mut DocumentMut, ours: &Ours, path: &Path) -> Result<(), Str
 /// Takes `[mcp_servers.descant]` out of `doc`, with `mcp_servers` when that leaves it empty and
 /// the file had none before setup.
 ///
-/// Comments above the server's header are the Human's, not the server's: they move to the table
-/// that came next in the file, or to the file's end.
+/// Every comment in what is taken out, above its header, beside its keys or within its values,
+/// is the Human's, not the server's: it moves, one line each, to the table that came next in the
+/// file, or to the file's end.
 fn take_out_server(doc: &mut DocumentMut, had_servers: bool) {
-    let mut kept: Option<(String, isize)> = None;
+    let mut comments = String::new();
+    // Where the server was: its header's place, else its table's, else before every table.
+    let mut at = -1;
     let emptied = match doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut) {
         Some(servers) => {
-            if let Some(Item::Table(server)) = servers.remove("descant") {
-                kept = comments_above(&server);
+            if let Some((key, item)) = servers.get_key_value("descant") {
+                comments_of(Some(key), item, &mut comments);
+                at = position(item).unwrap_or(at);
             }
+            servers.remove("descant");
             servers.is_empty()
         }
         None => false,
     };
-    if emptied
-        && !had_servers
-        && let Some(Item::Table(servers)) = doc.remove("mcp_servers")
-        && let Some((above, at)) = comments_above(&servers)
-    {
-        kept = Some(match kept {
-            Some((under, _)) => (above + &under, at),
-            None => (above, at),
-        });
+    if let Some(servers) = doc.get("mcp_servers") {
+        at = position(servers).map_or(at, |p| at.max(p));
     }
-    let Some((comments, at)) = kept else {
+    if emptied && !had_servers {
+        if let Some((key, item)) = doc.get_key_value("mcp_servers") {
+            let mut above = String::new();
+            comments_of(Some(key), item, &mut above);
+            comments.insert_str(0, &above);
+        }
+        doc.remove("mcp_servers");
+    }
+    if comments.is_empty() {
         return;
-    };
+    }
     let mut next = None;
     visit_tables(doc.as_table_mut(), &mut |table| {
         if let Some(p) = table.position().filter(|&p| p > at) {
@@ -497,12 +503,70 @@ fn take_out_server(doc: &mut DocumentMut, had_servers: bool) {
     }
 }
 
-/// The comments written above `table`'s header, with its place in the file.
-fn comments_above(table: &Table) -> Option<(String, isize)> {
-    let prefix = raw(table.decor().prefix());
-    prefix
-        .contains('#')
-        .then(|| (prefix, table.position().unwrap_or(isize::MAX)))
+/// The place of `item`'s header in its file, if it is a table with one.
+fn position(item: &Item) -> Option<isize> {
+    item.as_table().and_then(Table::position)
+}
+
+/// Adds to `out` every comment of `item`, named by `key`, one line each.
+fn comments_of(key: Option<&toml_edit::Key>, item: &Item, out: &mut String) {
+    if let Some(key) = key {
+        decor_comments(key.leaf_decor(), out);
+        decor_comments(key.dotted_decor(), out);
+    }
+    match item {
+        Item::Table(table) => {
+            decor_comments(table.decor(), out);
+            for (name, _) in table {
+                if let Some((key, item)) = table.get_key_value(name) {
+                    comments_of(Some(key), item, out);
+                }
+            }
+        }
+        Item::ArrayOfTables(tables) => {
+            for table in tables {
+                comments_of(None, &Item::Table(table.clone()), out);
+            }
+        }
+        Item::Value(value) => value_comments(value, out),
+        Item::None => {}
+    }
+}
+
+fn value_comments(value: &toml_edit::Value, out: &mut String) {
+    decor_comments(value.decor(), out);
+    match value {
+        toml_edit::Value::Array(array) => {
+            for element in array {
+                value_comments(element, out);
+            }
+            raw_comments(array.trailing().as_str(), out);
+        }
+        toml_edit::Value::InlineTable(table) => {
+            for (name, _) in table {
+                if let Some((key, item)) = table.get_key_value(name) {
+                    comments_of(Some(key), item, out);
+                }
+            }
+            raw_comments(table.trailing().as_str(), out);
+        }
+        _ => {}
+    }
+}
+
+fn decor_comments(decor: &toml_edit::Decor, out: &mut String) {
+    raw_comments(decor.prefix().and_then(toml_edit::RawString::as_str), out);
+    raw_comments(decor.suffix().and_then(toml_edit::RawString::as_str), out);
+}
+
+/// Adds each comment in `raw`, the whitespace and comments between a file's items, as a line.
+fn raw_comments(raw: Option<&str>, out: &mut String) {
+    for line in raw.unwrap_or("").lines() {
+        if let Some(at) = line.find('#') {
+            out.push_str(line[at..].trim_end());
+            out.push('\n');
+        }
+    }
 }
 
 fn raw(text: Option<&toml_edit::RawString>) -> String {
@@ -593,15 +657,28 @@ mod tests {
                     [tui]\nx = 1\n";
         let mut doc: DocumentMut = text.parse().unwrap();
         take_out_server(&mut doc, false);
-        assert_eq!(
-            doc.to_string(),
-            "model = \"o3\"\n\n# mine\n\n[tui]\nx = 1\n"
-        );
+        assert_eq!(doc.to_string(), "model = \"o3\"\n# mine\n\n[tui]\nx = 1\n");
         let mut doc: DocumentMut = "# mine\n[mcp_servers.descant]\ncommand = \"d\"\n"
             .parse()
             .unwrap();
         take_out_server(&mut doc, false);
         assert_eq!(doc.to_string(), "# mine\n");
+    }
+
+    #[test]
+    fn comments_on_the_servers_header_keys_and_values_stay_in_the_file() {
+        let text = "[mcp_servers.descant] # header\n# above command\ncommand = \"d\" # beside\n\
+                    args = [\"mcp\", # in args\n  \"--attended\"]\n\n[tui]\nx = 1\n";
+        let mut doc: DocumentMut = text.parse().unwrap();
+        take_out_server(&mut doc, false);
+        assert_eq!(
+            doc.to_string(),
+            "# header\n# above command\n# beside\n# in args\n\n[tui]\nx = 1\n"
+        );
+        let text = "[mcp_servers]\ndescant = { command = \"d\" } # inline\nother = 1\n";
+        let mut doc: DocumentMut = text.parse().unwrap();
+        take_out_server(&mut doc, true);
+        assert_eq!(doc.to_string(), "[mcp_servers]\nother = 1\n# inline\n");
     }
 
     #[test]
