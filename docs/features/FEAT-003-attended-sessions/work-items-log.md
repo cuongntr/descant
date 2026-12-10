@@ -492,3 +492,21 @@ FINDINGS:
   2. crates/attended/src/setup.rs:1125 — a file absent before setup was reported as differing in "the whole file" rather than the keys added since (AC-003). Fix: an absent file compares as one with no keys; same test (lists `tui`); without_a_configuration_directory_setup_uses_the_home now expects `mcpServers`, `numStartups`.
 VERIFIED: full — cargo xtask verify — pass at tree 326a265570ca0b8f738c2d46e2be2a8244e1e590
 ```
+
+```text
+ITEM: FEAT-003/WP-009
+RESULT: SEND BACK (independent check, round 3, Codex) — cause: code-error — taken to the owner, who chose to fix it in the package
+COMMIT: 228895a
+FINDINGS:
+  1. crates/attended/src/setup/codex.rs:458 — removal kept only the comments above the server's header; one written since on the header or beside its keys was lost with the table (INV-008). Fix (a191d4c): every comment in what removal takes out, the header's, the keys' and the values' (arrays and inline tables included), moves one line each to the next table or the file's end; test comments_on_the_servers_header_keys_and_values_stay_in_the_file.
+VERIFIED: full — cargo xtask verify — pass at tree 67de76dc233c6c0c2f919160180b105be8517a46
+```
+
+```text
+ITEM: FEAT-003/WP-009
+RESULT: DONE — accepted
+COMMIT: a191d4c
+VERIFIED: full — cargo xtask verify — pass at tree 67de76dc233c6c0c2f919160180b105be8517a46; the real Codex test passed at 17d94da and the fixes since touch only setup's file editing, which it does not reach beyond what the cli setup tests cover
+ACCEPTANCE: as in the evidence of 17d94da, with the three rounds' findings fixed and their tests passing
+CHECK: three Codex rounds; round 3 fixed by the owner's choice
+```
