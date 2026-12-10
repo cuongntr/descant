@@ -446,3 +446,39 @@ DECISIONS: protocol 4 from this package (`codex_program` on a session's call); t
 NOT DONE: none
 RISK ACCEPTED: none
 ```
+
+```text
+ITEM: FEAT-003/WP-009
+RESULT: ready for the independent check (risk data, contract)
+COMMIT: 17d94da
+TREE: eb8e2946babf0a4779c0ac938899e91525c679bb
+VERIFIED: full — cargo xtask verify — pass on this tree; real — DESCANT_REAL_CODEX_HOME cargo test -p descant-daemon --test real_codex with_setup_applied — pass (the Human's ~/.codex/config.toml unchanged, sha256 0772345e3306 before and after)
+ACCEPTANCE:
+  AC-003 and AC-012 for Codex, including a removal that lists the keys Codex rewrote itself ([tui]) — pass — cli tests/setup.rs codex_is_listed_set_up_once_and_put_back_with_its_own_rewrites_listed (listing changes nothing; set up once, twice changes nothing; removal puts hooks.json back byte for byte and lists `tui` for config.toml); codex_files_absent_before_setup_are_absent_after_removal
+           seen failing: n/a, new
+  the interruption cases of WP-006 for Codex's two files — pass — codex_setup_and_removal_stopped_at_any_point_finish_when_run_again (six crash points)
+           seen failing: n/a, new
+  the refusal cases — pass — an_entry_not_of_this_descant_makes_setup_refuse_codex_alone (a foreign `descant` server, a hook for another state directory: Codex unchanged, Claude Code set up, the run fails); attended unit tests a_server_with_more_or_other_keys_is_not_ours, the_server_added_is_ours_and_taken_out_leaves_the_file_as_it_was
+           seen failing: n/a, new
+  the changed-file cases — pass — a_codex_file_written_while_setup_runs_is_refused (hooks.json and config.toml; the agent's write kept; run again finishes)
+           seen failing: n/a, new
+  a Codex worker started with setup applied passes its start checks and runs none of Descant's attended hooks (INV-008) — pass — daemon tests/real_codex.rs a_real_codex_worker_with_setup_applied_passes_its_checks_and_runs_no_hook (real Codex: the mail acknowledged, no sentinel mark, no session registered; removal puts hooks.json back and takes the server out); agents codex the_launch_disables_the_humans_servers_and_names_descants (unchanged)
+           seen failing: n/a, new
+  AC-008's Codex statement — pass — the listing test checks the `--dangerously-bypass-hook-trust` statement; setup_warns_while_codex_runs
+           seen failing: n/a, new
+OUTSIDE THE PACKAGE: cli tests/setup.rs World runs setup with PATH = the stand-ins and /usr/bin:/bin, CODEX_HOME removed unless the test has Codex, so the Human's own `codex` is never found
+DECISIONS: Codex is found on PATH or by its home's folder; config.toml is edited with toml_edit, keeping the Human's layout and comments; a `descant` server is Descant's only with no key but command, args and default_tools_approval_mode; an agent refused is skipped, the others set up, and the run then fails naming it; the warning while an agent runs is given only for agents set up or taken out; the hook-trust statement adds "or after you trust each of them when Codex asks", which the spike observed
+NOT DONE: `health` reporting a partial setup (WP-012)
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-003/WP-009
+RESULT: SEND BACK (independent check, round 1, Codex) — cause: code-error
+COMMIT: 17d94da
+FINDINGS:
+  1. crates/attended/src/setup/codex.rs:379 — an inline `mcp_servers` table failed setup after hooks.json was written. Fix (eb6e94d): both files' new text made in the plan, before either is written; test a_config_setup_cannot_change_refuses_codex_with_nothing_written.
+  2. codex.rs:353 — a `descant` server without `default_tools_approval_mode = "approve"` was taken as setup's. Fix: setup's only with it and no other key; naming this Descant otherwise, setup refuses and removal takes it out; test this_descants_server_not_as_setup_writes_it_refuses_codex.
+  3. setup.rs:689 — hook ownership ignored `type` and other keys. Fix: a hook of Descant's has `type = "command"`; Codex's has no other key, and removal leaves one with more; test a_codex_hook_with_more_than_setup_writes_is_left_to_the_human.
+  4. codex.rs:335 — removal restored the backup when only TOML values matched, losing the Human's later comments. Fix: the backup is put back only when the file is byte for byte as setup left it; test removal_keeps_what_the_human_wrote_in_codexs_config_since_setup.
+```
