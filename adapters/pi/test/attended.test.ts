@@ -359,7 +359,7 @@ test("an event the extension cannot read is reported, the session carries on, an
 
   const health = spawnSync(bin!, ["health"], {
     cwd: dir,
-    env: { ...process.env, DESCANT_STATE_DIR: state, PATH: "/usr/bin:/bin" },
+    env: { ...process.env, DESCANT_STATE_DIR: state, PATH: "/usr/bin:/bin", CLAUDE_CONFIG_DIR: "", CODEX_HOME: "" },
     encoding: "utf8",
   });
   assert.notEqual(health.status, 0, health.stdout);
