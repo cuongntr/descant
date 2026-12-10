@@ -353,7 +353,9 @@ impl CodexRemoval {
             take_out_server(&mut doc, had_servers);
             let read = self.config.bytes.as_deref();
             match (&backup, &before) {
-                (Backup::Absent, _) if doc.as_table().is_empty() => {
+                // Absent before setup and as setup made it: taken away. Anything written since,
+                // a comment included, keeps the file.
+                (Backup::Absent, _) if read == as_set_up(&DocumentMut::new(), ours).as_deref() => {
                     remove_checked(&self.home.config, read)?;
                 }
                 // As setup left it, nothing of the Human's written since: put back byte for byte.
@@ -446,16 +448,85 @@ fn add_server(doc: &mut DocumentMut, ours: &Ours, path: &Path) -> Result<(), Str
 
 /// Takes `[mcp_servers.descant]` out of `doc`, with `mcp_servers` when that leaves it empty and
 /// the file had none before setup.
+///
+/// Comments above the server's header are the Human's, not the server's: they move to the table
+/// that came next in the file, or to the file's end.
 fn take_out_server(doc: &mut DocumentMut, had_servers: bool) {
+    let mut kept: Option<(String, isize)> = None;
     let emptied = match doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut) {
         Some(servers) => {
-            servers.remove("descant");
+            if let Some(Item::Table(server)) = servers.remove("descant") {
+                kept = comments_above(&server);
+            }
             servers.is_empty()
         }
         None => false,
     };
-    if emptied && !had_servers {
-        doc.remove("mcp_servers");
+    if emptied
+        && !had_servers
+        && let Some(Item::Table(servers)) = doc.remove("mcp_servers")
+        && let Some((above, at)) = comments_above(&servers)
+    {
+        kept = Some(match kept {
+            Some((under, _)) => (above + &under, at),
+            None => (above, at),
+        });
+    }
+    let Some((comments, at)) = kept else {
+        return;
+    };
+    let mut next = None;
+    visit_tables(doc.as_table_mut(), &mut |table| {
+        if let Some(p) = table.position().filter(|&p| p > at) {
+            next = Some(next.map_or(p, |n: isize| n.min(p)));
+        }
+    });
+    let mut placed = false;
+    if let Some(next) = next {
+        visit_tables(doc.as_table_mut(), &mut |table| {
+            if !placed && table.position() == Some(next) {
+                let prefix = raw(table.decor().prefix());
+                table.decor_mut().set_prefix(comments.clone() + &prefix);
+                placed = true;
+            }
+        });
+    }
+    if !placed {
+        let trailing = raw(Some(doc.trailing()));
+        doc.set_trailing(comments + &trailing);
+    }
+}
+
+/// The comments written above `table`'s header, with its place in the file.
+fn comments_above(table: &Table) -> Option<(String, isize)> {
+    let prefix = raw(table.decor().prefix());
+    prefix
+        .contains('#')
+        .then(|| (prefix, table.position().unwrap_or(isize::MAX)))
+}
+
+fn raw(text: Option<&toml_edit::RawString>) -> String {
+    text.and_then(toml_edit::RawString::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Calls `f` on every table under `table`, those in arrays of tables included.
+fn visit_tables(table: &mut Table, f: &mut impl FnMut(&mut Table)) {
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(child) => {
+                f(child);
+                visit_tables(child, f);
+            }
+            Item::ArrayOfTables(array) => {
+                for child in array.iter_mut() {
+                    f(child);
+                    visit_tables(child, f);
+                }
+            }
+            Item::None | Item::Value(_) => {}
+        }
     }
 }
 
@@ -514,6 +585,23 @@ mod tests {
             descant: "/opt/my tools/descant".into(),
             state: "/home/u/state".into(),
         }
+    }
+
+    #[test]
+    fn comments_above_the_server_stay_in_the_file() {
+        let text = "model = \"o3\"\n\n# mine\n[mcp_servers.descant]\ncommand = \"descant\"\n\n\
+                    [tui]\nx = 1\n";
+        let mut doc: DocumentMut = text.parse().unwrap();
+        take_out_server(&mut doc, false);
+        assert_eq!(
+            doc.to_string(),
+            "model = \"o3\"\n\n# mine\n\n[tui]\nx = 1\n"
+        );
+        let mut doc: DocumentMut = "# mine\n[mcp_servers.descant]\ncommand = \"d\"\n"
+            .parse()
+            .unwrap();
+        take_out_server(&mut doc, false);
+        assert_eq!(doc.to_string(), "# mine\n");
     }
 
     #[test]

@@ -1099,16 +1099,17 @@ fn differences(s: &mut Setup<'_>, file: &Path, name: &str, format: Format) -> Re
     let before = match Backup::read(&s.state, name)? {
         // Never changed by setup: nothing to compare.
         Backup::None => return Ok(()),
-        Backup::Absent => None,
-        Backup::Bytes(bytes) => Some(format.parse(&bytes).unwrap_or(Value::Null)),
+        // An absent file compares as one with no keys, so what came since is named key by key.
+        Backup::Absent => json!({}),
+        Backup::Bytes(bytes) => format.parse(&bytes).unwrap_or(Value::Null),
     };
     let after = match fs::read(file) {
-        Ok(bytes) => Some(format.parse(&bytes).unwrap_or(Value::Null)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Ok(bytes) => format.parse(&bytes).unwrap_or(Value::Null),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
         Err(e) => return Err(format!("reading {}: {e}", file.display())),
     };
     let mut keys = Vec::new();
-    diff("", before.as_ref(), after.as_ref(), &mut keys);
+    diff("", Some(&before), Some(&after), &mut keys);
     if keys.is_empty() {
         say!(s, "  {}: as it was before setup", file.display())
     } else {

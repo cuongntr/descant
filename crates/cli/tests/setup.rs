@@ -397,7 +397,7 @@ fn without_a_configuration_directory_setup_uses_the_home() {
         json!({"numStartups": 2, "mcpServers": {}})
     );
     assert!(
-        removed.contains("differs from its backup in the whole file"),
+        removed.contains("differs from its backup in `mcpServers`, `numStartups`"),
         "{removed}"
     );
 }
@@ -1180,6 +1180,39 @@ fn codex_files_absent_before_setup_are_absent_after_removal() {
     assert_eq!(world.codex_descant_hooks().len(), 5);
     world.ok(&["setup", "--remove", "--yes"]);
     assert_eq!(world.codex_snapshot(), (None, None));
+}
+
+/// A `config.toml` absent before setup and written in since keeps what was written, a comment
+/// included, and removal names the keys Codex added rather than the whole file.
+#[test]
+fn a_codex_config_absent_before_setup_keeps_what_was_written_since() {
+    let mut world = World::new();
+    let codex = world.dir.path().join("codex-home");
+    std::fs::create_dir(&codex).unwrap();
+    world.codex = Some(codex);
+    world.ok(&["setup", "--yes"]);
+    let mut text = std::fs::read_to_string(world.codex_config_path()).unwrap();
+    text.insert_str(0, "# mine\n");
+    std::fs::write(world.codex_config_path(), &text).unwrap();
+    world.ok(&["setup", "--remove", "--yes"]);
+    let after = std::fs::read_to_string(world.codex_config_path()).unwrap();
+    assert!(after.contains("# mine"), "{after}");
+    assert!(!after.contains("descant"), "{after}");
+
+    world.ok(&["setup", "--yes"]);
+    let mut text = std::fs::read_to_string(world.codex_config_path()).unwrap();
+    text.push_str("\n[tui]\nnotifications = true\n");
+    std::fs::write(world.codex_config_path(), &text).unwrap();
+    let removed = world.ok(&["setup", "--remove", "--yes"]);
+    assert!(
+        removed.contains(&format!(
+            "{}: differs from its backup in `tui`",
+            world.codex_config_path().display()
+        )),
+        "{removed}"
+    );
+    let after = std::fs::read_to_string(world.codex_config_path()).unwrap();
+    assert!(after.contains("[tui]"), "{after}");
 }
 
 /// Setup and removal stopped at each of Codex's steps, and run again, finish the work.
