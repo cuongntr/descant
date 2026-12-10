@@ -549,3 +549,12 @@ FINDINGS:
   1. adapters/pi/src/attended.ts:268 — a run settled not aborted was completed unless its last stop was `error`, so one cut off at `length` acknowledged its batch (design "Turns of an attended session", INV-001). Fix (feebb56): completed only after a last stop of `stop`; the test runs aborted, `error`, `length` and no stop, each giving the batch again.
 VERIFIED: full — cargo xtask verify — pass at tree 8a347038692eca5be245c6fdbed5f75a8f2c1e80
 ```
+
+```text
+ITEM: FEAT-003/WP-010
+RESULT: DONE — accepted
+COMMIT: feebb56
+VERIFIED: full — cargo xtask verify — pass at tree 8a347038692eca5be245c6fdbed5f75a8f2c1e80
+ACCEPTANCE: as in the evidence of aa51ebc, with round 1's finding fixed and its tests passing
+CHECK: two Codex rounds; round 2 PASS
+```
