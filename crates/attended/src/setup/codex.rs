@@ -110,13 +110,18 @@ fn parse_toml(bytes: &[u8]) -> Result<DocumentMut, String> {
         .map_err(|e| e.to_string())
 }
 
-/// What setup will do for Codex.
+/// What setup will do for Codex: each file's new text made before either is written, so a
+/// file setup cannot change refuses Codex with nothing written.
 pub(super) struct CodexPlan {
     pub(super) home: CodexHome,
     hooks: Read,
     config: ReadToml,
     missing: Vec<&'static str>,
     server_missing: bool,
+    /// `hooks.json` with the missing entries added, when some are.
+    new_hooks: Option<Value>,
+    /// `config.toml` with the server added, when it is missing.
+    new_config: Option<String>,
 }
 
 impl CodexPlan {
@@ -152,23 +157,49 @@ impl CodexPlan {
         if let Some(server) = server
             && !is_ours(ours, server)
         {
+            let why = if names_ours(ours, server) {
+                "is this Descant's but not as setup writes it (`default_tools_approval_mode = \
+                 \"approve\"` and no other key)"
+            } else {
+                "is not this Descant's"
+            };
             return Err(format!(
-                "Codex: an MCP server `descant` is there in {} and is not this Descant's ({}); \
-                 setup changes nothing for Codex",
+                "Codex: an MCP server `descant` is there in {} and {why} ({}); setup changes \
+                 nothing for Codex",
                 home.config.display(),
-                server.to_string().trim()
+                server.to_string().trim().replace('\n', "; ")
             ));
         }
-        let missing = CODEX_HOOKS
+        let missing: Vec<&str> = CODEX_HOOKS
             .into_iter()
             .filter(|event| !found.iter().any(|found| found == event))
             .collect();
+        let new_hooks = if missing.is_empty() {
+            None
+        } else {
+            let mut value = hooks.value.clone().unwrap_or_else(|| json!({}));
+            for event in &missing {
+                let command = ours.hook_command(CODEX, event, false);
+                add_hook(&mut value, HOOKS_FILE, event, &command, false)
+                    .map_err(|e| format!("Codex: {e}; setup changes nothing for Codex"))?;
+            }
+            Some(value)
+        };
+        let new_config = if server.is_none() {
+            let mut doc = config.doc.clone().unwrap_or_default();
+            add_server(&mut doc, ours, &home.config)?;
+            Some(doc.to_string())
+        } else {
+            None
+        };
         Ok(Self {
             server_missing: server.is_none(),
             home,
             hooks,
             config,
             missing,
+            new_hooks,
+            new_config,
         })
     }
 
@@ -207,25 +238,18 @@ impl CodexPlan {
 
     /// Backs each file up once, then adds what is missing, each file through a new file renamed
     /// into place unless Codex wrote it meanwhile.
-    pub(super) fn apply(&self, s: &Setup<'_>, ours: &Ours) -> Result<(), String> {
+    pub(super) fn apply(&self, s: &Setup<'_>) -> Result<(), String> {
         backup_once(&s.state, &self.home.hooks, HOOKS_BACKUP)?;
         crash_point("setup-backup-codex-hooks");
-        if !self.missing.is_empty() {
-            let mut value = self.hooks.value.clone().unwrap_or_else(|| json!({}));
-            for event in &self.missing {
-                let command = ours.hook_command(CODEX, event, false);
-                add_hook(&mut value, HOOKS_FILE, event, &command, false)?;
-            }
-            write_checked(&self.home.hooks, self.hooks.bytes.as_deref(), &value)?;
+        if let Some(value) = &self.new_hooks {
+            write_checked(&self.home.hooks, self.hooks.bytes.as_deref(), value)?;
             crash_point("setup-codex-hooks");
         }
         backup_once(&s.state, &self.home.config, CONFIG_BACKUP)?;
         crash_point("setup-backup-codex-config");
-        if self.server_missing {
-            let mut doc = self.config.doc.clone().unwrap_or_default();
-            add_server(&mut doc, ours, &self.home.config)?;
+        if let Some(text) = &self.new_config {
             let read = self.config.bytes.as_deref();
-            write_bytes_checked(&self.home.config, read, doc.to_string().as_bytes())?;
+            write_bytes_checked(&self.home.config, read, text.as_bytes())?;
             crash_point("setup-codex-config");
         }
         Ok(())
@@ -248,13 +272,13 @@ impl CodexRemoval {
         let config = read_toml(&home.config)?;
         let found = entries(CODEX, hooks.value.as_ref())
             .into_iter()
-            .filter(|entry| entry.state == ours.state)
+            .filter(|entry| entry.state == ours.state && entry.fits)
             .collect();
         let server = config
             .doc
             .as_ref()
             .and_then(server_of)
-            .filter(|server| is_ours(ours, server))
+            .filter(|server| names_ours(ours, server))
             .map(|server| server.to_string().trim().to_owned());
         Ok(Self {
             home,
@@ -332,7 +356,10 @@ impl CodexRemoval {
                 (Backup::Absent, _) if doc.as_table().is_empty() => {
                     remove_checked(&self.home.config, read)?;
                 }
-                (Backup::Bytes(bytes), Some(before)) if toml_json(before) == toml_json(&doc) => {
+                // As setup left it, nothing of the Human's written since: put back byte for byte.
+                (Backup::Bytes(bytes), Some(before))
+                    if read == as_set_up(before, ours).as_deref() =>
+                {
                     write_bytes_checked(&self.home.config, read, bytes)?;
                 }
                 _ => write_bytes_checked(&self.home.config, read, doc.to_string().as_bytes())?,
@@ -348,9 +375,9 @@ fn server_of(doc: &DocumentMut) -> Option<&Item> {
     doc.get("mcp_servers")?.get("descant")
 }
 
-/// Whether `server` is this Descant's, as setup writes it: a `descant` binary with the
-/// arguments `mcp --attended --state-dir <this>`, and no key but setup's.
-fn is_ours(ours: &Ours, server: &Item) -> bool {
+/// Whether `server` names this Descant: a `descant` binary with the arguments `mcp --attended
+/// --state-dir <this>`. Removal takes out such a server, whatever else it holds.
+fn names_ours(ours: &Ours, server: &Item) -> bool {
     let Some(table) = server.as_table_like() else {
         return false;
     };
@@ -363,9 +390,28 @@ fn is_ours(ours: &Ours, server: &Item) -> bool {
         .and_then(Item::as_array)
         .and_then(|args| args.iter().map(toml_edit::Value::as_str).collect());
     let expected = ["mcp", "--attended", "--state-dir", ours.state.as_str()];
-    command
-        && args.is_some_and(|args| args == expected)
+    command && args.is_some_and(|args| args == expected)
+}
+
+/// Whether `server` is this Descant's as setup writes it: [`names_ours`], its tools approved,
+/// and no key but setup's.
+fn is_ours(ours: &Ours, server: &Item) -> bool {
+    let Some(table) = server.as_table_like() else {
+        return false;
+    };
+    names_ours(ours, server)
+        && table
+            .get("default_tools_approval_mode")
+            .and_then(Item::as_str)
+            == Some("approve")
         && table.iter().all(|(key, _)| SERVER_KEYS.contains(&key))
+}
+
+/// The bytes setup writes to `config.toml` given `before`, the file as backed up.
+fn as_set_up(before: &DocumentMut, ours: &Ours) -> Option<Vec<u8>> {
+    let mut doc = before.clone();
+    add_server(&mut doc, ours, Path::new("config.toml")).ok()?;
+    Some(doc.to_string().into_bytes())
 }
 
 /// Adds `[mcp_servers.descant]` to `doc`, the file at `path`.
@@ -506,9 +552,12 @@ mod tests {
             let doc: DocumentMut = text.parse().unwrap();
             is_ours(&ours(), server_of(&doc).unwrap())
         };
-        assert!(server(base));
+        assert!(!server(base), "its tools not approved");
         assert!(server(&format!(
             "{base}default_tools_approval_mode = \"approve\"\n"
+        )));
+        assert!(!server(&format!(
+            "{base}default_tools_approval_mode = \"prompt\"\n"
         )));
         assert!(!server(&format!("{base}enabled = false\n")));
         assert!(!server(&base.replace("/home/u/state", "/elsewhere")));

@@ -216,7 +216,7 @@ fn setup_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         )?;
     }
     if let Some(plan) = &codex {
-        plan.apply(s, &ours)?;
+        plan.apply(s)?;
         say!(
             s,
             "Set up. Codex sessions started from now on with `--dangerously-bypass-hook-trust` \
@@ -705,8 +705,18 @@ fn entry(agent: &str, event: &str, hook: &Value) -> Option<Entry> {
     if flag != "--state-dir" {
         return None;
     }
+    // A hook of Descant's runs a command; any other type is not one, whatever it names.
+    if hook.get("type").and_then(Value::as_str) != Some("command") {
+        return None;
+    }
     let on = |key: &str| hook.get(key).and_then(Value::as_bool).unwrap_or(false);
-    let fits = if wait {
+    let only_setups = hook
+        .as_object()
+        .is_some_and(|keys| keys.keys().all(|key| key == "type" || key == "command"));
+    let fits = if agent != CLAUDE_CODE {
+        // Codex's: as setup writes it, the type and the command alone.
+        !wait && only_setups
+    } else if wait {
         agent == CLAUDE_CODE && event == "Stop" && on("async") && on("asyncRewake")
     } else {
         !on("async") && !on("asyncRewake")
@@ -811,7 +821,11 @@ fn take_out_hooks(agent: &str, settings: &mut Value, ours: &Ours, backup: Option
                 return true;
             };
             let had = list.len();
-            list.retain(|hook| entry(agent, event, hook).is_none_or(|e| e.state != ours.state));
+            // Codex's entries only as setup writes them: one with more is the Human's.
+            list.retain(|hook| {
+                entry(agent, event, hook)
+                    .is_none_or(|e| e.state != ours.state || (agent != CLAUDE_CODE && !e.fits))
+            });
             had == list.len() || !list.is_empty() || !setups
         });
         if groups.is_empty() && before > 0 && !in_backup(&["hooks", event]) {

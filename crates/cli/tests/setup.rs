@@ -1296,3 +1296,98 @@ fn setup_warns_while_codex_runs() {
         "{listed}"
     );
 }
+
+/// A `config.toml` setup cannot add the server to, with `mcp_servers` an inline table, refuses
+/// Codex before either of its files is written.
+#[test]
+fn a_config_setup_cannot_change_refuses_codex_with_nothing_written() {
+    let world = World::with_codex();
+    std::fs::write(
+        world.codex_config_path(),
+        "model = \"o3\"\nmcp_servers = { other = { command = \"other\" } }\n",
+    )
+    .unwrap();
+    let before = world.codex_snapshot();
+    let out = world.run(&["setup", "--yes"], &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("setup changes nothing for Codex"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(world.codex_snapshot(), before);
+}
+
+/// This Descant's server not as setup writes it, its tools not approved, refuses Codex; removal
+/// takes it out all the same.
+#[test]
+fn this_descants_server_not_as_setup_writes_it_refuses_codex() {
+    let world = World::with_codex();
+    let server = format!(
+        "{CODEX_CONFIG}\n[mcp_servers.descant]\ncommand = \"{}\"\nargs = [\"mcp\", \"--attended\", \
+         \"--state-dir\", \"{}\"]\ndefault_tools_approval_mode = \"prompt\"\n",
+        env!("CARGO_BIN_EXE_descant"),
+        world.state()
+    );
+    std::fs::write(world.codex_config_path(), &server).unwrap();
+    let before = world.codex_snapshot();
+    let out = world.run(&["setup", "--yes"], &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("is this Descant's but not as setup writes it"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(world.codex_snapshot(), before);
+    world.ok(&["setup", "--remove", "--yes"]);
+    let config = world.codex_config();
+    assert!(config["mcp_servers"].get("descant").is_none(), "{config}");
+}
+
+/// A hook of the Human's running Descant's command with more than setup writes is not
+/// Descant's to take out; setup refuses Codex for it.
+#[test]
+fn a_codex_hook_with_more_than_setup_writes_is_left_to_the_human() {
+    let world = World::with_codex();
+    world.ok(&["setup", "--yes"]);
+    let mut hooks: Value =
+        serde_json::from_slice(&std::fs::read(world.codex_hooks_path()).unwrap()).unwrap();
+    let theirs = json!({"type": "command", "timeout": 5, "command": format!(
+        "{} hook codex Stop --state-dir {}", env!("CARGO_BIN_EXE_descant"), world.state())});
+    hooks["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"hooks": [theirs.clone()]}));
+    std::fs::write(world.codex_hooks_path(), hooks.to_string()).unwrap();
+    let out = world.run(&["setup", "--yes"], &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("is not as setup writes it"),
+        "{}",
+        stderr(&out)
+    );
+    world.ok(&["setup", "--remove", "--yes"]);
+    let hooks: Value =
+        serde_json::from_slice(&std::fs::read(world.codex_hooks_path()).unwrap()).unwrap();
+    let stop = hooks["hooks"]["Stop"].as_array().unwrap();
+    assert!(
+        stop.iter().any(|group| group["hooks"][0] == theirs),
+        "{hooks}"
+    );
+    let ours = hooks.to_string().matches(" hook codex ").count();
+    assert_eq!(ours, 1, "only the Human's is left: {hooks}");
+}
+
+/// A comment the Human writes in `config.toml` after setup is kept by removal.
+#[test]
+fn removal_keeps_what_the_human_wrote_in_codexs_config_since_setup() {
+    let world = World::with_codex();
+    world.ok(&["setup", "--yes"]);
+    let mut text = std::fs::read_to_string(world.codex_config_path()).unwrap();
+    text = text.replace("model = \"o3\"", "model = \"o3\" # since setup");
+    std::fs::write(world.codex_config_path(), &text).unwrap();
+    world.ok(&["setup", "--remove", "--yes"]);
+    let after = std::fs::read_to_string(world.codex_config_path()).unwrap();
+    assert!(after.contains("# since setup"), "{after}");
+    assert!(!after.contains("descant"), "{after}");
+}
