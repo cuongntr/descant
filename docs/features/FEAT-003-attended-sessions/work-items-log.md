@@ -540,3 +540,12 @@ DECISIONS: pi's `found` runs the hidden `descant pi-found` (stdin: the session a
 NOT DONE: removal leaves an `extensions/` directory setup created; `health` reporting a partial pi setup (WP-012); a real pi journey (WP-013)
 RISK ACCEPTED: none
 ```
+
+```text
+ITEM: FEAT-003/WP-010
+RESULT: SEND BACK (independent check, round 1, Codex) — cause: code-error
+COMMIT: aa51ebc
+FINDINGS:
+  1. adapters/pi/src/attended.ts:268 — a run settled not aborted was completed unless its last stop was `error`, so one cut off at `length` acknowledged its batch (design "Turns of an attended session", INV-001). Fix (feebb56): completed only after a last stop of `stop`; the test runs aborted, `error`, `length` and no stop, each giving the batch again.
+VERIFIED: full — cargo xtask verify — pass at tree 8a347038692eca5be245c6fdbed5f75a8f2c1e80
+```
