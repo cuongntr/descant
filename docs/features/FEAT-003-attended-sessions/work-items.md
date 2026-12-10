@@ -18,7 +18,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-006 | done | done — d56b34a — full verification pass at tree e873214d1091bb4ee073954a5941f9f3d21f8bb0 — check: three Codex rounds, round 3 fixed by the owner's choice |
 | WP-007 | done | done — 0f36f2e — full verification and the real test pass at tree 559a39a03d1efde9f12727e56cbfbd80d749a275 — check: not required (integration) |
 | WP-008 | done | commit 63cf45f; cargo xtask verify pass; Codex check 3 rounds |
-| WP-009 | todo |  |
+| WP-009 | doing |  |
 | WP-010 | todo |  |
 | WP-012 | todo |  |
 | WP-013 | todo |  |

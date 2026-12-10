@@ -73,6 +73,8 @@ struct World {
     home: Home,
     dir: tempfile::TempDir,
     config: Option<PathBuf>,
+    /// `CODEX_HOME`, when the test has Codex.
+    codex: Option<PathBuf>,
 }
 
 impl World {
@@ -92,7 +94,17 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("home")).unwrap();
         let config = config_dir.then(|| dir.path().join("claude-config"));
-        Self { home, dir, config }
+        Self {
+            home,
+            dir,
+            config,
+            codex: None,
+        }
+    }
+
+    /// The stand-ins' folder, then the system's.
+    fn path(&self) -> String {
+        format!("{}:/usr/bin:/bin", self.home.bin.display())
     }
 
     fn user_home(&self) -> PathBuf {
@@ -131,12 +143,14 @@ impl World {
             .args(args)
             .env("DESCANT_STATE_DIR", &self.home.state)
             .env("DESCANT_CONFIG_DIR", &self.home.bin)
-            .env("PATH", self.home.path())
+            // Only the stand-ins and the system's programs: not the Human's own `codex`.
+            .env("PATH", self.path())
             .env("HOME", self.user_home())
             .env_remove("DESCANT_CRASH_AFTER")
             .env_remove("DESCANT_AGENT_WRITES")
             .env_remove("DESCANT_LISTING_HOLD")
             .env_remove("DESCANT_AGENT_SETS_SERVER")
+            .env_remove("CODEX_HOME")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -144,6 +158,9 @@ impl World {
             Some(config) => command.env("CLAUDE_CONFIG_DIR", config),
             None => command.env_remove("CLAUDE_CONFIG_DIR"),
         };
+        if let Some(codex) = &self.codex {
+            command.env("CODEX_HOME", codex);
+        }
         command
     }
 
@@ -918,4 +935,364 @@ fn a_whole_listing_overtaken_by_a_first_setup_is_made_again() {
         assert!(!listed.contains("adds the"), "{listed}");
         assert!(!listed.contains("no hook entry of Descant's"), "{listed}");
     }
+}
+
+/// The Human's Codex `config.toml` before setup: their model, a server of their own, comments.
+const CODEX_CONFIG: &str =
+    "# mine\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\"\nargs = []\n";
+
+/// The Human's Codex `hooks.json` before setup: a hook of their own.
+const CODEX_HOOKS: &str = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"notify-send done\"}]}]}}\n";
+
+const CODEX_EVENTS: [&str; 5] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "Stop",
+    "Interrupt",
+    "SessionEnd",
+];
+
+impl World {
+    /// [`World::new`], and Codex with `CODEX_HOME` set, holding the Human's files.
+    fn with_codex() -> Self {
+        let mut world = Self::new();
+        let codex = world.dir.path().join("codex-home");
+        std::fs::create_dir(&codex).unwrap();
+        std::fs::write(codex.join("config.toml"), CODEX_CONFIG).unwrap();
+        std::fs::write(codex.join("hooks.json"), CODEX_HOOKS).unwrap();
+        world.codex = Some(codex);
+        world
+    }
+
+    fn codex_config_path(&self) -> PathBuf {
+        self.codex.as_ref().unwrap().join("config.toml")
+    }
+
+    fn codex_hooks_path(&self) -> PathBuf {
+        self.codex.as_ref().unwrap().join("hooks.json")
+    }
+
+    /// Codex's two files, byte for byte.
+    fn codex_snapshot(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        (
+            std::fs::read(self.codex_config_path()).ok(),
+            std::fs::read(self.codex_hooks_path()).ok(),
+        )
+    }
+
+    /// The hook commands of Descant's in Codex's `hooks.json`, by event.
+    fn codex_descant_hooks(&self) -> Vec<(String, String)> {
+        let hooks: Value =
+            serde_json::from_slice(&std::fs::read(self.codex_hooks_path()).unwrap()).unwrap();
+        let mut found = Vec::new();
+        for (event, groups) in hooks["hooks"].as_object().into_iter().flatten() {
+            for group in groups.as_array().unwrap() {
+                for hook in group["hooks"].as_array().unwrap() {
+                    let command = hook["command"].as_str().unwrap();
+                    if command.contains(" hook codex ") {
+                        assert_eq!(hook.as_object().unwrap().len(), 2, "{hook}");
+                        found.push((event.clone(), command.to_owned()));
+                    }
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Codex's `config.toml`, its keys and values.
+    fn codex_config(&self) -> toml_edit::DocumentMut {
+        std::fs::read_to_string(self.codex_config_path())
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    /// Setup's entries for Codex are all there, each once.
+    fn assert_codex_set_up(&self) {
+        let descant = env!("CARGO_BIN_EXE_descant");
+        let state = self.state();
+        let mut expected: Vec<(String, String)> = CODEX_EVENTS
+            .iter()
+            .map(|event| {
+                (
+                    (*event).to_owned(),
+                    format!("{descant} hook codex {event} --state-dir {state}"),
+                )
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(self.codex_descant_hooks(), expected);
+        let config = self.codex_config();
+        let server = config["mcp_servers"]["descant"].as_table().unwrap();
+        assert_eq!(server.len(), 3, "{server}");
+        assert_eq!(server["command"].as_str(), Some(descant));
+        let args: Vec<&str> = server["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        assert_eq!(args, ["mcp", "--attended", "--state-dir", state.as_str()]);
+        assert_eq!(
+            server["default_tools_approval_mode"].as_str(),
+            Some("approve")
+        );
+        assert_eq!(
+            config["mcp_servers"]["other"]["command"].as_str(),
+            Some("other")
+        );
+        assert_eq!(config["model"].as_str(), Some("o3"));
+    }
+
+    /// Removal left Codex's files as they were before setup.
+    fn assert_codex_removed(&self) {
+        assert_eq!(
+            self.codex_snapshot(),
+            (
+                Some(CODEX_CONFIG.as_bytes().to_vec()),
+                Some(CODEX_HOOKS.as_bytes().to_vec())
+            )
+        );
+    }
+}
+
+/// AC-003, AC-008 and AC-012 for Codex: listed and changed nothing without `--yes`, the hook
+/// trust stated; set up once, twice changing nothing; removal puts both files back and lists the
+/// keys Codex rewrote itself.
+#[test]
+fn codex_is_listed_set_up_once_and_put_back_with_its_own_rewrites_listed() {
+    let world = World::with_codex();
+    let before = world.codex_snapshot();
+    let listed = world.ok(&["setup"]);
+    assert_eq!(world.codex_snapshot(), before);
+    let descant = env!("CARGO_BIN_EXE_descant");
+    for said in [
+        "Codex:".to_owned(),
+        format!(
+            "{}: adds the hook entries",
+            world.codex_hooks_path().display()
+        ),
+        format!(
+            "Interrupt: {descant} hook codex Interrupt --state-dir {}",
+            world.state()
+        ),
+        format!(
+            "{}: adds the MCP server `descant`, its tools approved without asking: {descant} \
+             mcp --attended --state-dir {}",
+            world.codex_config_path().display(),
+            world.state()
+        ),
+        format!(
+            "backed up first, once, to {}",
+            world
+                .home
+                .state
+                .join("setup-backup/codex-config.toml")
+                .display()
+        ),
+        format!(
+            "- Setup installs code into Codex: hook entries in {}",
+            world.codex_hooks_path().display()
+        ),
+        "`codex --dangerously-bypass-hook-trust`, which lifts Codex's trust check for every hook \
+         of that session"
+            .to_owned(),
+    ] {
+        assert!(listed.contains(&said), "{said:?} not in:\n{listed}");
+    }
+
+    world.ok(&["setup", "--yes"]);
+    world.assert_set_up();
+    world.assert_codex_set_up();
+    // The Human's own lines are kept as they were.
+    let text = std::fs::read_to_string(world.codex_config_path()).unwrap();
+    assert!(text.starts_with(CODEX_CONFIG), "{text}");
+    let set_up = world.codex_snapshot();
+    let again = world.ok(&["setup", "--yes"]);
+    assert_eq!(world.codex_snapshot(), set_up);
+    assert!(
+        again.contains(&format!(
+            "{}: Descant's hook entries are there",
+            world.codex_hooks_path().display()
+        )),
+        "{again}"
+    );
+
+    // Codex writes its own settings while it runs.
+    let mut text = std::fs::read_to_string(world.codex_config_path()).unwrap();
+    text.push_str("\n[tui]\nnotifications = true\n");
+    std::fs::write(world.codex_config_path(), &text).unwrap();
+    let listed = world.ok(&["setup", "--remove"]);
+    assert!(
+        listed.contains(&format!(
+            "{}: takes out the MCP server `descant`",
+            world.codex_config_path().display()
+        )),
+        "{listed}"
+    );
+    assert!(
+        listed.contains(&format!(
+            "SessionEnd: {descant} hook codex SessionEnd --state-dir {}",
+            world.state()
+        )),
+        "{listed}"
+    );
+    let removed = world.ok(&["setup", "--remove", "--yes"]);
+    assert!(
+        removed.contains(&format!(
+            "{}: differs from its backup in `tui`",
+            world.codex_config_path().display()
+        )),
+        "{removed}"
+    );
+    assert!(
+        removed.contains(&format!(
+            "{}: as it was before setup",
+            world.codex_hooks_path().display()
+        )),
+        "{removed}"
+    );
+    assert_eq!(
+        std::fs::read(world.codex_hooks_path()).unwrap(),
+        CODEX_HOOKS.as_bytes()
+    );
+    let config = world.codex_config();
+    assert!(config.get("mcp_servers").unwrap().get("descant").is_none());
+    assert_eq!(config["tui"]["notifications"].as_bool(), Some(true));
+    assert_eq!(
+        config["mcp_servers"]["other"]["command"].as_str(),
+        Some("other")
+    );
+    world.assert_removed();
+}
+
+/// Codex with no files yet: setup creates both, removal takes both away.
+#[test]
+fn codex_files_absent_before_setup_are_absent_after_removal() {
+    let mut world = World::new();
+    let codex = world.dir.path().join("codex-home");
+    std::fs::create_dir(&codex).unwrap();
+    world.codex = Some(codex);
+    world.ok(&["setup", "--yes"]);
+    let config = world.codex_config();
+    assert!(config["mcp_servers"]["descant"].is_table());
+    assert_eq!(world.codex_descant_hooks().len(), 5);
+    world.ok(&["setup", "--remove", "--yes"]);
+    assert_eq!(world.codex_snapshot(), (None, None));
+}
+
+/// Setup and removal stopped at each of Codex's steps, and run again, finish the work.
+#[test]
+fn codex_setup_and_removal_stopped_at_any_point_finish_when_run_again() {
+    for step in [
+        "setup-backup-codex-hooks",
+        "setup-codex-hooks",
+        "setup-backup-codex-config",
+        "setup-codex-config",
+    ] {
+        let world = World::with_codex();
+        let out = world.run(&["setup", "--yes"], &[("DESCANT_CRASH_AFTER", step)]);
+        assert_eq!(out.status.code(), Some(86), "{step}: {}", stderr(&out));
+        world.ok(&["setup", "--yes"]);
+        world.assert_codex_set_up();
+        world.ok(&["setup", "--remove", "--yes"]);
+        world.assert_codex_removed();
+    }
+    for step in ["remove-codex-hooks", "remove-codex-config"] {
+        let world = World::with_codex();
+        world.ok(&["setup", "--yes"]);
+        let out = world.run(
+            &["setup", "--remove", "--yes"],
+            &[("DESCANT_CRASH_AFTER", step)],
+        );
+        assert_eq!(out.status.code(), Some(86), "{step}: {}", stderr(&out));
+        world.ok(&["setup", "--remove", "--yes"]);
+        world.assert_codex_removed();
+        world.assert_removed();
+    }
+}
+
+/// An entry in Codex's files not of this Descant's makes setup refuse Codex, naming it, and
+/// change nothing of Codex's; Claude Code is set up all the same, and the run fails.
+#[test]
+fn an_entry_not_of_this_descant_makes_setup_refuse_codex_alone() {
+    let foreign_server = format!(
+        "{CODEX_CONFIG}\n[mcp_servers.descant]\ncommand = \"npx\"\nargs = [\"descant-mcp\"]\n"
+    );
+    let other_state = format!(
+        "{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"{} hook \
+         codex Stop --state-dir /elsewhere/state\"}}]}}]}}}}",
+        env!("CARGO_BIN_EXE_descant")
+    );
+    for (file, text, says) in [
+        ("config.toml", foreign_server.as_str(), "npx"),
+        ("hooks.json", other_state.as_str(), "/elsewhere/state"),
+    ] {
+        let world = World::with_codex();
+        std::fs::write(world.codex.as_ref().unwrap().join(file), text).unwrap();
+        let before = world.codex_snapshot();
+        let out = world.run(&["setup", "--yes"], &[]);
+        assert!(!out.status.success(), "{file}");
+        assert!(stderr(&out).contains("Codex: "), "{}", stderr(&out));
+        assert!(stderr(&out).contains(says), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("setup changes nothing for Codex"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(world.codex_snapshot(), before, "{file}");
+        world.assert_set_up();
+    }
+}
+
+/// Either Codex file written by the agent between setup's first read and its final one is
+/// refused, and keeps the agent's write; setup run again finishes.
+#[test]
+fn a_codex_file_written_while_setup_runs_is_refused() {
+    for file in ["hooks.json", "config.toml"] {
+        let world = World::with_codex();
+        let path = world.codex.as_ref().unwrap().join(file);
+        let out = world.run(
+            &["setup", "--yes"],
+            &[("DESCANT_AGENT_WRITES", &path.display().to_string())],
+        );
+        assert!(!out.status.success(), "{file}");
+        assert!(
+            stderr(&out).contains("changed while setup ran"),
+            "{}",
+            stderr(&out)
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with("\n\n"),
+            "{file}: the agent's write is kept: {text:?}"
+        );
+        assert!(
+            !text.contains(" hook codex ") && !text.contains("descant"),
+            "{text}"
+        );
+        world.ok(&["setup", "--yes"]);
+        world.assert_codex_set_up();
+    }
+}
+
+/// Setup warns while a `codex` process of the Human's runs: its sessions run none of the change
+/// until they are started again.
+#[test]
+fn setup_warns_while_codex_runs() {
+    let world = World::with_codex();
+    let codex = world.home.bin.join("codex");
+    std::fs::write(&codex, "#!/bin/sh\nsleep 30\n").unwrap();
+    common::chmod(&codex, 0o755);
+    let mut running = Command::new(&codex).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let listed = world.ok(&["setup"]);
+    let _ = running.kill();
+    let _ = running.wait();
+    assert!(
+        listed.contains("warning: Codex runs (process ")
+            && listed.contains(&running.id().to_string()),
+        "{listed}"
+    );
 }

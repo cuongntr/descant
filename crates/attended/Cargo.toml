@@ -17,6 +17,7 @@ descant-client = { path = "../client" }
 descant-protocol = { path = "../protocol" }
 getrandom = "0.4"
 serde_json = "1"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 [lints]
 workspace = true

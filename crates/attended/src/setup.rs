@@ -1,10 +1,13 @@
-//! `descant setup` and its removal (FEAT-003 design, "Setup and removal"), for Claude Code.
+//! `descant setup` and its removal (FEAT-003 design, "Setup and removal"), for Claude Code and
+//! Codex.
 //!
 //! Setup lists what it would change and the statements AC-008 requires, and changes nothing;
 //! with `--yes` it writes the registration key, backs each file up once, and adds Descant's
-//! entries: hook entries in Claude Code's user `settings.json`, and the MCP server `descant`
-//! through `claude mcp add --scope user`, Claude Code's own writer of `~/.claude.json`. Every
-//! entry names this state directory, which makes it Descant's. Removal takes out exactly those
+//! entries: for Claude Code, hook entries in its user `settings.json` and the MCP server
+//! `descant` through `claude mcp add --scope user`, Claude Code's own writer of
+//! `~/.claude.json`; for Codex, hook entries in `hooks.json` and `[mcp_servers.descant]` in
+//! `config.toml` ([`codex`]). Every entry names this state directory, which makes it Descant's.
+//! An agent whose files hold an entry not of this form is refused, and the others set up. Removal takes out exactly those
 //! entries and the key, then lists what differs from the backups: the agent's own rewrites.
 //!
 //! Each change is idempotent, so setup or removal stopped at any point and run again finishes
@@ -31,6 +34,10 @@ const CLAUDE_CODE_HOOKS: [(&str, bool); 5] = [
     ("SessionEnd", false),
 ];
 
+/// Claude Code's name in a hook command, and its file of hooks in an error.
+const CLAUDE_CODE: &str = "claude-code";
+const CLAUDE_SETTINGS: &str = "Claude Code's settings.json";
+
 /// The waiter's `timeout`, in seconds: two hours (FEAT-003 design, "Waking").
 const WAITER_TIMEOUT_SECS: u64 = 7200;
 
@@ -40,6 +47,11 @@ macro_rules! say {
         say($s, &format!($($arg)*))
     };
 }
+
+mod codex;
+
+pub use codex::CodexHome;
+use codex::{CodexPlan, CodexRemoval};
 
 /// Where Claude Code keeps what setup changes, as its own variables place it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +112,10 @@ pub struct Setup<'a> {
     pub claude_code: Option<ClaudeCodeHome>,
     /// The pids of the Human's `claude` processes.
     pub claude_running: Vec<u32>,
+    /// Codex's home, if it has one.
+    pub codex: Option<CodexHome>,
+    /// The pids of the Human's `codex` processes.
+    pub codex_running: Vec<u32>,
     /// Where setup says what it does.
     pub out: &'a mut dyn Write,
 }
@@ -110,6 +126,7 @@ impl std::fmt::Debug for Setup<'_> {
             .field("descant", &self.descant)
             .field("state", &self.state)
             .field("claude_code", &self.claude_code)
+            .field("codex", &self.codex)
             .finish_non_exhaustive()
     }
 }
@@ -135,87 +152,170 @@ pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
 }
 
 fn setup_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
-    let Some(home) = s.claude_code.clone().filter(ClaudeCodeHome::found) else {
+    let claude = s.claude_code.clone().filter(ClaudeCodeHome::found);
+    let codex = s.codex.clone().filter(CodexHome::found);
+    if claude.is_none() && codex.is_none() {
         say!(
             s,
-            "No agent to set up: Claude Code is neither on PATH nor has a home."
+            "No agent to set up: neither Claude Code nor Codex is on PATH or has a home."
         )?;
-        return statements(s, None);
-    };
-    let ours = Ours::new(&s.descant, &s.state);
-    let settings = read_json(&home.settings)?;
-    let claude_json = read_json(&home.claude_json)?;
-    let found = ours.found(settings.value.as_ref(), claude_json.value.as_ref())?;
-    let missing: Vec<(&str, bool)> = CLAUDE_CODE_HOOKS
-        .into_iter()
-        .filter(|(event, wait)| {
-            !found
-                .hooks
-                .iter()
-                .any(|entry| entry.event == *event && entry.wait == *wait)
-        })
-        .collect();
-    let server_missing = found.server.is_none();
-    if server_missing && home.program.is_none() {
-        return Err(
-            "Claude Code: `claude` is not on PATH, and its MCP server is added only through \
-             `claude mcp add`; setup changes nothing for it"
-                .to_owned(),
-        );
+        return statements(s, None, None);
     }
-
-    list_setup(s, &home, &ours, &missing, server_missing)?;
-    running_warning(s)?;
-    statements(s, Some(&home))?;
+    let ours = Ours::new(&s.descant, &s.state);
+    let mut refused = Vec::new();
+    let claude = claude.and_then(|home| {
+        ClaudePlan::new(&ours, home)
+            .map_err(|e| refused.push(e))
+            .ok()
+    });
+    let codex = codex.and_then(|home| {
+        CodexPlan::new(&ours, home)
+            .map_err(|e| refused.push(e))
+            .ok()
+    });
+    if let Some(plan) = &claude {
+        plan.list(s, &ours)?;
+    }
+    if let Some(plan) = &codex {
+        plan.list(s, &ours)?;
+    }
+    if (claude.is_some() || codex.is_some()) && !s.state.attended_key().exists() {
+        say!(
+            s,
+            "  {}: the registration key, written (0600)",
+            s.state.attended_key().display()
+        )?;
+    }
+    running_warning(s, claude.is_some(), codex.is_some())?;
+    statements(
+        s,
+        claude.as_ref().map(|plan| &plan.home),
+        codex.as_ref().map(|plan| &plan.home),
+    )?;
     if !run.yes {
         listing_read();
-        return say!(
+        say!(
             s,
             "Nothing was changed; `descant setup --yes` makes these changes."
-        );
+        )?;
+        return refusals(&refused);
+    }
+    if claude.is_none() && codex.is_none() {
+        return refusals(&refused);
     }
 
     s.state
         .create_private()
         .map_err(|e| format!("refusing to set up: {e}"))?;
     write_key(&s.state)?;
-    // Each file is backed up before setup's first change to it, and also when it holds entries
-    // of Descant's already, which removal will take out.
-    backup_once(&s.state, &home.settings, SETTINGS_BACKUP)?;
-    crash_point("setup-backup-settings");
-    if !missing.is_empty() {
-        let mut value = settings.value.clone().unwrap_or_else(|| json!({}));
-        for (event, wait) in &missing {
-            add_hook(
-                &mut value,
-                event,
-                &ours.hook_command("claude-code", event, *wait),
-                *wait,
-            )?;
+    if let Some(plan) = &claude {
+        plan.apply(s, &ours)?;
+        say!(
+            s,
+            "Set up. Claude Code sessions started from now on run Descant's entries."
+        )?;
+    }
+    if let Some(plan) = &codex {
+        plan.apply(s, &ours)?;
+        say!(
+            s,
+            "Set up. Codex sessions started from now on with `--dangerously-bypass-hook-trust` \
+             run Descant's hooks; every Codex session has its tools."
+        )?;
+    }
+    refusals(&refused)
+}
+
+/// `Err` naming every agent setup refused, so the run fails after doing the others.
+fn refusals(refused: &[String]) -> Result<(), String> {
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("\n"))
+    }
+}
+
+/// What setup will do for Claude Code.
+struct ClaudePlan {
+    home: ClaudeCodeHome,
+    settings: Read,
+    missing: Vec<(&'static str, bool)>,
+    server_missing: bool,
+}
+
+impl ClaudePlan {
+    /// What setup adds to `home`, or why it refuses Claude Code.
+    fn new(ours: &Ours, home: ClaudeCodeHome) -> Result<Self, String> {
+        let settings = read_json(&home.settings)?;
+        let claude_json = read_json(&home.claude_json)?;
+        let found = ours.found(settings.value.as_ref(), claude_json.value.as_ref())?;
+        let missing: Vec<(&str, bool)> = CLAUDE_CODE_HOOKS
+            .into_iter()
+            .filter(|(event, wait)| {
+                !found
+                    .hooks
+                    .iter()
+                    .any(|entry| entry.event == *event && entry.wait == *wait)
+            })
+            .collect();
+        let server_missing = found.server.is_none();
+        if server_missing && home.program.is_none() {
+            return Err(
+                "Claude Code: `claude` is not on PATH, and its MCP server is added only through \
+                 `claude mcp add`; setup changes nothing for it"
+                    .to_owned(),
+            );
         }
-        write_checked(&home.settings, settings.bytes.as_deref(), &value)?;
-        crash_point("setup-settings");
+        Ok(Self {
+            home,
+            settings,
+            missing,
+            server_missing,
+        })
     }
-    backup_once(&s.state, &home.claude_json, CLAUDE_JSON_BACKUP)?;
-    crash_point("setup-backup-claude-json");
-    if server_missing {
-        let program = home
-            .program
-            .as_deref()
-            .ok_or("Claude Code: `claude` is not on PATH")?;
-        let mut args: Vec<String> = ["mcp", "add", "--scope", "user", "descant", "--"]
-            .map(str::to_owned)
-            .to_vec();
-        args.push(s.descant.display().to_string());
-        args.extend(ours.server_args());
-        server_still(&home.claude_json, None)?;
-        claude(program, &args)?;
-        crash_point("setup-server");
+
+    fn list(&self, s: &mut Setup<'_>, ours: &Ours) -> Result<(), String> {
+        list_setup(s, &self.home, ours, &self.missing, self.server_missing)
     }
-    say!(
-        s,
-        "Set up. Claude Code sessions started from now on run Descant's entries."
-    )
+
+    fn apply(&self, s: &Setup<'_>, ours: &Ours) -> Result<(), String> {
+        let home = &self.home;
+        // Each file is backed up before setup's first change to it, and also when it holds
+        // entries of Descant's already, which removal will take out.
+        backup_once(&s.state, &home.settings, SETTINGS_BACKUP)?;
+        crash_point("setup-backup-settings");
+        if !self.missing.is_empty() {
+            let mut value = self.settings.value.clone().unwrap_or_else(|| json!({}));
+            for (event, wait) in &self.missing {
+                add_hook(
+                    &mut value,
+                    CLAUDE_SETTINGS,
+                    event,
+                    &ours.hook_command(CLAUDE_CODE, event, *wait),
+                    *wait,
+                )?;
+            }
+            write_checked(&home.settings, self.settings.bytes.as_deref(), &value)?;
+            crash_point("setup-settings");
+        }
+        backup_once(&s.state, &home.claude_json, CLAUDE_JSON_BACKUP)?;
+        crash_point("setup-backup-claude-json");
+        if self.server_missing {
+            let program = home
+                .program
+                .as_deref()
+                .ok_or("Claude Code: `claude` is not on PATH")?;
+            let mut args: Vec<String> = ["mcp", "add", "--scope", "user", "descant", "--"]
+                .map(str::to_owned)
+                .to_vec();
+            args.push(s.descant.display().to_string());
+            args.extend(ours.server_args());
+            server_still(&home.claude_json, None)?;
+            claude(program, &args)?;
+            crash_point("setup-server");
+        }
+        Ok(())
+    }
 }
 
 /// Lists Descant's entries naming this state directory; with `run.yes`, takes them out, and
@@ -240,9 +340,21 @@ fn remove_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         }
         None => (None, Found::default()),
     };
+    let codex = s
+        .codex
+        .clone()
+        .filter(CodexHome::found)
+        .map(|home| CodexRemoval::new(&ours, home))
+        .transpose()?;
     let key = s.state.attended_key();
     list_removal(s, home.as_ref(), &found)?;
-    running_warning(s)?;
+    if let Some(codex) = &codex {
+        codex.list(s)?;
+    }
+    if key.exists() {
+        say!(s, "  {}: the registration key, removed", key.display())?;
+    }
+    running_warning(s, home.is_some(), codex.is_some())?;
     if !run.yes {
         listing_read();
         return say!(
@@ -251,34 +363,11 @@ fn remove_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         );
     }
 
-    if let (Some(home), Some(settings)) = (&home, &settings)
-        && !found.hooks.is_empty()
-    {
-        let backup = Backup::read(&s.state, SETTINGS_BACKUP)?;
-        let mut value = settings.value.clone().unwrap_or_else(|| json!({}));
-        take_out_hooks(&mut value, &ours, backup.value().as_ref());
-        // Nothing else changed since the backup: the file is put back as it was, byte for
-        // byte, or taken away if it was absent.
-        let read = settings.bytes.as_deref();
-        match &backup {
-            Backup::Absent if value == json!({}) => remove_checked(&home.settings, read)?,
-            Backup::Bytes(bytes) if backup.value().as_ref() == Some(&value) => {
-                write_bytes_checked(&home.settings, read, bytes)?;
-            }
-            _ => write_checked(&home.settings, read, &value)?,
-        }
-        crash_point("remove-settings");
+    if let (Some(home), Some(settings)) = (&home, &settings) {
+        remove_claude_code(s, &ours, home, settings, &found)?;
     }
-    if let Some(home) = &home
-        && found.server.is_some()
-    {
-        let Some(program) = &home.program else {
-            return Err("Claude Code: `claude` is not on PATH, and its MCP server is taken out only through `claude mcp remove`".to_owned());
-        };
-        let args = ["mcp", "remove", "--scope", "user", "descant"].map(str::to_owned);
-        server_still(&home.claude_json, found.server.as_ref())?;
-        claude(program, &args)?;
-        crash_point("remove-server");
+    if let Some(codex) = &codex {
+        codex.apply(s, &ours)?;
     }
     match fs::remove_file(&key) {
         Ok(()) => {}
@@ -287,12 +376,12 @@ fn remove_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     }
     crash_point("remove-key");
     if let Some(home) = &home {
-        for (file, name) in [
-            (&home.settings, SETTINGS_BACKUP),
-            (&home.claude_json, CLAUDE_JSON_BACKUP),
-        ] {
-            differences(s, file, name)?;
-        }
+        differences(s, &home.settings, SETTINGS_BACKUP, Format::Json)?;
+        differences(s, &home.claude_json, CLAUDE_JSON_BACKUP, Format::Json)?;
+    }
+    if let Some(codex) = &codex {
+        differences(s, &codex.home.hooks, codex::HOOKS_BACKUP, Format::Json)?;
+        differences(s, &codex.home.config, codex::CONFIG_BACKUP, Format::Toml)?;
     }
     // Nothing setup changed is left: the backups go too.
     match fs::remove_dir_all(s.state.setup_backup()) {
@@ -306,6 +395,42 @@ fn remove_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         }
     }
     say!(s, "Removed.")
+}
+
+/// Takes Descant's entries `found` out of Claude Code's files.
+fn remove_claude_code(
+    s: &Setup<'_>,
+    ours: &Ours,
+    home: &ClaudeCodeHome,
+    settings: &Read,
+    found: &Found,
+) -> Result<(), String> {
+    if !found.hooks.is_empty() {
+        let backup = Backup::read(&s.state, SETTINGS_BACKUP)?;
+        let mut value = settings.value.clone().unwrap_or_else(|| json!({}));
+        take_out_hooks(CLAUDE_CODE, &mut value, ours, backup.value().as_ref());
+        // Nothing else changed since the backup: the file is put back as it was, byte for
+        // byte, or taken away if it was absent.
+        let read = settings.bytes.as_deref();
+        match &backup {
+            Backup::Absent if value == json!({}) => remove_checked(&home.settings, read)?,
+            Backup::Bytes(bytes) if backup.value().as_ref() == Some(&value) => {
+                write_bytes_checked(&home.settings, read, bytes)?;
+            }
+            _ => write_checked(&home.settings, read, &value)?,
+        }
+        crash_point("remove-settings");
+    }
+    if found.server.is_some() {
+        let Some(program) = &home.program else {
+            return Err("Claude Code: `claude` is not on PATH, and its MCP server is taken out only through `claude mcp remove`".to_owned());
+        };
+        let args = ["mcp", "remove", "--scope", "user", "descant"].map(str::to_owned);
+        server_still(&home.claude_json, found.server.as_ref())?;
+        claude(program, &args)?;
+        crash_point("remove-server");
+    }
+    Ok(())
 }
 
 /// Runs `step` holding `setup.lock`. A listing with no lock file to hold, as before any setup,
@@ -326,6 +451,8 @@ fn under_lock(
             state: s.state.clone(),
             claude_code: s.claude_code.clone(),
             claude_running: s.claude_running.clone(),
+            codex: s.codex.clone(),
+            codex_running: s.codex_running.clone(),
             out: &mut listing,
         },
         run,
@@ -377,15 +504,7 @@ fn list_setup(
             home.claude_json.display()
         )?;
     }
-    backup_listed(s, CLAUDE_JSON_BACKUP)?;
-    if !s.state.attended_key().exists() {
-        say!(
-            s,
-            "  {}: the registration key, written (0600)",
-            s.state.attended_key().display()
-        )?;
-    }
-    Ok(())
+    backup_listed(s, CLAUDE_JSON_BACKUP)
 }
 
 /// Says the backup setup makes of a file, unless it is made already.
@@ -437,10 +556,6 @@ fn list_removal(
                 home.claude_json.display()
             )?;
         }
-    }
-    let key = s.state.attended_key();
-    if key.exists() {
-        say!(s, "  {}: the registration key, removed", key.display())?;
     }
     Ok(())
 }
@@ -495,7 +610,7 @@ impl Ours {
         claude_json: Option<&Value>,
     ) -> Result<Found, String> {
         let mut found = Found::default();
-        for entry in entries(settings) {
+        for entry in entries(CLAUDE_CODE, settings) {
             let Entry {
                 event,
                 command,
@@ -533,7 +648,7 @@ impl Ours {
     /// Descant's entries naming this state directory, whatever else is there.
     fn ours_only(&self, settings: Option<&Value>, claude_json: Option<&Value>) -> Found {
         Found {
-            hooks: entries(settings)
+            hooks: entries(CLAUDE_CODE, settings)
                 .into_iter()
                 .filter(|entry| entry.state == self.state)
                 .collect(),
@@ -570,14 +685,14 @@ struct Entry {
     fits: bool,
 }
 
-/// The entry `hook`, under `event`, is, if it is one of Descant's for Claude Code.
-fn entry(event: &str, hook: &Value) -> Option<Entry> {
+/// The entry `hook`, under `event`, is, if it is one of Descant's for `agent`.
+fn entry(agent: &str, event: &str, hook: &Value) -> Option<Entry> {
     let command = hook.get("command").and_then(Value::as_str)?;
     let words = words(command)?;
-    let [program, word, agent, named, rest @ ..] = words.as_slice() else {
+    let [program, word, named_agent, named, rest @ ..] = words.as_slice() else {
         return None;
     };
-    if !is_descant(program) || word != "hook" || agent != "claude-code" || named != event {
+    if !is_descant(program) || word != "hook" || named_agent != agent || named != event {
         return None;
     }
     let (wait, rest) = match rest {
@@ -592,7 +707,7 @@ fn entry(event: &str, hook: &Value) -> Option<Entry> {
     }
     let on = |key: &str| hook.get(key).and_then(Value::as_bool).unwrap_or(false);
     let fits = if wait {
-        event == "Stop" && on("async") && on("asyncRewake")
+        agent == CLAUDE_CODE && event == "Stop" && on("async") && on("asyncRewake")
     } else {
         !on("async") && !on("asyncRewake")
     };
@@ -611,8 +726,8 @@ fn is_descant(program: &str) -> bool {
         .is_some_and(|name| name == "descant")
 }
 
-/// Every entry of Descant's in `settings`.
-fn entries(settings: Option<&Value>) -> Vec<Entry> {
+/// Every entry of Descant's for `agent` in `settings`, the agent's file of hooks.
+fn entries(agent: &str, settings: Option<&Value>) -> Vec<Entry> {
     let mut found = Vec::new();
     let Some(hooks) = settings
         .and_then(|s| s.get("hooks"))
@@ -628,36 +743,41 @@ fn entries(settings: Option<&Value>) -> Vec<Entry> {
                 .into_iter()
                 .flatten()
             {
-                found.extend(entry(event, hook));
+                found.extend(entry(agent, event, hook));
             }
         }
     }
     found
 }
 
-/// Adds a group running `command` for `event`; the waiter's is asynchronous and wakes the
-/// session when it exits 2.
-fn add_hook(settings: &mut Value, event: &str, command: &str, wait: bool) -> Result<(), String> {
+/// Adds a group running `command` for `event` to `settings`, the file `file` names; the waiter's
+/// is asynchronous and wakes the session when it exits 2.
+fn add_hook(
+    settings: &mut Value,
+    file: &str,
+    event: &str,
+    command: &str,
+    wait: bool,
+) -> Result<(), String> {
     let mut hook = json!({"type": "command", "command": command});
     if wait {
         hook["async"] = json!(true);
         hook["asyncRewake"] = json!(true);
         hook["timeout"] = json!(WAITER_TIMEOUT_SECS);
     }
-    let not_an_object = || "Claude Code's settings.json is not a JSON object".to_owned();
-    let root = settings.as_object_mut().ok_or_else(not_an_object)?;
+    let root = settings
+        .as_object_mut()
+        .ok_or_else(|| format!("{file} is not a JSON object"))?;
     let hooks = root
         .entry("hooks")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or("Claude Code's settings.json has `hooks` that is not an object")?;
+        .ok_or_else(|| format!("{file} has `hooks` that is not an object"))?;
     hooks
         .entry(event)
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .ok_or_else(|| {
-            format!("Claude Code's settings.json has hooks for {event} that are not a list")
-        })?
+        .ok_or_else(|| format!("{file} has hooks for {event} that are not a list"))?
         .push(json!({"hooks": [hook]}));
     Ok(())
 }
@@ -665,7 +785,7 @@ fn add_hook(settings: &mut Value, event: &str, command: &str, wait: bool) -> Res
 /// Takes every hook of Descant's naming this state directory out of `settings`, with each
 /// group of setup's form this leaves empty, and each event's list and the `hooks` object this
 /// leaves empty unless `backup`, the file before setup, holds it.
-fn take_out_hooks(settings: &mut Value, ours: &Ours, backup: Option<&Value>) {
+fn take_out_hooks(agent: &str, settings: &mut Value, ours: &Ours, backup: Option<&Value>) {
     let Some(root) = settings.as_object_mut() else {
         return;
     };
@@ -691,7 +811,7 @@ fn take_out_hooks(settings: &mut Value, ours: &Ours, backup: Option<&Value>) {
                 return true;
             };
             let had = list.len();
-            list.retain(|hook| entry(event, hook).is_none_or(|e| e.state != ours.state));
+            list.retain(|hook| entry(agent, event, hook).is_none_or(|e| e.state != ours.state));
             had == list.len() || !list.is_empty() || !setups
         });
         if groups.is_empty() && before > 0 && !in_backup(&["hooks", event]) {
@@ -941,15 +1061,38 @@ fn backup_once(state: &StateDir, path: &Path, name: &str) -> Result<(), String> 
     made.map_err(|e| format!("backing up {}: {e}", path.display()))
 }
 
-/// Lists the keys in which `file` differs from its backup: what the agent rewrote itself.
-fn differences(s: &mut Setup<'_>, file: &Path, name: &str) -> Result<(), String> {
+/// How an agent's file is written.
+#[derive(Debug, Clone, Copy)]
+enum Format {
+    Json,
+    Toml,
+}
+
+impl Format {
+    /// The file's keys and values as JSON; `None` when it is not of this format.
+    fn parse(self, bytes: &[u8]) -> Option<Value> {
+        match self {
+            Self::Json if bytes.iter().all(u8::is_ascii_whitespace) => Some(json!({})),
+            Self::Json => serde_json::from_slice(bytes).ok(),
+            Self::Toml => codex::toml_bytes_json(bytes),
+        }
+    }
+}
+
+/// Lists the keys in which `file`, of `format`, differs from its backup: what the agent rewrote
+/// itself.
+fn differences(s: &mut Setup<'_>, file: &Path, name: &str, format: Format) -> Result<(), String> {
     let before = match Backup::read(&s.state, name)? {
         // Never changed by setup: nothing to compare.
         Backup::None => return Ok(()),
         Backup::Absent => None,
-        backup @ Backup::Bytes(_) => Some(backup.value().unwrap_or(Value::Null)),
+        Backup::Bytes(bytes) => Some(format.parse(&bytes).unwrap_or(Value::Null)),
     };
-    let after = read_json(file)?.value;
+    let after = match fs::read(file) {
+        Ok(bytes) => Some(format.parse(&bytes).unwrap_or(Value::Null)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("reading {}: {e}", file.display())),
+    };
     let mut keys = Vec::new();
     diff("", before.as_ref(), after.as_ref(), &mut keys);
     if keys.is_empty() {
@@ -1089,21 +1232,33 @@ fn lock(state: &StateDir, run: Run) -> Result<Option<File>, String> {
     }
 }
 
-fn running_warning(s: &mut Setup<'_>) -> Result<(), String> {
-    if s.claude_running.is_empty() {
-        return Ok(());
+/// Warns of each agent set up or taken out, `claude` and `codex` saying which, while a process of
+/// it runs for the Human.
+fn running_warning(s: &mut Setup<'_>, claude: bool, codex: bool) -> Result<(), String> {
+    for (agent, running, concerned) in [
+        ("Claude Code", s.claude_running.clone(), claude),
+        ("Codex", s.codex_running.clone(), codex),
+    ] {
+        if !concerned || running.is_empty() {
+            continue;
+        }
+        let pids: Vec<String> = running.iter().map(u32::to_string).collect();
+        let text = format!(
+            "warning: {agent} runs (process {}): sessions started before this change run none \
+             of it until they are started again",
+            pids.join(", ")
+        );
+        say(s, &text)?;
     }
-    let pids: Vec<String> = s.claude_running.iter().map(u32::to_string).collect();
-    let text = format!(
-        "warning: Claude Code runs (process {}): sessions started before this change run none of \
-         it until they are started again",
-        pids.join(", ")
-    );
-    say(s, &text)
+    Ok(())
 }
 
 /// The statements AC-008 requires, in plain words.
-fn statements(s: &mut Setup<'_>, home: Option<&ClaudeCodeHome>) -> Result<(), String> {
+fn statements(
+    s: &mut Setup<'_>,
+    home: Option<&ClaudeCodeHome>,
+    codex: Option<&CodexHome>,
+) -> Result<(), String> {
     say!(s, "")?;
     say!(s, "What this means:")?;
     say!(
@@ -1122,6 +1277,20 @@ fn statements(s: &mut Setup<'_>, home: Option<&ClaudeCodeHome>) -> Result<(), St
             s.descant.display(),
             home.claude_json.display(),
             s.descant.display()
+        )?;
+    }
+    if let Some(codex) = codex {
+        say!(
+            s,
+            "- Setup installs code into Codex: hook entries in {} that run `{} hook codex ...` at each session's start and end and each turn's start, end and interruption, and the MCP server `descant` in {} that runs `{} mcp --attended ...`, its tools approved without asking. Every Codex session you start has the tools.",
+            codex.hooks.display(),
+            s.descant.display(),
+            codex.config.display(),
+            s.descant.display()
+        )?;
+        say!(
+            s,
+            "- Codex runs these hooks only once trusted: in sessions started with `codex --dangerously-bypass-hook-trust`, which lifts Codex's trust check for every hook of that session, yours and any project's included, or after you trust each of them when Codex asks. Until then a Codex session gets no mail at its turns and is not woken."
         )?;
     }
     say!(
@@ -1212,6 +1381,7 @@ mod tests {
         };
         let waiter = |command: String| json!({"type": "command", "command": command, "async": true, "asyncRewake": true});
         let found = entry(
+            CLAUDE_CODE,
             "Stop",
             &waiter(ours.hook_command("claude-code", "Stop", true)),
         )
@@ -1221,16 +1391,32 @@ mod tests {
         let plain = |command: &str| json!({"type": "command", "command": command});
         assert!(
             entry(
+                CLAUDE_CODE,
                 "Stop",
                 &plain("descant hook claude-code Stop --state-dir $HOME/x")
             )
             .is_none()
         );
-        assert!(entry("Stop", &plain("other hook claude-code Stop --state-dir /x")).is_none());
-        // Another agent's command, or one under another event, is not Descant's for Claude Code.
-        assert!(entry("Stop", &plain("descant hook codex Stop --state-dir /x")).is_none());
         assert!(
             entry(
+                CLAUDE_CODE,
+                "Stop",
+                &plain("other hook claude-code Stop --state-dir /x")
+            )
+            .is_none()
+        );
+        // Another agent's command, or one under another event, is not Descant's for Claude Code.
+        assert!(
+            entry(
+                CLAUDE_CODE,
+                "Stop",
+                &plain("descant hook codex Stop --state-dir /x")
+            )
+            .is_none()
+        );
+        assert!(
+            entry(
+                CLAUDE_CODE,
                 "SessionStart",
                 &plain("descant hook claude-code Stop --state-dir /x")
             )
@@ -1238,9 +1424,10 @@ mod tests {
         );
         // The waiter without `asyncRewake`, or a synchronous hook made asynchronous, does not fit.
         let waiter_sync = plain("descant hook claude-code Stop --wait --state-dir /x");
-        assert!(!entry("Stop", &waiter_sync).unwrap().fits);
+        assert!(!entry(CLAUDE_CODE, "Stop", &waiter_sync).unwrap().fits);
         assert!(
             !entry(
+                CLAUDE_CODE,
                 "Stop",
                 &waiter("descant hook claude-code Stop --state-dir /x".into())
             )
@@ -1259,6 +1446,7 @@ mod tests {
             for (event, wait) in CLAUDE_CODE_HOOKS {
                 add_hook(
                     value,
+                    CLAUDE_SETTINGS,
                     event,
                     &ours.hook_command("claude-code", event, wait),
                     wait,
@@ -1270,7 +1458,7 @@ mod tests {
         let mut value = before.clone();
         add_all(&mut value);
         assert_eq!(ours.ours_only(Some(&value), None).hooks.len(), 5);
-        take_out_hooks(&mut value, &ours, Some(&before));
+        take_out_hooks(CLAUDE_CODE, &mut value, &ours, Some(&before));
         assert_eq!(value, before);
         // Empty lists and objects of the Human's stay; those setup made go.
         for before in [
@@ -1280,12 +1468,12 @@ mod tests {
         ] {
             let mut value = before.clone();
             add_all(&mut value);
-            take_out_hooks(&mut value, &ours, Some(&before));
+            take_out_hooks(CLAUDE_CODE, &mut value, &ours, Some(&before));
             assert_eq!(value, before);
         }
         let mut value = json!({});
         add_all(&mut value);
-        take_out_hooks(&mut value, &ours, None);
+        take_out_hooks(CLAUDE_CODE, &mut value, &ours, None);
         assert_eq!(value, json!({}));
     }
 }

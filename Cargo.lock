@@ -498,6 +498,7 @@ dependencies = [
  "descant-protocol",
  "getrandom 0.4.3",
  "serde_json",
+ "toml_edit",
 ]
 
 [[package]]
@@ -515,6 +516,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "tempfile",
+ "toml_edit",
 ]
 
 [[package]]

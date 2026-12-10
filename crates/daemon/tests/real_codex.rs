@@ -1,5 +1,6 @@
 //! The real Codex as a worker (FEAT-002/WP-023): AC-003, AC-005, AC-006, AC-019's `health` row,
-//! AC-024 and AC-025 for Codex, and a Codex and a Claude Code worker exchanging mail.
+//! AC-024 and AC-025 for Codex, and a Codex and a Claude Code worker exchanging mail; and a Codex
+//! worker beside `descant setup` (FEAT-003/WP-009, INV-008).
 //!
 //! These tests call the model provider, so they run only when `DESCANT_REAL_CODEX_HOME` names a
 //! Codex home of the tests' own, logged in once with
@@ -404,6 +405,87 @@ fn a_real_codex_worker_completes_a_turn_and_runs_none_of_the_humans_configuratio
     for (file, before) in unchanged.iter().zip(&unchanged_before) {
         assert_eq!(&std::fs::read(file).unwrap(), before, "{}", file.display());
     }
+    real.humans_config_unchanged();
+}
+
+/// INV-008 with setup applied: `descant setup --yes` adds Descant's hooks and its server
+/// `descant` to the home; a worker started then takes that server as its own, passes its checks
+/// at start, completes a turn, and runs none of the hooks, Descant's or the Human's. Removal
+/// then puts the home's files back.
+#[test]
+fn a_real_codex_worker_with_setup_applied_passes_its_checks_and_runs_no_hook() {
+    let Some(real) = Real::new("a_real_codex_worker_with_setup_applied") else {
+        return;
+    };
+    // Only Codex for setup to find: not the Human's own `claude`.
+    let bin = real.dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let codex = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("codex"))
+        .find(|file| file.is_file())
+        .expect("codex on PATH");
+    std::os::unix::fs::symlink(codex, bin.join("codex")).unwrap();
+    let user = real.dir.path().join("user");
+    std::fs::create_dir(&user).unwrap();
+    let setup = |args: &[&str]| {
+        let out = Command::new(&real.descant)
+            .args(args)
+            .env("DESCANT_STATE_DIR", real.state.root())
+            .env("CODEX_HOME", &real.home)
+            .env("HOME", &user)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let config_before = std::fs::read(real.home.join("config.toml")).unwrap();
+    let hooks_before = std::fs::read(real.home.join("hooks.json")).unwrap();
+    let said = setup(&["setup", "--yes"]);
+    assert!(said.contains("Codex:"), "{said}");
+    let config = std::fs::read_to_string(real.home.join("config.toml")).unwrap();
+    assert!(config.contains("[mcp_servers.descant]"), "{config}");
+    let hooks = std::fs::read_to_string(real.home.join("hooks.json")).unwrap();
+    assert!(
+        hooks.contains(" hook codex SessionStart --state-dir "),
+        "{hooks}"
+    );
+
+    let daemon = real.daemon(&real.descant, None);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, &real.project);
+    let worker = human.start(&mut c, "refuser");
+    let mail = human.send(&mut c, worker, "1", "Reply with the single word: ok");
+    assert_eq!(real.wait_acknowledged(mail).get(), worker);
+    drop(c);
+    drop(daemon);
+    assert_eq!(real.marks(), Vec::<String>::new(), "sentinels that ran");
+    assert!(
+        real.store()
+            .session(descant_domain::ids::SessionId::new(1))
+            .unwrap()
+            .is_none(),
+        "a hook of Descant's ran in the worker and registered a session"
+    );
+
+    let removed = setup(&["setup", "--remove", "--yes"]);
+    assert!(removed.contains("Removed."), "{removed}");
+    assert_eq!(
+        std::fs::read(real.home.join("hooks.json")).unwrap(),
+        hooks_before
+    );
+    let (before, after) = (
+        keys(&String::from_utf8(config_before).unwrap()),
+        keys(&std::fs::read_to_string(real.home.join("config.toml")).unwrap()),
+    );
+    let gone: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+    assert!(gone.is_empty(), "config.toml lost {gone:?}");
+    assert!(
+        !after.keys().any(|k| k.contains("\"descant\"")),
+        "config.toml kept Descant's server: {after:?}"
+    );
     real.humans_config_unchanged();
 }
 

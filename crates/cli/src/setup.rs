@@ -1,6 +1,7 @@
-//! `descant setup`: sets up, or with `--remove` takes out, the Human's own coding agents.
+//! `descant setup`: sets up, or with `--remove` takes out, the Human's own coding agents:
+//! Claude Code and Codex.
 
-use descant_attended::setup::{self, ClaudeCodeHome, Run, Setup};
+use descant_attended::setup::{self, ClaudeCodeHome, CodexHome, Run, Setup};
 use descant_protocol::StateDir;
 
 /// `descant setup`'s arguments.
@@ -31,12 +32,22 @@ pub(crate) fn setup(state: &StateDir, args: &Args) -> Result<(), String> {
         std::env::var_os("PATH").as_deref(),
     );
     let claude_running = descant_daemon::processes_running("claude").unwrap_or_default();
+    let codex = CodexHome::from(
+        std::env::var_os("CODEX_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from),
+        std::env::home_dir(),
+        std::env::var_os("PATH").as_deref(),
+    );
+    let codex_running = descant_daemon::processes_running("codex").unwrap_or_default();
     let mut out = std::io::stdout().lock();
     let mut s = Setup {
         descant,
         state: StateDir::at(root),
         claude_code,
         claude_running,
+        codex,
+        codex_running,
         out: &mut out,
     };
     let run = Run {
