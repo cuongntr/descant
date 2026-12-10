@@ -510,3 +510,33 @@ VERIFIED: full — cargo xtask verify — pass at tree 67de76dc233c6c0c2f9191601
 ACCEPTANCE: as in the evidence of 17d94da, with the three rounds' findings fixed and their tests passing
 CHECK: three Codex rounds; round 3 fixed by the owner's choice
 ```
+
+```text
+ITEM: FEAT-003/WP-010
+RESULT: handed back for review
+COMMIT: aa51ebc
+TREE: 603c2e356c398d79650abdc7145f0b9c6b5df8ec
+VERIFIED: full — cargo xtask verify — pass on this tree (adapters/pi npm test with DESCANT_BIN: 15 pass); smoke — real pi 1.8.0 in RPC mode, PI_CODING_AGENT_DIR a temporary directory set up by `descant setup --yes`: the loader loaded the extension, the session registered with pi's session id and ended at quit (no model call; the Human's ~/.pi/agent/settings.json unchanged, sha256 b81389249b04)
+ACCEPTANCE:
+  completed, aborted, provider-failed and shut-down runs as in WP-003 — pass — adapters/pi test/attended.test.ts "a run completed acknowledges its batch; aborted or failed by the provider gives it again", "a session shut down in a run gives its batch again to the next one"
+           seen failing: n/a, new
+  a wake while busy is given at the next settle — pass — "a wake while pi is busy is given at its next settle; a person's run takes its place"
+           seen failing: n/a, new
+  the wake limit as in WP-005, including a person's run while a wake is held for the next settle — pass — "ten wakes without the person are the last; a person's run, with a wake held, starts the count again once" (nine wakes, the tenth held, the person's run, then ten more and no eleventh)
+           seen failing: n/a, new
+  the daemon restarted during a live turn, then mail sent, gives no wake before that turn's end — pass — "the daemon restarted during a run gives no wake before that run's end"; daemon sessions::tests::an_idle_report_makes_only_an_unknown_session_idle
+           seen failing: n/a, new
+  AC-003 and AC-012 for pi, with the cases of WP-006 for the loader — pass — cli tests/setup.rs pi_is_listed_set_up_once_and_taken_out, pi_setup_and_removal_stopped_at_any_point_finish_when_run_again (four crash points), a_descant_js_not_of_this_descant_makes_setup_refuse_pi_alone, a_descant_js_written_while_setup_runs_is_refused, setup_warns_while_pi_runs; attended setup::pi::tests
+           seen failing: n/a, new
+  a registration with no key or a wrong key refused — pass — "a session with no key, or a wrong one, is refused" (a wrong key sent with session.register; the key file absent, through the extension's `team` and a direct call)
+           seen failing: n/a, new
+  with no daemon ever started, a pi session started after setup has the attended tools and `found` founds a team — pass — "with no daemon ever started, the session has the attended tools and `found` founds a team" (the loader setup wrote, imported with a stand-in pi API; `team` is daemon_unreachable, `found` starts the daemon through `descant pi-found` and founds lead-peer, `team` then answers role lead)
+           seen failing: n/a, new
+  each mode's exact tool set against a list written in the test — pass — the same test (attend, found, send, start, team); extension.test.ts "the tools are the schema's, and each calls the daemon" (send, start, team)
+           seen failing: n/a, new
+  the existing worker tests pass — pass — extension.test.ts, unchanged
+OUTSIDE THE PACKAGE: the setup test hook DESCANT_AGENT_WRITES creates the file when it is absent, so a write into a file absent before setup can be tested
+DECISIONS: pi's `found` runs the hidden `descant pi-found` (stdin: the session and the arguments; stdout: the tool's answer as JSON), since the extension cannot read scores or start the daemon; the design's cli row says so. `session.wait` gains `idle` (protocol 4, unreleased): only an unknown session becomes idle from it, so a report that crossed a turn's start does not undo it. The extension ends its session only on `session_shutdown` with reason `quit`: `/new`, `/resume` and `/fork` replace the session in the same process, which then takes its place. A held wake is dropped when any run starts before the next settle: that run takes the mail. The extension reports a completed run with its batch's mark. The loader imports the extension by file URL with `pathToFileURL`, and names the state directory on its `const stateDir = <JSON string>;` line. The waiting call is made again 2 s after a failure and at least 1 s after one released without a wake.
+NOT DONE: removal leaves an `extensions/` directory setup created; `health` reporting a partial pi setup (WP-012); a real pi journey (WP-013)
+RISK ACCEPTED: none
+```
