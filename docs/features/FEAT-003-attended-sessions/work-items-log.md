@@ -425,3 +425,24 @@ COMMIT: 4dae642
 FINDINGS:
   1. crates/daemon/src/waking.rs:301 — `codex queue` ran the `codex` the daemon's PATH finds, not the one the session's finds, as design "Waking" says; another installation, or none on the daemon's PATH, gave a wrong or failed wake. Fix: a Codex session's hook and server send `codex_program`, the absolute path of the `codex` their PATH finds (`descant_protocol::codex_program_of_env`); the daemon keeps the latest in memory per session and runs it, the daemon's PATH only when none was named. Protocol 3 -> 4, as the plan's rule says for the first field added after the release; schema and the pi extension's types and bundle regenerated; design's Contracts row says so. Tests: the session's stand-in is on the hooks' PATH only, and one on the daemon's PATH fails the test if run.
 ```
+
+```text
+ITEM: FEAT-003/WP-008
+RESULT: SEND BACK (independent check, round 3, Codex) — cause: code-error; the owner chose to fix it in the package with no fourth round
+COMMIT: 848bb1e
+FINDINGS:
+  1. crates/protocol/src/lib.rs:320 — the lookup of the session's `codex` passed over relative and empty PATH entries: with PATH=./bin:/usr/bin it named /usr/bin/codex. Fix (63cf45f, tree 9f65e7cbc75f8fbf57835ca0ee534121004a90ea): `codex_program_in` takes an empty or relative entry from the working directory, as the shell does; protocol test codex_program.rs. cargo xtask verify — pass on this tree.
+```
+
+```text
+ITEM: FEAT-003/WP-008
+RESULT: done
+COMMIT: 63cf45f
+TREE: 9f65e7cbc75f8fbf57835ca0ee534121004a90ea
+VERIFIED: full — cargo xtask verify — pass on this tree
+ACCEPTANCE: every criterion as in the handing-back (3694db1), with the three rounds' fixes: cli tests/codex_sessions.rs (17 tests), agents tests/hooks.rs, protocol tests/codex_program.rs, daemon unit tests in waking.rs
+CHECK: Codex, three rounds; round 1 (3 findings) and round 2 (1) fixed and checked; round 3's one finding fixed in the package by the owner's choice, without a fourth round
+DECISIONS: protocol 4 from this package (`codex_program` on a session's call); the daemon keeps a Codex session's `codex` in memory from its latest call, and runs its own PATH's only when none was named
+NOT DONE: none
+RISK ACCEPTED: none
+```
