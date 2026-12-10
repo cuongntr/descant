@@ -147,3 +147,168 @@ fn a_credential_problem_gets_the_fix_that_suits_it() {
     let (shown, passed) = health(&home);
     assert!(passed, "{shown}");
 }
+
+/// A stand-in `codex`: its version, and as `app-server` the answers to `initialize` and
+/// `config/read`, sub-agents off when `$CODEX_HOME/off` exists. It writes the `CODEX_HOME` it
+/// ran under beside itself.
+const CODEX: &str = r#"#!/bin/sh
+[ "$1" = --version ] && exec echo 'codex-cli 0.163.0'
+if [ "$1" = app-server ]; then
+  echo "$CODEX_HOME" > "$(dirname "$0")/codex-home-seen"
+  read -r line; echo '{"id":1,"result":{}}'
+  read -r line; read -r line
+  if [ -f "$CODEX_HOME/off" ]; then
+    echo '{"id":2,"result":{"config":{"agents":{"enabled":false},"features":{"multi_agent_v2":false}}}}'
+  else
+    echo '{"id":2,"result":{"config":{"agents":{"enabled":true}}}}'
+  fi
+  exit 0
+fi
+cat >/dev/null
+"#;
+
+/// A team, the registration key, and a stand-in `codex` on the daemon's `PATH`.
+fn attended_home() -> Home {
+    let home = Home::new();
+    let codex = home.bin.join("codex");
+    std::fs::write(&codex, CODEX).unwrap();
+    common::chmod(&codex, 0o755);
+    home.ok(&["team", "found", "lead-peer"]);
+    common::session::write_key(&home.state);
+    home
+}
+
+/// RISK-003: a hook of each agent given an input it cannot read exits 0 with no output, and
+/// `health` then fails naming the agent, the event and the version.
+#[test]
+fn a_hook_that_cannot_read_its_input_says_nothing_and_fails_health() {
+    for (agent, version) in [("claude-code", "2.1.337"), ("codex", "0.163.0")] {
+        let home = attended_home();
+        let out = home.hook(agent, "UserPromptSubmit", "not json");
+        assert!(out.status.success(), "{agent}");
+        assert_eq!(out.stdout, b"", "{agent}");
+        let input = r#"{"hook_event_name": "UserPromptSubmit"}"#;
+        assert_eq!(home.hook(agent, "Stop", input).stdout, b"", "{agent}");
+        let (shown, passed) = health(&home);
+        assert!(!passed, "{shown}");
+        for said in [
+            format!(
+                "{agent} UserPromptSubmit input: version {version}, broken: Descant's hook could \
+                 not read the input of {agent}'s UserPromptSubmit event: not JSON"
+            ),
+            format!(
+                "{agent} Stop input: version {version}, broken: Descant's hook could not read \
+                 the input of {agent}'s Stop event: no `session_id` text in the input"
+            ),
+            format!("{agent} {version} may give its events otherwise"),
+            "2 problems found".to_owned(),
+        ] {
+            assert!(shown.contains(&said), "{said:?} not in:\n{shown}");
+        }
+    }
+}
+
+/// A fault reported with a wrong key is refused, and `health` has nothing of it.
+#[test]
+fn a_fault_with_a_wrong_key_is_refused() {
+    let home = attended_home();
+    let session = json!({"key": "0".repeat(64), "agent": "pi", "process": std::process::id(),
+        "directory": "/work"});
+    let mut raw = home.raw();
+    raw.hello(descant_protocol::PROTOCOL_VERSION);
+    let answer = raw.send(
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "session.fault",
+        "params": {"session": session, "event": "agent_settled", "message": "x"}}),
+    );
+    assert_eq!(
+        answer["error"]["data"]["refusal"], "not_registered",
+        "{answer}"
+    );
+    let (shown, passed) = health(&home);
+    assert!(passed, "{shown}");
+}
+
+/// AC-011 on temporary agent homes, and a partial setup: Claude Code with and without `Agent`
+/// and `Task` denied, Codex with and without sub-agents off, pi with none; the report does not
+/// fail `health`, a partial setup does, with its fix.
+#[test]
+fn health_reports_each_agents_sub_agents_and_a_partial_setup() {
+    let home = attended_home();
+    let user = home.user_home();
+    let claude = user.join("claude-config");
+    let codex = user.join("codex-home");
+    let pi = user.join("pi-agent");
+    for dir in [&claude, &codex, &pi] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let bin = home.bin.display().to_string();
+    home.set_env("PATH", Some(&format!("{bin}:/usr/bin:/bin")));
+    home.set_env("CLAUDE_CONFIG_DIR", Some(claude.to_str().unwrap()));
+    home.set_env("CODEX_HOME", Some(codex.to_str().unwrap()));
+    home.set_env("PI_CODING_AGENT_DIR", Some(pi.to_str().unwrap()));
+
+    let (shown, passed) = health(&home);
+    assert!(passed, "{shown}");
+    for said in [
+        format!(
+            "claude-code attended: not set up; its sessions can start sub-agents ({} does not \
+             deny both the `Agent` and `Task` tools",
+            claude.join("settings.json").display()
+        ),
+        format!(
+            "codex attended: not set up; its sessions can start sub-agents ({} does not set \
+             both `agents.enabled` and `features.multi_agent_v2` false",
+            codex.join("config.toml").display()
+        ),
+        "pi attended: not set up; it has no sub-agents of its own, ok".to_owned(),
+    ] {
+        assert!(shown.contains(&said), "{said:?} not in:\n{shown}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.bin.join("codex-home-seen"))
+            .unwrap()
+            .trim(),
+        codex.to_str().unwrap()
+    );
+
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"permissions": {"deny": ["Task", "Bash(rm:*)", "Agent"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(codex.join("off"), "").unwrap();
+    // One hook of Codex's set up, and nothing else: a setup stopped part way.
+    let hook = format!(
+        "{} hook codex SessionStart --state-dir {}",
+        env!("CARGO_BIN_EXE_descant"),
+        home.state.display()
+    );
+    std::fs::write(
+        codex.join("hooks.json"),
+        json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": hook}]}]}})
+            .to_string(),
+    )
+    .unwrap();
+    let (shown, passed) = health(&home);
+    assert!(!passed, "{shown}");
+    for said in [
+        format!(
+            "claude-code attended: not set up; its sessions cannot start sub-agents ({} denies \
+             the `Agent` and `Task` tools), ok",
+            claude.join("settings.json").display()
+        ),
+        format!(
+            "codex attended: set up in part; its sessions cannot start sub-agents ({} has \
+             `agents.enabled` and `features.multi_agent_v2` false), broken: missing the \
+             UserPromptSubmit hook, the Stop hook, the Interrupt hook, the SessionEnd hook, the \
+             MCP server `descant`",
+            codex.join("config.toml").display()
+        ),
+        "fix: run `descant setup --yes` to finish it, or `descant setup --remove --yes` to take \
+         it out"
+            .to_owned(),
+        "1 problem found".to_owned(),
+    ] {
+        assert!(shown.contains(&said), "{said:?} not in:\n{shown}");
+    }
+}

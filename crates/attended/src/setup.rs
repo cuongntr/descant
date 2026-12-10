@@ -50,11 +50,13 @@ macro_rules! say {
 
 mod codex;
 mod pi;
+mod report;
 
 pub use codex::CodexHome;
 use codex::{CodexPlan, CodexRemoval};
 pub use pi::PiHome;
 use pi::{PiPlan, PiRemoval};
+pub use report::{AttendedAgent, SetupState, SubAgents, report};
 
 /// Where Claude Code keeps what setup changes, as its own variables place it.
 #[derive(Debug, Clone, PartialEq, Eq)]

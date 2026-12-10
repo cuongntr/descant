@@ -19,7 +19,7 @@ use super::{
 pub(super) const CODEX: &str = "codex";
 
 /// Codex's events that run Descant's hooks.
-const CODEX_HOOKS: [&str; 5] = [
+pub(super) const CODEX_HOOKS: [&str; 5] = [
     "SessionStart",
     "UserPromptSubmit",
     "Stop",
@@ -82,10 +82,10 @@ impl CodexHome {
 #[derive(Clone)]
 pub(super) struct ReadToml {
     bytes: Option<Vec<u8>>,
-    doc: Option<DocumentMut>,
+    pub(super) doc: Option<DocumentMut>,
 }
 
-fn read_toml(path: &Path) -> Result<ReadToml, String> {
+pub(super) fn read_toml(path: &Path) -> Result<ReadToml, String> {
     match fs::read(path) {
         Ok(bytes) => {
             let doc = parse_toml(&bytes)
@@ -373,13 +373,13 @@ impl CodexRemoval {
 }
 
 /// The `[mcp_servers.descant]` of `doc`, if any.
-fn server_of(doc: &DocumentMut) -> Option<&Item> {
+pub(super) fn server_of(doc: &DocumentMut) -> Option<&Item> {
     doc.get("mcp_servers")?.get("descant")
 }
 
 /// Whether `server` names this Descant: a `descant` binary with the arguments `mcp --attended
 /// --state-dir <this>`. Removal takes out such a server, whatever else it holds.
-fn names_ours(ours: &Ours, server: &Item) -> bool {
+pub(super) fn names_ours(ours: &Ours, server: &Item) -> bool {
     let Some(table) = server.as_table_like() else {
         return false;
     };

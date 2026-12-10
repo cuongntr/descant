@@ -22,14 +22,23 @@ pub struct HookInput {
     pub prompt: Option<String>,
 }
 
-/// Reads a hook's input; `None` when it is not JSON or names no session or event.
-#[must_use]
-pub fn hook_input(text: &str) -> Option<HookInput> {
-    let value: Value = serde_json::from_str(text).ok()?;
+/// Reads a hook's input.
+///
+/// # Errors
+///
+/// What could not be read, in words naming no part of the input but its keys: not JSON, or
+/// without a session id or an event name.
+pub fn hook_input(text: &str) -> Result<HookInput, String> {
+    let value: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    Some(HookInput {
-        session_id: text("session_id").filter(|id| !id.is_empty())?,
-        event: text("hook_event_name")?,
+    let needed = |key: &str| {
+        text(key)
+            .filter(|found| !found.is_empty())
+            .ok_or_else(|| format!("no `{key}` text in the input"))
+    };
+    Ok(HookInput {
+        session_id: needed("session_id")?,
+        event: needed("hook_event_name")?,
         turn: text("prompt_id").or_else(|| text("turn_id")),
         transcript: text("transcript_path"),
         cwd: text("cwd"),
@@ -124,7 +133,14 @@ mod tests {
 
     #[test]
     fn an_input_without_a_session_is_not_read() {
-        assert_eq!(hook_input("{\"hook_event_name\": \"Stop\"}"), None);
-        assert_eq!(hook_input("not json"), None);
+        assert_eq!(
+            hook_input("{\"hook_event_name\": \"Stop\"}"),
+            Err("no `session_id` text in the input".to_owned())
+        );
+        assert!(
+            hook_input("not json")
+                .unwrap_err()
+                .starts_with("not JSON: ")
+        );
     }
 }

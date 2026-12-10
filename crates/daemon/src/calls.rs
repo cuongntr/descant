@@ -17,10 +17,10 @@ use descant_domain::score::{Isolation, Permissions, RoleName, Score};
 use descant_domain::team;
 use descant_domain::waiting::Attending;
 use descant_protocol::{
-    Call, Caller, Credential, DaemonStatus, FoundArgs, FoundResult, Health, Inbox, InboxMail,
-    MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult, SessionState,
-    StartArgs, Stopping, TeamDescription, TeamHealth, TeamSummary, View, ViewArgs, Waited,
-    rpc_error,
+    Call, Caller, Credential, DaemonStatus, Faulted, FoundArgs, FoundResult, Health, Inbox,
+    InboxMail, MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult,
+    SessionState, StartArgs, Stopping, TeamDescription, TeamHealth, TeamSummary, View, ViewArgs,
+    Waited, rpc_error,
 };
 use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
@@ -106,6 +106,14 @@ fn decide(
     id: u64,
     call: &Call,
 ) -> Result<Served, StoreError> {
+    // A hook that cannot read its input cannot name its session: only the key is checked.
+    if let (Call::SessionFault(fault), Caller::Session(caller)) = (call, call.caller()) {
+        if !sessions::key_matches(&attended.key, &caller.key) {
+            return Ok(Served::Answer(refused(id, &Refusal::NotRegistered)));
+        }
+        attended.fault(caller.agent, &fault.args);
+        return Ok(Served::Answer(Response::result(id, &Faulted {})));
+    }
     let principal = match call.caller() {
         Caller::Nobody => None,
         Caller::Credential(presented) => principal(store, human, presented)?,
@@ -139,7 +147,7 @@ fn decide(
         Action::Daemon(action) => match authorize::authorize_daemon(&principal, action) {
             Err(refusal) => Ok(Served::Answer(refused(id, &refusal))),
             Ok(()) if matches!(call, Call::Health(_)) => {
-                health(store).map(|health| Served::Health(id, health))
+                health(store, attended).map(|health| Served::Health(id, health))
             }
             Ok(()) if matches!(call, Call::Status(_)) => {
                 status(store, attended).map(|teams| Served::Status(id, teams))
@@ -238,6 +246,7 @@ fn session_call(
         (SessionAction::TurnStart | SessionAction::TurnEnd | SessionAction::Wait, _) => {
             unreachable!("`Call::action` maps each turn method to its own action")
         }
+        (SessionAction::Fault, _) => unreachable!("`session.fault` is served by `decide`"),
         (SessionAction::Register, _) => {}
         (SessionAction::End, _) => sessions::ended(store, caller.attended, session, "it ended")?,
         (SessionAction::Attend { team }, _) => {
@@ -324,7 +333,8 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
             unreachable!("served by `decide`, which hands the rest to `workers`")
         }
         Call::TeamFound(found) => found_team(store, id, &found.args, None),
-        Call::Hello(_)
+        Call::SessionFault(_)
+        | Call::Hello(_)
         | Call::Send(_)
         | Call::Start(_)
         | Call::Stop(_)
@@ -344,7 +354,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
 /// by the score text it keeps, so a newer Descant that reads that text differently leaves the
 /// team unable to decide anything. The agents are added after, off the writer's thread, since
 /// finding their versions runs them.
-fn health(store: &Store) -> Result<Health, StoreError> {
+fn health(store: &Store, attended: &Attended) -> Result<Health, StoreError> {
     let mut teams = Vec::new();
     for team in store.teams()?.into_iter().filter(|team| !team.closed) {
         let problem = match team_rules(store, team.id)? {
@@ -387,6 +397,7 @@ fn health(store: &Store) -> Result<Health, StoreError> {
         protocol: PROTOCOL_VERSION,
         teams,
         agents: Vec::new(),
+        faults: attended.faults(),
     })
 }
 

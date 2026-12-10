@@ -136,6 +136,12 @@ pub enum Call {
     /// keeps one waiter. An attended session only. Answered with [`Waited`].
     #[serde(rename = "session.wait")]
     SessionWait(Authenticated<WaitArgs>),
+    /// A hook or the pi extension of an attended session could not read what its agent gave it
+    /// for an event: the daemon keeps the latest per agent and event, which `health` reports.
+    /// Only the key is checked: a hook that cannot read its input cannot name its session. An
+    /// attended session only. Answered with [`Faulted`].
+    #[serde(rename = "session.fault")]
+    SessionFault(Authenticated<FaultArgs>),
 }
 
 impl Call {
@@ -162,6 +168,7 @@ impl Call {
             Self::SessionTurnStart(_) => "session.turn_start",
             Self::SessionTurnEnd(_) => "session.turn_end",
             Self::SessionWait(_) => "session.wait",
+            Self::SessionFault(_) => "session.fault",
         }
     }
 
@@ -183,6 +190,7 @@ impl Call {
             Self::SessionTurnStart(_) => Action::Session(SessionAction::TurnStart),
             Self::SessionTurnEnd(_) => Action::Session(SessionAction::TurnEnd),
             Self::SessionWait(_) => Action::Session(SessionAction::Wait),
+            Self::SessionFault(_) => Action::Session(SessionAction::Fault),
             Self::TeamAttend(call) => Action::Session(SessionAction::Attend {
                 team: &call.args.team,
             }),
@@ -236,6 +244,7 @@ impl Call {
             Self::TeamAttend(call) => call.caller(),
             Self::SessionTurnStart(call) => call.caller(),
             Self::SessionTurnEnd(call) => call.caller(),
+            Self::SessionFault(call) => call.caller(),
         }
     }
 }
@@ -405,6 +414,19 @@ pub struct WaitArgs {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idle: bool,
 }
+
+/// The params of `session.fault`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FaultArgs {
+    /// The agent's event whose input could not be read, such as `UserPromptSubmit`.
+    pub event: String,
+    /// What could not be read, in words; never the input itself.
+    pub message: String,
+}
+
+/// The answer of `session.fault`: the fault is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Faulted {}
 
 /// The answer of `session.wait`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -865,6 +887,24 @@ pub struct Health {
     pub teams: Vec<TeamHealth>,
     /// Every coding agent Descant can run as a worker.
     pub agents: Vec<AgentHealth>,
+    /// The latest input of each agent and event that an attended session's hook or the pi
+    /// extension could not read since the daemon started, by `session.fault`.
+    #[serde(default)]
+    pub faults: Vec<InputFault>,
+}
+
+/// An input an attended session's hook or the pi extension could not read, in [`Health`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InputFault {
+    /// The agent, such as `codex`.
+    pub agent: String,
+    /// The event whose input could not be read.
+    pub event: String,
+    /// The agent's version installed, as [`AgentHealth`] gives it; absent when not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// What could not be read, in words.
+    pub message: String,
 }
 
 /// One team in [`Health`].

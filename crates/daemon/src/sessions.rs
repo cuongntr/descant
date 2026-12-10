@@ -21,8 +21,8 @@ use descant_domain::batch::Batch;
 use descant_domain::ids::{AgentTurnId, ParticipantId, SessionId, TurnId};
 use descant_domain::turn::{AbandonCause, Outcome, ReportedEnd};
 use descant_protocol::{
-    Credential, SessionAgent, SessionCaller, Settled, TurnEndArgs, TurnEnded, TurnOutcome,
-    TurnStartArgs, TurnStarted,
+    Credential, FaultArgs, InputFault, SessionAgent, SessionCaller, Settled, TurnEndArgs,
+    TurnEnded, TurnOutcome, TurnStartArgs, TurnStarted,
 };
 use descant_store::{Joined, NewSession, Process, Store, StoreError};
 use sha2::{Digest, Sha256};
@@ -51,7 +51,7 @@ pub(crate) fn principal(
 
 /// Whether `presented` is the key in the file `key`, compared in constant time. A missing,
 /// unreadable or empty file matches nothing.
-fn key_matches(key: &Path, presented: &Credential) -> bool {
+pub(crate) fn key_matches(key: &Path, presented: &Credential) -> bool {
     match std::fs::read_to_string(key) {
         Ok(text) if !text.trim().is_empty() => {
             credential::matches(presented, &credential::hash(&Credential::new(&text)))
@@ -289,6 +289,9 @@ pub(crate) struct Attended {
     activity: Mutex<HashMap<SessionId, Activity>>,
     /// Waiters and wake counts (FEAT-003 design, "Waking").
     pub(crate) wakes: Wakes,
+    /// The latest input of each agent and event a hook or the pi extension could not read,
+    /// since the daemon started (FEAT-003 design, RISK-003).
+    faults: Mutex<std::collections::BTreeMap<(&'static str, String), String>>,
 }
 
 /// Whether a session's turn has started and not ended. A session the daemon has seen no turn
@@ -306,6 +309,7 @@ impl Attended {
             key,
             activity: Mutex::new(HashMap::new()),
             wakes: Wakes::default(),
+            faults: Mutex::default(),
         }
     }
 
@@ -327,6 +331,26 @@ impl Attended {
     pub(crate) fn forget(&self, session: SessionId) {
         self.set(session, None);
         self.wakes.forget(session);
+    }
+
+    /// An input of `agent` for `args.event` could not be read: it is the latest of that event.
+    pub(crate) fn fault(&self, agent: SessionAgent, args: &FaultArgs) {
+        crate::waking::lock(&self.faults)
+            .insert((agent.name(), args.event.clone()), args.message.clone());
+    }
+
+    /// The latest input of each agent and event that could not be read, for `health`, without
+    /// the agent's version, which `health` adds.
+    pub(crate) fn faults(&self) -> Vec<InputFault> {
+        crate::waking::lock(&self.faults)
+            .iter()
+            .map(|((agent, event), message)| InputFault {
+                agent: (*agent).to_owned(),
+                event: event.clone(),
+                version: None,
+                message: message.clone(),
+            })
+            .collect()
     }
 
     /// The agent reports `session` idle: so it is, if the daemon does not know its state. A

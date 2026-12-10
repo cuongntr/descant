@@ -80,6 +80,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "session.turn_start",
         "session.turn_end",
         "session.wait",
+        "session.fault",
     ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
@@ -113,6 +114,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::TeamAttend(_)
         | Call::SessionTurnStart(_)
         | Call::SessionTurnEnd(_)
-        | Call::SessionWait(_) => {}
+        | Call::SessionWait(_)
+        | Call::SessionFault(_) => {}
     };
 }

@@ -410,21 +410,23 @@ function attended(pi, options) {
   let waiting = false;
   let stopped = false;
   let retry = null;
-  const session = () => {
-    let key;
+  const key = () => {
     try {
-      key = readFileSync2(join2(options.stateDir, "attended.key"), "utf8");
+      return readFileSync2(join2(options.stateDir, "attended.key"), "utf8");
     } catch {
       throw new CallError(
         "not_registered",
         "Descant is not set up for this session: it has no registration key; `descant setup` sets it up"
       );
     }
+  };
+  const session = () => {
+    const read = key();
     if (ctx === null) {
       throw new CallError("not_registered", "pi has not started this session yet");
     }
     return {
-      key,
+      key: read,
       agent: "pi",
       session_id: ctx.sessionManager.getSessionId(),
       process: process.pid,
@@ -437,6 +439,15 @@ function attended(pi, options) {
     ...more
   });
   const quick = (method, args) => callAs(options.stateDir, method, args, calling({ answerWithinMs: ANSWER_WITHIN_MS }));
+  const fault = (event, why) => {
+    callAs(options.stateDir, "session.fault", { event, message: why }, {
+      caller: () => ({
+        session: { key: key(), agent: "pi", process: process.pid, directory: process.cwd() }
+      }),
+      connectWithinMs: CONNECT_WITHIN_MS,
+      answerWithinMs: ANSWER_WITHIN_MS
+    }).catch(() => void 0);
+  };
   const later = (ms) => {
     if (stopped) return;
     retry = setTimeout(() => {
@@ -502,7 +513,7 @@ function attended(pi, options) {
       async execute(_toolCallId, params, _signal, _onUpdate, toolCtx) {
         ctx ??= toolCtx;
         const given = params ?? {};
-        const extra = Object.keys(given).find((key) => !takes.includes(key));
+        const extra = Object.keys(given).find((key2) => !takes.includes(key2));
         if (extra !== void 0) {
           return answer({ message: `the arguments of \`${name}\`: unknown field \`${extra}\`` }, true);
         }
@@ -527,6 +538,16 @@ function attended(pi, options) {
     });
   }
   pi.on("session_start", async (_event, startCtx) => {
+    let id;
+    try {
+      id = startCtx.sessionManager.getSessionId();
+    } catch {
+      id = void 0;
+    }
+    if (typeof id !== "string" || id === "") {
+      fault("session_start", "the context gave no session id (`ctx.sessionManager.getSessionId()`)");
+      return;
+    }
     ctx = startCtx;
     stopped = false;
     try {
@@ -537,6 +558,13 @@ function attended(pi, options) {
   });
   pi.on("before_agent_start", async (event) => {
     held = null;
+    const given = event;
+    const custom = given.messageType === "custom";
+    if (!(given.messageType === "user" || custom) || custom && (typeof given.message !== "object" || given.message === null || typeof given.message.customType !== "string")) {
+      fault("before_agent_start", "the event has no `messageType` of `user`, or of `custom` with a message");
+      run = null;
+      return void 0;
+    }
     const wakes = event.messageType === "custom" && event.message.customType === WAKE_TYPE ? marksIn(textOf(event.message.content), "descant-wake") : [];
     const turn = `pi-run-${randomUUID()}`;
     run = { turn, batchMark: null, lastStop: null };
@@ -552,6 +580,10 @@ function attended(pi, options) {
   });
   pi.on("message_end", async (event) => {
     const message = event.message;
+    if (typeof message !== "object" || message === null) {
+      fault("message_end", "the event has no `message`");
+      return;
+    }
     if (run !== null && message.role === "assistant") {
       run.lastStop = message.stopReason ?? null;
     }
@@ -559,8 +591,12 @@ function attended(pi, options) {
   pi.on("agent_settled", async (event) => {
     const ended = run;
     run = null;
+    const readable = typeof event.aborted === "boolean";
+    if (!readable) {
+      fault("agent_settled", "the event has no boolean `aborted`");
+    }
     if (ended !== null) {
-      const completed = !event.aborted && ended.lastStop === "stop";
+      const completed = readable && !event.aborted && ended.lastStop === "stop";
       try {
         await quick("session.turn_end", {
           agent_turn: ended.turn,
@@ -577,6 +613,10 @@ function attended(pi, options) {
   });
   pi.on("session_shutdown", async (event) => {
     stopWaiting();
+    if (typeof event.reason !== "string") {
+      fault("session_shutdown", "the event has no `reason`");
+      return;
+    }
     if (event.reason !== "quit") return;
     try {
       await quick("session.end", {});

@@ -146,6 +146,46 @@
       ],
       "type": "object"
     },
+    "Authenticated_FaultArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "event": {
+          "description": "The agent's event whose input could not be read, such as `UserPromptSubmit`.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What could not be read, in words; never the input itself.",
+          "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        }
+      },
+      "required": [
+        "event",
+        "message"
+      ],
+      "type": "object"
+    },
     "Authenticated_FoundArgs": {
       "description": "Params that carry the caller's credential, besides the method's own.",
       "properties": {
@@ -699,6 +739,10 @@
       ],
       "type": "object"
     },
+    "Faulted": {
+      "description": "The answer of `session.fault`: the fault is kept.",
+      "type": "object"
+    },
     "FoundParams": {
       "additionalProperties": false,
       "description": "The params of the `found` tool.",
@@ -758,6 +802,14 @@
         "daemon": {
           "description": "The daemon's own version.",
           "type": "string"
+        },
+        "faults": {
+          "default": [],
+          "description": "The latest input of each agent and event that an attended session's hook or the pi\nextension could not read since the daemon started, by `session.fault`.",
+          "items": {
+            "$ref": "#/$defs/InputFault"
+          },
+          "type": "array"
         },
         "pid": {
           "description": "The daemon's process id.",
@@ -878,6 +930,36 @@
         "from",
         "from_role",
         "body"
+      ],
+      "type": "object"
+    },
+    "InputFault": {
+      "description": "An input an attended session's hook or the pi extension could not read, in [`Health`].",
+      "properties": {
+        "agent": {
+          "description": "The agent, such as `codex`.",
+          "type": "string"
+        },
+        "event": {
+          "description": "The event whose input could not be read.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What could not be read, in words.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The agent's version installed, as [`AgentHealth`] gives it; absent when not known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "event",
+        "message"
       ],
       "type": "object"
     },
@@ -1497,6 +1579,23 @@
             },
             "params": {
               "$ref": "#/$defs/Authenticated_WaitArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A hook or the pi extension of an attended session could not read what its agent gave it\nfor an event: the daemon keeps the latest per agent and event, which `health` reports.\nOnly the key is checked: a hook that cannot read its input cannot name its session. An\nattended session only. Answered with [`Faulted`].",
+          "properties": {
+            "method": {
+              "const": "session.fault",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_FaultArgs"
             }
           },
           "required": [
@@ -2192,6 +2291,9 @@
     },
     "session.end": {
       "$ref": "#/$defs/SessionState"
+    },
+    "session.fault": {
+      "$ref": "#/$defs/Faulted"
     },
     "session.register": {
       "$ref": "#/$defs/SessionState"

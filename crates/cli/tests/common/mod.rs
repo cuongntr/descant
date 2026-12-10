@@ -63,6 +63,13 @@ impl Home {
         path
     }
 
+    /// The `HOME` of every `descant` run: empty unless a test puts an agent's home there.
+    pub fn user_home(&self) -> PathBuf {
+        let home = self.state.parent().unwrap().join("user-home");
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
     /// Found first on a session's `PATH` only, not the daemon's.
     pub fn session_bin(&self) -> PathBuf {
         self.state.parent().unwrap().join("session-bin")
@@ -92,6 +99,11 @@ impl Home {
             .env("DESCANT_STATE_DIR", state)
             .env("DESCANT_CONFIG_DIR", &self.bin)
             .env("PATH", self.path())
+            // Never the Human's own agent homes: `health` reads them as setup does.
+            .env("HOME", self.user_home())
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("PI_CODING_AGENT_DIR")
             .envs(self.env.lock().unwrap().clone())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

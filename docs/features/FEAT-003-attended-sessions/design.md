@@ -307,7 +307,10 @@ to allow. `health` reports, per agent, whether an attended session can start the
 own means (AC-011, REQ-005): Claude Code can unless its user settings deny the `Agent` and `Task`
 tools; Codex can unless `config/read` against the Human's `CODEX_HOME` shows `agents.enabled`
 false and `features.multi_agent_v2` false; pi has no such means of its own. It is a report, not a
-problem: `health` does not fail on it.
+problem: `health` does not fail on it. `descant health` finds this, and whether each agent's setup
+is whole, absent or partial, itself, from the agents' homes as setup finds them in its own
+environment, so it says them with the daemon down; the daemon's answer adds `faults`, the latest
+unreadable input of each agent and event since it started, each with the agent's version.
 
 ### Workers and setup
 
@@ -402,7 +405,7 @@ run them again.
 
 | Contract | Change | Consumers | Compatibility | Check |
 |---|---|---|---|---|
-| Control channel | protocol 3, released with the Claude Code slice (plan, WP-015), then protocol 4 (from WP-008, with the Codex session's `codex`; from WP-010, `session.wait`'s `idle`, pi's report of `ctx.isIdle()`) with `session.fault` and `health`'s new fields: `session.register`, `session.turn_start`, `session.turn_end`, `session.wait`, `session.end`, `session.fault`, `team.found` and `team.attend` from a session; a call may carry a session (the key, the agent, and its session id or, for Claude Code's server, its parent process; for Codex, the `CODEX_HOME` and the `codex` its hooks' `PATH` finds, which the daemon runs `codex queue` with) instead of a credential | the hook command, `descant mcp --attended`, the pi extension | exact version match, as now; FEAT-002's methods unchanged | the committed schema; tests of each method's authorization |
+| Control channel | protocol 3, released with the Claude Code slice (plan, WP-015), then protocol 4 (from WP-008, with the Codex session's `codex`; from WP-010, `session.wait`'s `idle`, pi's report of `ctx.isIdle()`) with `session.fault`, which only the key authorizes, and `health`'s new field `faults`: `session.register`, `session.turn_start`, `session.turn_end`, `session.wait`, `session.end`, `session.fault`, `team.found` and `team.attend` from a session; a call may carry a session (the key, the agent, and its session id or, for Claude Code's server, its parent process; for Codex, the `CODEX_HOME` and the `codex` its hooks' `PATH` finds, which the daemon runs `codex queue` with) instead of a credential | the hook command, `descant mcp --attended`, the pi extension | exact version match, as now; FEAT-002's methods unchanged | the committed schema; tests of each method's authorization |
 | Agent tools | an attended set: `team`, `send`, `start`, `found {score, name?}`, `attend {team}`; the worker set unchanged | the three agents' attended sessions | the same names, parameters and refusal codes on all three (REQ-006); no new refusal code | AC-002 and AC-007 on each agent |
 | The Human's agent files | written by setup, removed by removal, as listed above | the three agents | removal leaves each file equal to its backup apart from the agent's own rewrites, which it lists | AC-003 |
 | Hook command | `descant hook <agent> <event>`, reading the agent's hook JSON on stdin | Claude Code, Codex | exits 0 with no output whenever Descant is absent or fails | tests on recorded hook inputs; AC-005 |

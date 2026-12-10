@@ -341,6 +341,18 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> Reply {
 /// Serves a call after `hello`: decided on the writer's thread, so deciding and writing happen
 /// in one place, one call at a time, and no other call changes the facts in between; a start or
 /// stop of a worker is carried out after, by `workers`.
+/// Each fault of `health` with the version of its agent installed, which may be the one whose
+/// input changed.
+fn name_versions(health: &mut descant_protocol::Health) {
+    for fault in &mut health.faults {
+        fault.version = health
+            .agents
+            .iter()
+            .find(|agent| agent.agent == fault.agent)
+            .and_then(|agent| agent.version.clone());
+    }
+}
+
 async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
     let human = shared.human;
     let attended = Arc::clone(&shared.attended);
@@ -380,6 +392,7 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
         }
         Served::Health(id, mut health) => {
             health.agents = shared.workers.agent_health().await;
+            name_versions(&mut health);
             Response::result(id, &health)
         }
         Served::Deliver(response, worker) => {

@@ -77,6 +77,8 @@ pub enum SessionAction<'a> {
     TurnEnd,
     /// Wait to be woken while idle with mail pending.
     Wait,
+    /// Report an input the session's hook or extension could not read.
+    Fault,
 }
 
 /// What a participant asks to do within its team.

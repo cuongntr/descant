@@ -92,22 +92,26 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
   let stopped = false;
   let retry: NodeJS.Timeout | null = null;
 
-  /** The session as pi names it, with the registration key read now. */
-  const session = (): SessionCaller => {
-    let key: string;
+  /** The registration key, read now. */
+  const key = (): string => {
     try {
-      key = readFileSync(join(options.stateDir, "attended.key"), "utf8");
+      return readFileSync(join(options.stateDir, "attended.key"), "utf8");
     } catch {
       throw new CallError(
         "not_registered",
         "Descant is not set up for this session: it has no registration key; `descant setup` sets it up",
       );
     }
+  };
+
+  /** The session as pi names it, with the registration key read now. */
+  const session = (): SessionCaller => {
+    const read = key();
     if (ctx === null) {
       throw new CallError("not_registered", "pi has not started this session yet");
     }
     return {
-      key,
+      key: read,
       agent: "pi",
       session_id: ctx.sessionManager.getSessionId(),
       process: process.pid,
@@ -124,6 +128,21 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
   /** A call of a turn's start or end: within a second to connect and a second to answer. */
   const quick = (method: string, args: object) =>
     callAs(options.stateDir, method, args, calling({ answerWithinMs: ANSWER_WITHIN_MS }));
+
+  /**
+   * Reports that pi gave `event` in a form the extension cannot read, `why`, for `health`
+   * (design, RISK-003). Only the key names the caller: the session may be what was not read.
+   * The session carries on; nothing is said when Descant is absent.
+   */
+  const fault = (event: string, why: string): void => {
+    callAs(options.stateDir, "session.fault", { event, message: why }, {
+      caller: () => ({
+        session: { key: key(), agent: "pi", process: process.pid, directory: process.cwd() },
+      }),
+      connectWithinMs: CONNECT_WITHIN_MS,
+      answerWithinMs: ANSWER_WITHIN_MS,
+    }).catch(() => undefined);
+  };
 
   const later = (ms: number) => {
     if (stopped) return;
@@ -224,6 +243,16 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
   }
 
   pi.on("session_start", async (_event, startCtx) => {
+    let id: unknown;
+    try {
+      id = startCtx.sessionManager.getSessionId();
+    } catch {
+      id = undefined;
+    }
+    if (typeof id !== "string" || id === "") {
+      fault("session_start", "the context gave no session id (`ctx.sessionManager.getSessionId()`)");
+      return;
+    }
     ctx = startCtx;
     stopped = false;
     try {
@@ -237,6 +266,18 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
   pi.on("before_agent_start", async (event) => {
     // A run of the person's, or of a wake, takes the place of a wake kept for the next settle.
     held = null;
+    const given = event as { messageType?: unknown; message?: { customType?: unknown } };
+    const custom = given.messageType === "custom";
+    if (
+      !(given.messageType === "user" || custom) ||
+      (custom && (typeof given.message !== "object" || given.message === null ||
+        typeof given.message.customType !== "string"))
+    ) {
+      // Read as no turn: the run takes no mail, and a wake's run cannot pass for the person's.
+      fault("before_agent_start", "the event has no `messageType` of `user`, or of `custom` with a message");
+      run = null;
+      return undefined;
+    }
     const wakes =
       event.messageType === "custom" && event.message.customType === WAKE_TYPE
         ? marksIn(textOf(event.message.content), "descant-wake")
@@ -255,7 +296,11 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
   });
 
   pi.on("message_end", async (event) => {
-    const message = event.message as { role?: string; stopReason?: string };
+    const message = event.message as { role?: string; stopReason?: string } | undefined;
+    if (typeof message !== "object" || message === null) {
+      fault("message_end", "the event has no `message`");
+      return;
+    }
     if (run !== null && message.role === "assistant") {
       run.lastStop = message.stopReason ?? null;
     }
@@ -264,10 +309,15 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
   pi.on("agent_settled", async (event) => {
     const ended = run;
     run = null;
+    const readable = typeof (event as { aborted?: unknown }).aborted === "boolean";
+    if (!readable) {
+      fault("agent_settled", "the event has no boolean `aborted`");
+    }
     if (ended !== null) {
       // Completed only after a last stop of `stop`: `error`, `length` (cut off at the token
-      // limit) or no stop at all leave the batch unread or half read.
-      const completed = !event.aborted && ended.lastStop === "stop";
+      // limit) or no stop at all leave the batch unread or half read. A settle that cannot be
+      // read is taken as unfinished, so the batch is given again.
+      const completed = readable && !event.aborted && ended.lastStop === "stop";
       try {
         await quick("session.turn_end", {
           agent_turn: ended.turn,
@@ -286,6 +336,11 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
 
   pi.on("session_shutdown", async (event) => {
     stopWaiting();
+    if (typeof (event as { reason?: unknown }).reason !== "string") {
+      // Not ended: the daemon finds pi's process gone, or the next session takes its place.
+      fault("session_shutdown", "the event has no `reason`");
+      return;
+    }
     if (event.reason !== "quit") return;
     try {
       await quick("session.end", {});

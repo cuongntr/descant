@@ -93,7 +93,7 @@ fn loader(ours: &Ours, state: &StateDir) -> String {
 
 /// What a `descant.js` is.
 #[derive(Debug, PartialEq, Eq)]
-enum Loader {
+pub(super) enum Loader {
     /// Not a loader of Descant's.
     Other,
     /// A loader of Descant's that names no state directory setup can read.
@@ -102,7 +102,7 @@ enum Loader {
     Names(String),
 }
 
-fn loader_state(bytes: &[u8]) -> Loader {
+pub(super) fn loader_state(bytes: &[u8]) -> Loader {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Loader::Other;
     };
@@ -118,7 +118,7 @@ fn loader_state(bytes: &[u8]) -> Loader {
         .map_or(Loader::Unnamed, Loader::Names)
 }
 
-fn read_loader(path: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn read_loader(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),

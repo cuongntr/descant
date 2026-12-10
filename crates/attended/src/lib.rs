@@ -13,8 +13,9 @@ pub mod setup;
 use descant_agents::hooks::{self, HookInput};
 use descant_client::{Client, ClientError};
 use descant_protocol::{
-    Authenticated, Call, NoArgs, Refusal, SessionAgent, SessionCaller, SessionState, StateDir,
-    TurnEndArgs, TurnEnded, TurnOutcome, TurnStartArgs, TurnStarted, WaitArgs, Waited,
+    Authenticated, Call, FaultArgs, Faulted, NoArgs, Refusal, SessionAgent, SessionCaller,
+    SessionState, StateDir, TurnEndArgs, TurnEnded, TurnOutcome, TurnStartArgs, TurnStarted,
+    WaitArgs, Waited,
 };
 
 /// How long a hook waits for each answer of the daemon before taking it as absent (FEAT-003
@@ -49,13 +50,47 @@ fn hook_now(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<S
     let agent = [SessionAgent::ClaudeCode, SessionAgent::Codex]
         .into_iter()
         .find(|known| known.name() == agent)?;
-    let input = hooks::hook_input(input)?;
+    let input = match hooks::hook_input(input) {
+        Ok(input) => input,
+        Err(why) => {
+            fault(state, agent, event, &why);
+            return None;
+        }
+    };
     if input.event != event {
+        let why = format!("the input is of the event `{}`", input.event);
+        fault(state, agent, event, &why);
         return None;
     }
     let caller = caller(state, agent, &input)?;
     let mut client = Client::connect_within(state, "hook", ANSWER_WITHIN).ok()?;
     report(&mut client, &caller, &input)
+}
+
+/// Reports to the daemon of `state` that the hook of `agent` for `event` could not read its
+/// input, `why`; nothing when Descant is not set up or absent.
+fn fault(state: &StateDir, agent: SessionAgent, event: &str, why: &str) {
+    let Ok(key) = std::fs::read_to_string(state.attended_key()) else {
+        return;
+    };
+    let caller = SessionCaller {
+        key: descant_protocol::Credential::new(&key),
+        agent,
+        session_id: None,
+        process: None,
+        directory: std::env::current_dir()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        codex_home: None,
+        codex_program: None,
+    };
+    let args = FaultArgs {
+        event: event.to_owned(),
+        message: why.to_owned(),
+    };
+    if let Ok(mut client) = Client::connect_within(state, "hook", ANSWER_WITHIN) {
+        let _: Result<Faulted, _> = client.call(Call::SessionFault(session_with(&caller, args)));
+    }
 }
 
 /// The session a hook of `agent` with `input` runs for, with the key in `state`; `None`
@@ -103,7 +138,7 @@ pub fn wait(state: &StateDir, agent: &str, input: &str) -> Option<String> {
     if agent != SessionAgent::ClaudeCode.name() {
         return None;
     }
-    let input = hooks::hook_input(input)?;
+    let input = hooks::hook_input(input).ok()?;
     if input.event != "Stop" {
         return None;
     }

@@ -10,10 +10,20 @@ use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    CloseResult, DaemonStatus, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION, Request,
-    Response, SendResult, SessionState, StartResult, Status, StopResult, Stopping, TeamDescription,
-    TurnEnded, TurnStarted, View, Waited, tools,
+    CloseResult, DaemonStatus, Faulted, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION,
+    Request, Response, SendResult, SessionState, StartResult, Status, StopResult, Stopping,
+    TeamDescription, TurnEnded, TurnStarted, View, Waited, tools,
 };
+
+/// Each method's result schema, by method name, in the order given.
+macro_rules! results {
+    ($generator:ident; $($method:literal => $result:ty,)*) => {
+        Map::from_iter([$((
+            $method.to_owned(),
+            $generator.subschema_for::<$result>().to_value(),
+        ),)*])
+    };
+}
 
 /// The schema document.
 #[must_use]
@@ -21,84 +31,28 @@ pub fn document() -> Value {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
     let request = generator.subschema_for::<Request>();
     let response = generator.subschema_for::<Response>();
-    let results = Map::from_iter([
-        (
-            "hello".to_owned(),
-            generator.subschema_for::<HelloResult>().to_value(),
-        ),
-        (
-            "daemon.status".to_owned(),
-            generator.subschema_for::<DaemonStatus>().to_value(),
-        ),
-        (
-            "daemon.stop".to_owned(),
-            generator.subschema_for::<Stopping>().to_value(),
-        ),
-        (
-            "health".to_owned(),
-            generator.subschema_for::<Health>().to_value(),
-        ),
-        (
-            "team.found".to_owned(),
-            generator.subschema_for::<FoundResult>().to_value(),
-        ),
-        (
-            "team.close".to_owned(),
-            generator.subschema_for::<CloseResult>().to_value(),
-        ),
-        (
-            "status".to_owned(),
-            generator.subschema_for::<Status>().to_value(),
-        ),
-        (
-            "view".to_owned(),
-            generator.subschema_for::<View>().to_value(),
-        ),
-        (
-            "send".to_owned(),
-            generator.subschema_for::<SendResult>().to_value(),
-        ),
-        (
-            "start".to_owned(),
-            generator.subschema_for::<StartResult>().to_value(),
-        ),
-        (
-            "stop".to_owned(),
-            generator.subschema_for::<StopResult>().to_value(),
-        ),
-        (
-            "team.describe".to_owned(),
-            generator.subschema_for::<TeamDescription>().to_value(),
-        ),
-        (
-            "inbox".to_owned(),
-            generator.subschema_for::<Inbox>().to_value(),
-        ),
-        (
-            "session.register".to_owned(),
-            generator.subschema_for::<SessionState>().to_value(),
-        ),
-        (
-            "session.end".to_owned(),
-            generator.subschema_for::<SessionState>().to_value(),
-        ),
-        (
-            "team.attend".to_owned(),
-            generator.subschema_for::<SessionState>().to_value(),
-        ),
-        (
-            "session.turn_start".to_owned(),
-            generator.subschema_for::<TurnStarted>().to_value(),
-        ),
-        (
-            "session.turn_end".to_owned(),
-            generator.subschema_for::<TurnEnded>().to_value(),
-        ),
-        (
-            "session.wait".to_owned(),
-            generator.subschema_for::<Waited>().to_value(),
-        ),
-    ]);
+    let results = results!(generator;
+        "hello" => HelloResult,
+        "daemon.status" => DaemonStatus,
+        "daemon.stop" => Stopping,
+        "health" => Health,
+        "team.found" => FoundResult,
+        "team.close" => CloseResult,
+        "status" => Status,
+        "view" => View,
+        "send" => SendResult,
+        "start" => StartResult,
+        "stop" => StopResult,
+        "team.describe" => TeamDescription,
+        "inbox" => Inbox,
+        "session.register" => SessionState,
+        "session.end" => SessionState,
+        "team.attend" => SessionState,
+        "session.turn_start" => TurnStarted,
+        "session.turn_end" => TurnEnded,
+        "session.wait" => Waited,
+        "session.fault" => Faulted,
+    );
     let tools = tools::document(&mut generator, &tools::Tool::WORKER);
     let attended_tools = tools::document(&mut generator, &tools::Tool::ATTENDED);
     let tool_error = generator.subschema_for::<tools::ToolError>().to_value();

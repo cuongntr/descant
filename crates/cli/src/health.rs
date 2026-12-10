@@ -1,20 +1,29 @@
 //! `descant health` (REQ-043): the daemon's state, the protocol it speaks, each team and each
-//! agent, each problem with its fix; it fails when it finds one. What the daemon cannot say
+//! agent, each problem with its fix; it fails when it finds one. For attended sessions
+//! (FEAT-003), each input a hook or the pi extension could not read, and, from the Human's own
+//! agent homes as setup finds them, how far each agent is set up and whether its sessions can
+//! start sub-agents, which is a report and no problem. What the daemon cannot say
 //! because it is down, speaks another protocol or cannot be reached safely, this command says
 //! itself.
 
 use std::fmt::Write as _;
 
+use descant_attended::setup::{AttendedAgent, SetupState, SubAgents};
 use descant_client::{Client, ClientError, read_credential};
-use descant_protocol::{AgentStanding, Health, PROTOCOL_VERSION, Problem, Refusal, StateDir};
+use descant_protocol::{
+    AgentStanding, Health, InputFault, PROTOCOL_VERSION, Problem, Refusal, StateDir,
+};
 
 /// What `health` found: the daemon's own report, or why there is none.
 type Found = Result<Health, Problem>;
 
 pub(crate) fn health(state: &StateDir) -> Result<(), String> {
     let found = ask(state);
+    let mut sink = std::io::sink();
+    let attended = descant_attended::setup::report(&crate::setup::homes(state, &mut sink)?);
     print!("{}", render(&found));
-    match problems(&found) {
+    print!("{}", render_attended(&attended));
+    match problems(&found) + attended_problems(&attended) {
         0 => Ok(()),
         1 => Err("1 problem found".to_owned()),
         n => Err(format!("{n} problems found")),
@@ -93,6 +102,7 @@ fn problems(found: &Found) -> usize {
         Ok(health) => {
             health.teams.iter().filter(|t| t.problem.is_some()).count()
                 + health.agents.iter().filter(|a| a.problem.is_some()).count()
+                + health.faults.len()
         }
     }
 }
@@ -128,7 +138,92 @@ fn render(found: &Found) -> String {
         };
         line(&mut out, &agent.agent, &state, agent.problem.as_ref());
     }
+    for fault in &health.faults {
+        let (name, state, problem) = fault_line(fault);
+        line(&mut out, &name, &state, Some(&problem));
+    }
     out
+}
+
+/// An input that could not be read: by whom, the agent's version, and the problem.
+fn fault_line(fault: &InputFault) -> (String, String, Problem) {
+    let by = if fault.agent == "pi" {
+        "Descant's extension"
+    } else {
+        "Descant's hook"
+    };
+    let version = fault.version.as_deref().unwrap_or("unknown");
+    let problem = Problem {
+        what: format!(
+            "{by} could not read the input of {}'s {} event: {}",
+            fault.agent, fault.event, fault.message
+        ),
+        fix: format!(
+            "{} {version} may give its events otherwise than the versions Descant was tested              with: use a tested version, or a Descant that supports this one; until then its              sessions go on unattended at that event. This report clears when the daemon              starts again",
+            fault.agent
+        ),
+    };
+    (
+        format!("{} {} input", fault.agent, fault.event),
+        format!("version {version}"),
+        problem,
+    )
+}
+
+/// The Human's own agents: setup and sub-agents.
+fn render_attended(agents: &[AttendedAgent]) -> String {
+    let mut out = String::new();
+    for agent in agents {
+        let name = format!("{} attended", agent.agent);
+        let sub_agents = match &agent.sub_agents {
+            SubAgents::Can(why) => format!("its sessions can start sub-agents ({why})"),
+            SubAgents::Cannot(why) => format!("its sessions cannot start sub-agents ({why})"),
+            SubAgents::NoneOfItsOwn => "it has no sub-agents of its own".to_owned(),
+            SubAgents::Unknown(why) => {
+                format!("whether its sessions can start sub-agents is not known ({why})")
+            }
+        };
+        let (state, problem) = match &agent.setup {
+            SetupState::Absent => ("not set up".to_owned(), None),
+            SetupState::Whole => ("set up".to_owned(), None),
+            SetupState::Partial(missing) => (
+                "set up in part".to_owned(),
+                Some(Problem {
+                    what: format!("missing {}", missing.join(", ")),
+                    fix: "run `descant setup --yes` to finish it, or `descant setup --remove --yes` to take it out"
+                        .to_owned(),
+                }),
+            ),
+            SetupState::Unreadable(why) => (
+                "setup not known".to_owned(),
+                Some(Problem {
+                    what: why.clone(),
+                    fix: "make the file readable by you, then run `descant health` again"
+                        .to_owned(),
+                }),
+            ),
+        };
+        line(
+            &mut out,
+            &name,
+            &format!("{state}; {sub_agents}"),
+            problem.as_ref(),
+        );
+    }
+    out
+}
+
+/// The setups that are partial or could not be read; the sub-agents' report is not a problem.
+fn attended_problems(agents: &[AttendedAgent]) -> usize {
+    agents
+        .iter()
+        .filter(|agent| {
+            matches!(
+                agent.setup,
+                SetupState::Partial(_) | SetupState::Unreadable(_)
+            )
+        })
+        .count()
 }
 
 fn word(standing: AgentStanding) -> &'static str {
@@ -178,6 +273,7 @@ mod tests {
                 },
             ],
             agents: Vec::new(),
+            faults: Vec::new(),
         }
     }
 

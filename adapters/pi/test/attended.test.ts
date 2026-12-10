@@ -341,3 +341,39 @@ test("a session with no key, or a wrong one, is refused", { skip }, async () => 
   assert.equal((await pi.tool("team", {}))["isError"], false);
   await pi.quit();
 });
+
+test("an event the extension cannot read is reported, the session carries on, and `health` fails naming it", { skip }, async () => {
+  const pi = await attending();
+  await mail("seven");
+  const wake = await pi.wake();
+  assert.match((await pi.start(wake)) ?? "", /seven/);
+  await pi.emit("message_end", { message: { role: "assistant", stopReason: "stop" } });
+  // A settle with no boolean `aborted`: taken as unfinished, so the batch is given again.
+  pi.idle = true;
+  await pi.emit("agent_settled", { aborted: "no" });
+  const again = await pi.wake();
+  assert.match((await pi.run({ wake: again })) ?? "", /seven/);
+  // A run's start of an unknown kind opens no turn.
+  assert.equal(await pi.emit("before_agent_start", { messageType: "steer" }), undefined);
+  await pi.quit();
+
+  const health = spawnSync(bin!, ["health"], {
+    cwd: dir,
+    env: { ...process.env, DESCANT_STATE_DIR: state, PATH: "/usr/bin:/bin" },
+    encoding: "utf8",
+  });
+  assert.notEqual(health.status, 0, health.stdout);
+  const unread: [string, string][] = [
+    ["agent_settled", "the event has no boolean `aborted`"],
+    ["before_agent_start", "the event has no `messageType` of `user`, or of `custom` with a message"],
+  ];
+  for (const [event, why] of unread) {
+    assert.match(
+      health.stdout,
+      new RegExp(
+        `pi ${event} input: version [^,]+, broken: Descant's extension could not read the input of pi's ${event} event: ${why.replace(/[`()]/g, "\\$&")}`,
+      ),
+      health.stdout,
+    );
+  }
+});

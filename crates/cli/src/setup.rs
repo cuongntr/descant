@@ -20,46 +20,8 @@ pub(crate) struct Args {
 
 /// Runs setup or its removal for this state directory, writing what it does to stdout.
 pub(crate) fn setup(state: &StateDir, args: &Args) -> Result<(), String> {
-    let root = std::path::absolute(state.root())
-        .map_err(|e| format!("the state directory {}: {e}", state.root().display()))?;
-    let descant =
-        std::env::current_exe().map_err(|e| format!("finding the descant binary: {e}"))?;
-    let claude_code = ClaudeCodeHome::from(
-        std::env::var_os("CLAUDE_CONFIG_DIR")
-            .filter(|dir| !dir.is_empty())
-            .map(std::path::PathBuf::from),
-        std::env::home_dir(),
-        std::env::var_os("PATH").as_deref(),
-    );
-    let claude_running = descant_daemon::processes_running("claude").unwrap_or_default();
-    let codex = CodexHome::from(
-        std::env::var_os("CODEX_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map(std::path::PathBuf::from),
-        std::env::home_dir(),
-        std::env::var_os("PATH").as_deref(),
-    );
-    let codex_running = descant_daemon::processes_running("codex").unwrap_or_default();
-    let pi = PiHome::from(
-        std::env::var_os("PI_CODING_AGENT_DIR")
-            .filter(|dir| !dir.is_empty())
-            .map(std::path::PathBuf::from),
-        std::env::home_dir(),
-        std::env::var_os("PATH").as_deref(),
-    );
-    let pi_running = descant_daemon::processes_running("pi").unwrap_or_default();
     let mut out = std::io::stdout().lock();
-    let mut s = Setup {
-        descant,
-        state: StateDir::at(root),
-        claude_code,
-        claude_running,
-        codex,
-        codex_running,
-        pi,
-        pi_running,
-        out: &mut out,
-    };
+    let mut s = homes(state, &mut out)?;
     let run = Run {
         yes: args.yes,
         no_wait: args.no_wait,
@@ -69,4 +31,42 @@ pub(crate) fn setup(state: &StateDir, args: &Args) -> Result<(), String> {
     } else {
         setup::setup(&mut s, run)
     }
+}
+
+/// The Human's agents as this process's environment places them, for this state directory,
+/// saying what is done to `out`.
+pub(crate) fn homes<'a>(
+    state: &StateDir,
+    out: &'a mut dyn std::io::Write,
+) -> Result<Setup<'a>, String> {
+    let root = std::path::absolute(state.root())
+        .map_err(|e| format!("the state directory {}: {e}", state.root().display()))?;
+    let descant =
+        std::env::current_exe().map_err(|e| format!("finding the descant binary: {e}"))?;
+    let path = std::env::var_os("PATH");
+    let dir = |name: &str| {
+        std::env::var_os(name)
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    let running = |program: &str| descant_daemon::processes_running(program).unwrap_or_default();
+    Ok(Setup {
+        descant,
+        state: StateDir::at(root),
+        claude_code: ClaudeCodeHome::from(
+            dir("CLAUDE_CONFIG_DIR"),
+            std::env::home_dir(),
+            path.as_deref(),
+        ),
+        claude_running: running("claude"),
+        codex: CodexHome::from(dir("CODEX_HOME"), std::env::home_dir(), path.as_deref()),
+        codex_running: running("codex"),
+        pi: PiHome::from(
+            dir("PI_CODING_AGENT_DIR"),
+            std::env::home_dir(),
+            path.as_deref(),
+        ),
+        pi_running: running("pi"),
+        out,
+    })
 }
