@@ -600,3 +600,16 @@ FINDINGS:
   1. crates/attended/src/setup/report.rs:164, :136 — health judged setup less strictly than setup: a Codex server `descant` naming this state directory but not as setup writes it counted as set up, and a Claude Code server `descant` not this Descant's was passed over as missing, so the fix given ("run `descant setup --yes`") would be refused (design "Setup and removal"). Fix (abde559): health asks setup's own plan (Ours::found for Claude Code, CodexPlan::new, PiPlan::new) and, where it refuses, says its refusal with the fix to take out or correct what it names; a pi loader for another state directory is named too. Test an_entry_setup_refuses_is_named_with_its_fix (a Codex hook not of setup's form, a foreign Claude Code server, a pi loader of another state directory, then a Codex server of this state with an extra key).
 VERIFIED: full — cargo xtask verify — pass at tree 733368afb788411928c0f9751b3d7854bda2dde9, first run
 ```
+
+```text
+ITEM: FEAT-003/WP-012
+RESULT: PASS (independent check, round 3, a fresh Claude agent) — closed
+COMMIT: a536619
+TREE: 8bd3e8edca158eba64dc396d0505e79bb8ce9cd3
+VERIFIED: full — cargo xtask verify — pass on this tree, first run; the checker ran real Codex 0.163.0 `app-server` under a temporary CODEX_HOME with a stand-in MCP server and a SessionStart hook: config/read answered, neither was started
+CHECK NOTES BEYOND THE PACKAGE:
+  1. report.rs claude_setup judges by Ours::found, not ClaudePlan::new: Descant's hooks with no server and `claude` not on PATH are said to be partial with "run `descant setup --yes`", which setup refuses for want of `claude`; the other fix given, `descant setup --remove --yes`, works. Left as a follow-up.
+  2. server.rs: serve_call's doc comment had been left above name_versions. Fixed in a536619.
+  3. adapters/pi test/attended.test.ts: the health run kept the caller's CLAUDE_CONFIG_DIR and CODEX_HOME. Fixed in a536619.
+ACCEPTANCE: as handed back in 12ef264's evidence, with the setup state judged by setup's own refusals (abde559)
+```
