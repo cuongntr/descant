@@ -314,11 +314,18 @@ pub fn codex_home_of_env() -> Option<String> {
 /// executable file of that name. `None` when there is none.
 #[must_use]
 pub fn codex_program_of_env() -> Option<String> {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("codex"))
+    let cwd = std::env::current_dir().ok()?;
+    codex_program_in(&path, &cwd)
+}
+
+/// The first executable file named `codex` in the directories of `path`, as the shell finds it:
+/// an empty or relative entry is taken from `cwd`. Given as an absolute path.
+#[must_use]
+pub fn codex_program_in(path: &std::ffi::OsStr, cwd: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::env::split_paths(path)
+        .map(|dir| cwd.join(dir).join("codex"))
         .find(|file| {
             std::fs::metadata(file)
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
