@@ -85,7 +85,7 @@ enum Command {
     /// whatever happens, so the session goes on when Descant is absent.
     #[command(hide = true)]
     Hook {
-        /// The agent whose hook this is: `claude-code`.
+        /// The agent whose hook this is: `claude-code` or `codex`.
         agent: String,
         /// The hook's event, such as `UserPromptSubmit`.
         event: String,

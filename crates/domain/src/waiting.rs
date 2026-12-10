@@ -49,7 +49,7 @@ pub struct WorkerFacts {
 }
 
 /// The session attending a team, as waking sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attending {
     /// The daemon has seen no turn of it start or end since it started.
     Unknown,
@@ -57,6 +57,9 @@ pub enum Attending {
     Busy,
     /// Idle, with a wake given and its turn not yet started.
     Woken,
+    /// Idle, with a wake given whose `codex queue` failed, in these words: it may still have
+    /// queued the wake, and the session's next turn shows whether it did.
+    WokenUnconfirmed(String),
     /// Idle, with a waiter and no wake given yet.
     Waiting,
     /// Idle, with no waiter left: Claude Code's ended at its timeout, or its call closed.
@@ -137,6 +140,11 @@ pub enum Reason {
     },
     /// A mail to the Human, whose idle session was woken: taken in its next turn.
     Woken,
+    /// A mail to the Human, whose idle Codex session was woken by a `codex queue` that failed.
+    WokenUnconfirmed {
+        /// The command's failure, in words.
+        why: String,
+    },
     /// A mail to the Human, whose session is in a turn: taken in a turn after it.
     AfterTurn,
     /// A mail to the Human, whose session was not woken: it is taken at the person's next
@@ -174,13 +182,14 @@ pub fn waiting(facts: &Facts) -> Vec<WaitingItem> {
         items.extend(worker_items(worker, facts.human));
     }
     let human = Party::Participant(facts.human);
-    let pending = match facts.session {
+    let pending = match &facts.session {
         None => Reason::UnreadByHuman,
         Some(Attending::Unknown) => Reason::NotWoken(NotWoken::Unknown),
         Some(Attending::Busy) => Reason::AfterTurn,
         // A waiter of an idle session with mail pending is woken in the same step of the
         // daemon that records the mail; a view never finds one still waiting.
         Some(Attending::Woken | Attending::Waiting) => Reason::Woken,
+        Some(Attending::WokenUnconfirmed(why)) => Reason::WokenUnconfirmed { why: why.clone() },
         Some(Attending::NoWaiter) => Reason::NotWoken(NotWoken::NoWaiter),
         Some(Attending::WakesSpent) => Reason::NotWoken(NotWoken::WakesSpent),
     };
@@ -311,6 +320,7 @@ impl Reason {
             Self::Stopped { .. } => "stopped",
             Self::Unconfirmed { .. } => "unconfirmed",
             Self::Woken => "woken",
+            Self::WokenUnconfirmed { .. } => "woken_unconfirmed",
             Self::AfterTurn => "after_turn",
             Self::NotWoken(NotWoken::NoWaiter) => "not_woken_no_waiter",
             Self::NotWoken(NotWoken::WakesSpent) => "not_woken_wakes",
@@ -350,6 +360,11 @@ impl fmt::Display for Reason {
                  looks for it first"
             ),
             Self::Woken => f.write_str("woken; taken in the session's next turn"),
+            Self::WokenUnconfirmed { why } => write!(
+                f,
+                "woken, unconfirmed: `codex queue` failed ({why}); taken in the session's next \
+                 turn"
+            ),
             Self::AfterTurn => f.write_str(
                 "taken in a turn after the session's current one; a turn the person \
                  interrupted ends only at their next prompt",
@@ -508,6 +523,7 @@ mod tests {
             },
             Reason::Unconfirmed { why: "x".into() },
             Reason::Woken,
+            Reason::WokenUnconfirmed { why: "x".into() },
             Reason::AfterTurn,
             Reason::NotWoken(NotWoken::NoWaiter),
             Reason::NotWoken(NotWoken::WakesSpent),
@@ -539,6 +555,12 @@ mod tests {
         assert_eq!(reason(None), Reason::UnreadByHuman);
         assert_eq!(reason(Some(Attending::Busy)), Reason::AfterTurn);
         assert_eq!(reason(Some(Attending::Woken)), Reason::Woken);
+        assert_eq!(
+            reason(Some(Attending::WokenUnconfirmed("exit 1".into()))),
+            Reason::WokenUnconfirmed {
+                why: "exit 1".into()
+            }
+        );
         assert_eq!(
             reason(Some(Attending::NoWaiter)),
             Reason::NotWoken(NotWoken::NoWaiter)

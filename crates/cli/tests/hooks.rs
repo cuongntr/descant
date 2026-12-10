@@ -15,7 +15,7 @@ use serde_json::json;
 mod common;
 
 use common::Home;
-use common::session::{KEY, Session, mails, write_key};
+use common::session::{self, KEY, Session, mails, write_key};
 
 #[test]
 fn a_completed_turn_acknowledges_the_mail_pending_before_the_session_attended() {
@@ -165,6 +165,7 @@ fn a_daemon_that_does_not_answer_is_taken_as_absent() {
     });
     let session = Session {
         home,
+        agent: session::CLAUDE_CODE,
         id: "s".into(),
         transcript: PathBuf::from("/nonexistent"),
         peer: 0,
@@ -207,6 +208,7 @@ fn a_daemon_that_trickles_its_answer_is_taken_as_absent() {
     });
     let session = Session {
         home,
+        agent: session::CLAUDE_CODE,
         id: "s".into(),
         transcript: PathBuf::from("/nonexistent"),
         peer: 0,

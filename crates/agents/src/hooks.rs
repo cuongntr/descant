@@ -1,5 +1,5 @@
 //! The hooks of attended sessions (FEAT-003 design, "Turns of an attended session"): what a
-//! Claude Code hook is given on its input and what it answers, and the marks of batches in a
+//! Claude Code or Codex hook is given on its input and what it answers, and the marks of batches in a
 //! session's transcript. Inputs were recorded from the real agent in the 2026-12-09 spike
 //! (`docs/research/spike-attended-delivery.md`); the tests keep them in `tests/hooks/`.
 

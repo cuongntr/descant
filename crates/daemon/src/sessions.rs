@@ -314,6 +314,21 @@ impl Attended {
         self.activities().get(&session).cloned()
     }
 
+    /// The sessions idle now.
+    pub(crate) fn idle(&self) -> Vec<SessionId> {
+        self.activities()
+            .iter()
+            .filter(|(_, activity)| **activity == Activity::Idle)
+            .map(|(session, _)| *session)
+            .collect()
+    }
+
+    /// `session` has ended: it is unknown, and waking forgets it.
+    pub(crate) fn forget(&self, session: SessionId) {
+        self.set(session, None);
+        self.wakes.forget(session);
+    }
+
     fn set(&self, session: SessionId, activity: Option<Activity>) {
         let mut activities = self.activities();
         match activity {
@@ -481,8 +496,7 @@ pub(crate) fn sweep_gone(store: &mut Store, attended: &Attended) -> Result<(), S
     for (session, process) in store.open_sessions_with_process()? {
         if !runs(process) {
             end(store, session, "its process ended")?;
-            attended.set(session, None);
-            attended.wakes.forget(session);
+            attended.forget(session);
         }
     }
     Ok(())
@@ -496,8 +510,7 @@ pub(crate) fn ended(
     why: &str,
 ) -> Result<(), StoreError> {
     end(store, session, why)?;
-    attended.set(session, None);
-    attended.wakes.forget(session);
+    attended.forget(session);
     Ok(())
 }
 

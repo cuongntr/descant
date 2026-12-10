@@ -1,20 +1,25 @@
-//! Waking idle attended sessions (FEAT-003 design, "Waking"): Claude Code's waiter holds
-//! `session.wait`, which the daemon answers with a wake only while the session is idle with
-//! mail pending for the Human in the team it attends, and with fewer than ten wakes given since
-//! the person's last turn (decision 8). Kept in memory: after a restart every session is unknown
-//! and woken by nothing until it shows a turn.
+//! Waking idle attended sessions (FEAT-003 design, "Waking"), only while the session is idle
+//! with mail pending for the Human in the team it attends, and with fewer than ten wakes given
+//! since the person's last turn (decision 8). Claude Code's waiter holds `session.wait`, which
+//! the daemon answers with the wake; a Codex session is woken by `codex queue`, run once per
+//! wake. Kept in memory: after a restart every session is unknown and woken by nothing until it
+//! shows a turn.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::Mutex;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use descant_agents::hooks::WAKE_PREFIX;
 use descant_domain::ids::SessionId;
 use descant_domain::waiting::Attending;
-use descant_store::{Store, StoreError};
+use descant_protocol::SessionAgent;
+use descant_store::{Session, Store, StoreError};
 use tokio::sync::oneshot;
 
+use crate::crash_point;
 use crate::sessions::{Activity, Attended};
 
 /// The most wakes given to a session since the person's last turn.
@@ -23,10 +28,14 @@ pub(crate) const WAKES_WITHOUT_PERSON: u32 = 10;
 /// A waiter's answer: the wake's text, or `None` when it is released without one.
 pub(crate) type Answer = oneshot::Receiver<Option<String>>;
 
+/// How long `codex queue` may take before its wake is taken as unconfirmed.
+const QUEUE_WITHIN: Duration = Duration::from_secs(10);
+
 /// The waiters and wake counts of every session, in memory.
 #[derive(Debug, Default)]
 pub(crate) struct Wakes {
-    sessions: Mutex<HashMap<SessionId, Waking>>,
+    /// Shared with the threads that run `codex queue`, which note its failure.
+    sessions: Arc<Mutex<HashMap<SessionId, Waking>>>,
     next: AtomicU64,
 }
 
@@ -34,15 +43,25 @@ pub(crate) struct Wakes {
 #[derive(Debug, Default)]
 struct Waking {
     waiter: Option<Waiter>,
-    /// The waiter a wake was given to and the wake's mark, while that wake's turn has not
-    /// started and no turn of the person's came since.
-    woken: Option<(u64, String)>,
+    /// The wake given, while its turn has not started and no turn of the person's came since.
+    woken: Option<Woken>,
     /// The agent's id of the session's latest turn to start.
     last_turn: Option<String>,
     /// The wakes given since the person's last turn.
     wakes: u32,
     /// The marks of the wakes given whose turn has not come, newest last.
     given: Vec<String>,
+}
+
+/// A wake given and its turn not yet started.
+#[derive(Debug)]
+struct Woken {
+    /// The waiter it was given to; `None` for a wake `codex queue` gives.
+    waiter: Option<u64>,
+    /// Its mark.
+    mark: String,
+    /// The failure of the `codex queue` that gave it, in words.
+    failed: Option<String>,
 }
 
 #[derive(Debug)]
@@ -59,9 +78,7 @@ impl Waiter {
 
 impl Wakes {
     fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Waking>> {
-        self.sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.sessions)
     }
 
     /// A new waiter of `session`, started by the end of `agent_turn`, which releases the one
@@ -117,7 +134,7 @@ impl Wakes {
         } else if waking
             .woken
             .as_ref()
-            .is_some_and(|(_, mark)| marks.contains(mark))
+            .is_some_and(|woken| marks.contains(&woken.mark))
         {
             waking.woken = None;
         }
@@ -135,10 +152,10 @@ impl Wakes {
     pub(crate) fn lost(&self, session: SessionId, id: u64) {
         let mut sessions = self.sessions();
         if let Some(waking) = sessions.get_mut(&session)
-            && let Some((_, mark)) = waking.woken.take_if(|(woken, _)| *woken == id)
+            && let Some(woken) = waking.woken.take_if(|woken| woken.waiter == Some(id))
         {
             waking.wakes = waking.wakes.saturating_sub(1);
-            waking.given.retain(|given| *given != mark);
+            waking.given.retain(|given| *given != woken.mark);
         }
     }
 
@@ -179,12 +196,56 @@ impl Wakes {
         let mark = format!("{WAKE_PREFIX}{}", nonce());
         let text = format!("Descant: new mail for you; it is attached to this turn. ({mark})");
         if waiter.answer.send(Some(text)).is_ok() {
-            waking.woken = Some((id, mark.clone()));
-            waking.wakes += 1;
-            // Kept until its turn comes, for the session's life, so that turn is never taken
-            // for the person's however late it comes.
-            waking.given.push(mark);
+            waking.given(Some(id), mark);
         }
+    }
+
+    /// Notes a wake of the Codex `session` as given, before `codex queue` runs: its text, or
+    /// `None` when a wake given to it has not had its turn yet, or it has had its ten.
+    fn queue(&self, session: SessionId) -> Option<(String, String)> {
+        let mut sessions = self.sessions();
+        let waking = sessions.entry(session).or_default();
+        // At most one wake queued until the session's next turn: one whose `codex queue`
+        // failed may still have queued it.
+        if waking.woken.is_some() || waking.wakes >= WAKES_WITHOUT_PERSON {
+            return None;
+        }
+        let mark = format!("{WAKE_PREFIX}{}", nonce());
+        let text = format!("Descant: new mail. ({mark})");
+        waking.given(None, mark.clone());
+        Some((mark, text))
+    }
+
+    /// Runs `codex queue` for the wake `mark` of `session`, the Codex thread `thread`, under
+    /// `codex_home`, on a thread of its own: once, never again for that wake. Its failure is
+    /// noted for the waiting view, until the session's next turn shows whether it came.
+    fn run_queue(
+        &self,
+        session: SessionId,
+        thread: String,
+        codex_home: Option<String>,
+        (mark, text): (String, String),
+    ) {
+        let sessions = Arc::clone(&self.sessions);
+        crash_point("codex_queue");
+        std::thread::spawn(move || {
+            let ran = codex_queue(&thread, codex_home.as_deref(), &text);
+            crash_point("codex_queue_ran");
+            if let Err(why) = ran {
+                eprintln!(
+                    "descant daemon: `codex queue` for session {}: {why}",
+                    session.get()
+                );
+                let mut sessions = lock(&sessions);
+                if let Some(woken) = sessions
+                    .get_mut(&session)
+                    .and_then(|waking| waking.woken.as_mut())
+                    .filter(|woken| woken.mark == mark)
+                {
+                    woken.failed = Some(why);
+                }
+            }
+        });
     }
 
     /// `session` as the waiting view shows it, given its activity.
@@ -195,13 +256,95 @@ impl Wakes {
             None => Attending::Unknown,
             Some(Activity::Busy(_)) => Attending::Busy,
             Some(Activity::Idle) => match waking {
-                Some(w) if w.woken.is_some() => Attending::Woken,
+                Some(Waking {
+                    woken: Some(woken), ..
+                }) => match &woken.failed {
+                    Some(why) => Attending::WokenUnconfirmed(why.clone()),
+                    None => Attending::Woken,
+                },
                 Some(w) if w.wakes >= WAKES_WITHOUT_PERSON => Attending::WakesSpent,
                 Some(w) if w.waiter.is_some() => Attending::Waiting,
                 _ => Attending::NoWaiter,
             },
         }
     }
+}
+
+impl Waking {
+    /// A wake with `mark` was given, to `waiter` or by `codex queue`: it is counted.
+    fn given(&mut self, waiter: Option<u64>, mark: String) {
+        self.woken = Some(Woken {
+            waiter,
+            mark: mark.clone(),
+            failed: None,
+        });
+        self.wakes += 1;
+        // Kept until its turn comes, for the session's life, so that turn is never taken for
+        // the person's however late it comes.
+        self.given.push(mark);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Runs `codex queue --thread <thread> --message <text>` with the `codex` the daemon's `PATH`
+/// finds, under `codex_home`: `Err` with why, when it did not start, exited other than 0, or
+/// gave no answer within [`QUEUE_WITHIN`], which ends it.
+fn codex_queue(thread: &str, codex_home: Option<&str>, text: &str) -> Result<(), String> {
+    let mut command = Command::new(descant_agents::codex::PROGRAM);
+    command
+        .args(["queue", "--thread", thread, "--message", text])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    if let Some(home) = codex_home {
+        command.env("CODEX_HOME", home);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("it did not start: {e}"))?;
+    let within = queue_within();
+    let deadline = Instant::now() + within;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                let mut said = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
+                }
+                let said = said.lines().rev().find(|l| !l.trim().is_empty());
+                return Err(match said {
+                    Some(line) => format!("{status}: {}", line.trim()),
+                    None => status.to_string(),
+                });
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("no answer within {} ms", within.as_millis()));
+            }
+            Err(e) => return Err(format!("waiting for it: {e}")),
+        }
+    }
+}
+
+/// [`QUEUE_WITHIN`], or shorter in a test that sets `DESCANT_TEST_QUEUE_WITHIN_MS`, only in a
+/// build with the `test-hooks` feature.
+fn queue_within() -> Duration {
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) = std::env::var("DESCANT_TEST_QUEUE_WITHIN_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    QUEUE_WITHIN
 }
 
 /// Eight random bytes in hex; the time, should the system's source fail, which only makes two
@@ -222,14 +365,22 @@ fn nonce() -> String {
     })
 }
 
-/// Wakes every session that waits, is idle, and has mail pending for the Human in the team it
-/// attends; forgets every waiting session that has ended. Run on the writer's thread after
-/// each call, so a mail recorded, a turn ended or a waiter come is acted on in the same step.
+/// Wakes every session that is idle, has mail pending for the Human in the team it attends,
+/// and can be woken: a Claude Code session that waits, through its waiter, and a Codex session
+/// by `codex queue`. Forgets every such session that has ended. Run on the writer's thread
+/// after each call, so a mail recorded, a turn ended or a waiter come is acted on in the same
+/// step.
 pub(crate) fn wake_due(store: &Store, attended: &Attended) -> Result<(), StoreError> {
-    for session in attended.wakes.waiting() {
+    let mut due = attended.wakes.waiting();
+    for session in attended.idle() {
+        if !due.contains(&session) {
+            due.push(session);
+        }
+    }
+    for session in due {
         let open = store.session(session)?.filter(|s| s.ended.is_none());
         let Some(open) = open else {
-            attended.wakes.forget(session);
+            attended.forget(session);
             continue;
         };
         if attended.activity(session) != Some(Activity::Idle) {
@@ -238,11 +389,29 @@ pub(crate) fn wake_due(store: &Store, attended: &Attended) -> Result<(), StoreEr
         let Some(participant) = open.attends else {
             continue;
         };
-        if !store.pending_for(participant)?.is_empty() {
+        if store.pending_for(participant)?.is_empty() {
+            continue;
+        }
+        if open.agent == SessionAgent::Codex.name() {
+            queue_wake(attended, &open);
+        } else {
             attended.wakes.wake(session);
         }
     }
     Ok(())
+}
+
+/// Wakes the idle Codex session `open` by `codex queue`, unless a wake of it waits for its turn
+/// or it has had its ten.
+fn queue_wake(attended: &Attended, open: &Session) {
+    let Some(thread) = open.agent_session.clone() else {
+        return;
+    };
+    if let Some(wake) = attended.wakes.queue(open.id) {
+        attended
+            .wakes
+            .run_queue(open.id, thread, open.codex_home.clone(), wake);
+    }
 }
 
 #[cfg(test)]
@@ -390,6 +559,33 @@ mod tests {
         wakes.turn_started(S, "p2", &[]);
         assert!(wakes.wait(S, Some("p1")).is_none());
         assert!(wakes.wait(S, Some("p2")).is_some());
+    }
+
+    #[test]
+    fn one_codex_wake_is_queued_until_the_sessions_next_turn() {
+        let wakes = Wakes::default();
+        let idle = Some(&Activity::Idle);
+        let (mark, text) = wakes.queue(S).unwrap();
+        assert!(text.contains(&mark), "{text}");
+        assert!(wakes.queue(S).is_none(), "one at a time");
+        assert_eq!(wakes.attending(S, idle), Attending::Woken);
+        wakes
+            .sessions()
+            .get_mut(&S)
+            .unwrap()
+            .woken
+            .as_mut()
+            .unwrap()
+            .failed = Some("exit status: 1".into());
+        assert_eq!(
+            wakes.attending(S, idle),
+            Attending::WokenUnconfirmed("exit status: 1".into())
+        );
+        assert!(wakes.queue(S).is_none(), "never run again for the wake");
+        // The wake's turn: counted, and the next wake may be queued.
+        wakes.turn_started(S, "w", &descant_agents::hooks::wakes_in(&text));
+        assert_eq!(wakes.sessions().get(&S).unwrap().wakes, 1);
+        assert!(wakes.queue(S).is_some());
     }
 
     #[test]

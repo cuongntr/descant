@@ -17,6 +17,9 @@ use serde_json::{Value, json};
 
 pub struct Home {
     _dir: tempfile::TempDir,
+    /// More environment for every `descant` run from now on, and so for a daemon it starts,
+    /// such as `DESCANT_CRASH_AFTER`.
+    env: std::sync::Mutex<Vec<(String, String)>>,
     pub state: PathBuf,
     /// Found first on the daemon's `PATH`: a stand-in `claude` that gives a version when asked
     /// and otherwise reads its input and says nothing, so no test runs the real agent.
@@ -36,9 +39,24 @@ impl Home {
         chmod(&claude, 0o755);
         Self {
             _dir: dir,
+            env: std::sync::Mutex::default(),
             state,
             bin,
         }
+    }
+
+    /// Sets `key` to `value` for every `descant` run from now on; `None` removes it.
+    pub fn set_env(&self, key: &str, value: Option<&str>) {
+        let mut env = self.env.lock().unwrap();
+        env.retain(|(k, _)| k != key);
+        if let Some(value) = value {
+            env.push((key.to_owned(), value.to_owned()));
+        }
+    }
+
+    /// The `CODEX_HOME` every hook runs under: a Codex session's.
+    pub fn codex_home(&self) -> PathBuf {
+        self.state.parent().unwrap().join("codex-home")
     }
 
     /// Runs `descant`, and fails the test if it has not exited within 30 seconds (a `daemon
@@ -60,6 +78,7 @@ impl Home {
             .env("DESCANT_STATE_DIR", state)
             .env("DESCANT_CONFIG_DIR", &self.bin)
             .env("PATH", self.path())
+            .envs(self.env.lock().unwrap().clone())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -84,6 +103,7 @@ impl Home {
         let mut child = Command::new(env!("CARGO_BIN_EXE_descant"))
             .args(["hook", agent, event, "--state-dir", &state])
             .env_remove("DESCANT_STATE_DIR")
+            .env("CODEX_HOME", self.codex_home())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

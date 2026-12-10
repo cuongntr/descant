@@ -1,0 +1,9 @@
+{
+  "session_id": "01a258a4-9029-78b2-81ba-cea768b29f65",
+  "turn_id": "01a258a5-cfeb-7df1-994d-68d2ee85f65a",
+  "transcript_path": "/home/user/.codex/sessions/2026/12/09/rollout-2026-12-09T09-31-49-01a258a4-9029-78b2-81ba-cea768b29f65.jsonl",
+  "cwd": "/home/user/project",
+  "hook_event_name": "Interrupt",
+  "model": "gpt-6-luna",
+  "permission_mode": "default"
+}

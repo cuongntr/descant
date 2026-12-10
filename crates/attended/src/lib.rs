@@ -1,8 +1,9 @@
 //! The side of attended sessions that runs inside the agent (FEAT-003 design, "Where the code
 //! goes"): the hook command, `descant hook <agent> <event>`.
 //!
-//! A hook reports its session's turns to the daemon and gives the agent its batch; Claude
-//! Code's asynchronous `Stop` hook, the waiter ([`wait`]), waits to wake its session. Whatever
+//! A hook reports its session's turns to the daemon and gives the agent its batch, for Claude
+//! Code and Codex alike, Codex's `Interrupt` ending a turn unfinished; Claude Code's
+//! asynchronous `Stop` hook, the waiter ([`wait`]), waits to wake its session. Whatever
 //! fails, Descant absent included, it gives nothing and the session goes on as an ordinary one
 //! (FEAT-003 design, "When the daemon is down"): [`hook`] answers `None`, and the command prints
 //! nothing and exits 0.
@@ -26,8 +27,8 @@ const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 const HOOK_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What the hook of `agent` for `event` answers the agent, given its `input`, with the daemon
-/// of `state`: the text to print, or `None` to print nothing. Only Claude Code is attended so
-/// far; any other agent gets nothing. It answers within [`HOOK_WITHIN`]: the work goes on in a
+/// of `state`: the text to print, or `None` to print nothing. Claude Code and Codex are
+/// attended so far; any other agent gets nothing. It answers within [`HOOK_WITHIN`]: the work goes on in a
 /// thread of its own, left behind when the time is up, which the command's exit then ends.
 #[must_use]
 pub fn hook(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<String> {
@@ -45,31 +46,55 @@ pub fn hook(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<S
 }
 
 fn hook_now(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<String> {
-    if agent != SessionAgent::ClaudeCode.name() {
-        return None;
-    }
+    let agent = [SessionAgent::ClaudeCode, SessionAgent::Codex]
+        .into_iter()
+        .find(|known| known.name() == agent)?;
     let input = hooks::hook_input(input)?;
     if input.event != event {
         return None;
     }
-    let caller = caller(state, &input)?;
+    let caller = caller(state, agent, &input)?;
     let mut client = Client::connect_within(state, "hook", ANSWER_WITHIN).ok()?;
-    claude_code(&mut client, &caller, &input)
+    report(&mut client, &caller, &input)
 }
 
-/// The session a Claude Code hook with `input` runs for, with the key in `state`; `None`
+/// The session a hook of `agent` with `input` runs for, with the key in `state`; `None`
 /// without a key.
-fn caller(state: &StateDir, input: &HookInput) -> Option<SessionCaller> {
+fn caller(state: &StateDir, agent: SessionAgent, input: &HookInput) -> Option<SessionCaller> {
     let key = std::fs::read_to_string(state.attended_key()).ok()?;
+    let (process, codex_home) = match agent {
+        // A Codex hook runs as a child of Codex's shared app-server, not of the session, which
+        // its session id names alone; the daemon wakes it under the same `CODEX_HOME`.
+        SessionAgent::Codex => (None, Some(codex_home()?)),
+        // A Claude Code hook runs as a child of the session's `claude` process.
+        SessionAgent::ClaudeCode | SessionAgent::Pi => {
+            (Some(std::os::unix::process::parent_id()), None)
+        }
+    };
     Some(SessionCaller {
         key: descant_protocol::Credential::new(&key),
-        agent: SessionAgent::ClaudeCode,
+        agent,
         session_id: Some(input.session_id.clone()),
-        // A Claude Code hook runs as a child of the session's `claude` process.
-        process: Some(std::os::unix::process::parent_id()),
+        process,
         directory: input.cwd.clone().unwrap_or_default(),
-        codex_home: None,
+        codex_home,
     })
+}
+
+/// The `CODEX_HOME` a Codex hook runs under: as set, or Codex's own default, `~/.codex`.
+fn codex_home() -> Option<String> {
+    match std::env::var("CODEX_HOME") {
+        Ok(home) if !home.is_empty() => Some(home),
+        _ => {
+            let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+            Some(
+                std::path::Path::new(&home)
+                    .join(".codex")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    }
 }
 
 /// How long the waiter waits before calling again while the daemon is down.
@@ -95,7 +120,7 @@ pub fn wait(state: &StateDir, agent: &str, input: &str) -> Option<String> {
     }
     loop {
         // The key read at each call: removed, it ends the waiter.
-        let caller = caller(state, &input)?;
+        let caller = caller(state, SessionAgent::ClaudeCode, &input)?;
         match wait_once(state, &caller, input.turn.clone()) {
             Ok(waited) => return waited.wake,
             Err(e) if e.refusal() == Some(Refusal::DaemonUnreachable) || e.refusal().is_none() => {
@@ -118,7 +143,8 @@ fn wait_once(
     client.call(Call::SessionWait(session_with(caller, args)))
 }
 
-fn claude_code(client: &mut Client, caller: &SessionCaller, input: &HookInput) -> Option<String> {
+/// Reports the event of `input` to the daemon for its session: the text to print for it.
+fn report(client: &mut Client, caller: &SessionCaller, input: &HookInput) -> Option<String> {
     match input.event.as_str() {
         "SessionStart" => {
             let _: SessionState = client
@@ -140,17 +166,26 @@ fn claude_code(client: &mut Client, caller: &SessionCaller, input: &HookInput) -
                 .ok()?;
             started.batch.map(|batch| hooks::prompt_context(&batch))
         }
-        "Stop" => {
-            let marks = input
-                .transcript
-                .as_deref()
-                .and_then(|path| std::fs::read_to_string(path).ok())
-                .map(|text| hooks::marks_in(&text))
-                .unwrap_or_default();
-            let args = TurnEndArgs {
-                agent_turn: input.turn.clone()?,
-                outcome: TurnOutcome::Completed,
-                marks,
+        "Stop" | "Interrupt" => {
+            let args = if input.event == "Stop" {
+                let marks = input
+                    .transcript
+                    .as_deref()
+                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .map(|text| hooks::marks_in(&text))
+                    .unwrap_or_default();
+                TurnEndArgs {
+                    agent_turn: input.turn.clone()?,
+                    outcome: TurnOutcome::Completed,
+                    marks,
+                }
+            } else {
+                // Codex's: the person interrupted the turn, which ends unfinished.
+                TurnEndArgs {
+                    agent_turn: input.turn.clone()?,
+                    outcome: TurnOutcome::Interrupted,
+                    marks: Vec::new(),
+                }
             };
             let _: TurnEnded = client
                 .call(Call::SessionTurnEnd(session_with(caller, args)))
