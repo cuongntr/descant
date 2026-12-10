@@ -163,7 +163,7 @@ impl<'a> Attended<'a> {
                 session_id: Some(id.to_owned()),
                 process: None,
                 directory: self.directory.clone(),
-                codex_home: std::env::var("CODEX_HOME").ok(),
+                codex_home: descant_protocol::codex_home_of_env(),
             },
             None => SessionCaller {
                 key: Credential::new(&key),

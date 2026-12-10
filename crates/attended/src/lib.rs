@@ -65,7 +65,7 @@ fn caller(state: &StateDir, agent: SessionAgent, input: &HookInput) -> Option<Se
     let (process, codex_home) = match agent {
         // A Codex hook runs as a child of Codex's shared app-server, not of the session, which
         // its session id names alone; the daemon wakes it under the same `CODEX_HOME`.
-        SessionAgent::Codex => (None, Some(codex_home()?)),
+        SessionAgent::Codex => (None, Some(descant_protocol::codex_home_of_env()?)),
         // A Claude Code hook runs as a child of the session's `claude` process.
         SessionAgent::ClaudeCode | SessionAgent::Pi => {
             (Some(std::os::unix::process::parent_id()), None)
@@ -79,22 +79,6 @@ fn caller(state: &StateDir, agent: SessionAgent, input: &HookInput) -> Option<Se
         directory: input.cwd.clone().unwrap_or_default(),
         codex_home,
     })
-}
-
-/// The `CODEX_HOME` a Codex hook runs under: as set, or Codex's own default, `~/.codex`.
-fn codex_home() -> Option<String> {
-    match std::env::var("CODEX_HOME") {
-        Ok(home) if !home.is_empty() => Some(home),
-        _ => {
-            let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-            Some(
-                std::path::Path::new(&home)
-                    .join(".codex")
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        }
-    }
 }
 
 /// How long the waiter waits before calling again while the daemon is down.

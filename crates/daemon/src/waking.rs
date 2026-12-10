@@ -292,45 +292,72 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Runs `codex queue --thread <thread> --message <text>` with the `codex` the daemon's `PATH`
-/// finds, under `codex_home`: `Err` with why, when it did not start, exited other than 0, or
-/// gave no answer within [`QUEUE_WITHIN`], which ends it.
+/// finds, under `codex_home`, in a process group of its own: `Err` with why, when it did not
+/// start, exited other than 0, or gave no answer within [`QUEUE_WITHIN`], which ends the
+/// group. What it wrote to stderr is waited for within the same time, so a process it left
+/// behind holding stderr open holds nothing up; the group is ended then too.
 fn codex_queue(thread: &str, codex_home: Option<&str>, text: &str) -> Result<(), String> {
+    use std::os::unix::process::CommandExt as _;
     let mut command = Command::new(descant_agents::codex::PROGRAM);
     command
         .args(["queue", "--thread", thread, "--message", text])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    if let Some(home) = codex_home {
-        command.env("CODEX_HOME", home);
-    }
+        .stderr(Stdio::piped())
+        .process_group(0);
+    match codex_home {
+        Some(home) => command.env("CODEX_HOME", home),
+        // Codex's own default, never the daemon's.
+        None => command.env_remove("CODEX_HOME"),
+    };
     let mut child = command
         .spawn()
         .map_err(|e| format!("it did not start: {e}"))?;
+    let (said, heard) = std::sync::mpsc::channel();
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+            let _ = said.send(text);
+        });
+    }
     let within = queue_within();
     let deadline = Instant::now() + within;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
-                let mut said = String::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
-                }
-                let said = said.lines().rev().find(|l| !l.trim().is_empty());
-                return Err(match said {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let text = heard.recv_timeout(left).unwrap_or_else(|_| {
+                    end_group(&child);
+                    String::new()
+                });
+                let line = text.lines().rev().find(|l| !l.trim().is_empty());
+                return Err(match line {
                     Some(line) => format!("{status}: {}", line.trim()),
                     None => status.to_string(),
                 });
             }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             Ok(None) => {
-                let _ = child.kill();
+                end_group(&child);
                 let _ = child.wait();
                 return Err(format!("no answer within {} ms", within.as_millis()));
             }
             Err(e) => return Err(format!("waiting for it: {e}")),
         }
+    }
+}
+
+/// Ends the process group `child` leads, whatever of it still runs.
+fn end_group(child: &std::process::Child) {
+    if let Some(pid) = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
 }
 

@@ -287,6 +287,25 @@ pub struct SessionCaller {
     pub codex_home: Option<String>,
 }
 
+/// The `CODEX_HOME` a Codex session's hook or server runs under, which the daemon runs `codex
+/// queue` under: as its environment sets it, or Codex's own default, `~/.codex`. The hooks and
+/// the server run under the same app-server, so both name the same home. `None` without either.
+#[must_use]
+pub fn codex_home_of_env() -> Option<String> {
+    match std::env::var("CODEX_HOME") {
+        Ok(home) if !home.is_empty() => Some(home),
+        _ => {
+            let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+            Some(
+                std::path::Path::new(&home)
+                    .join(".codex")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    }
+}
+
 /// The agent of an attended session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum SessionAgent {

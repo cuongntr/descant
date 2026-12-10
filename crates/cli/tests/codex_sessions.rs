@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 mod common;
 
 use common::chmod;
+use common::mcp::Mcp;
 use common::session::{CODEX, Session, mails};
 
 /// A Codex session attending a team, with a stand-in `codex` whose `queue` writes its
@@ -27,9 +28,11 @@ fn attending() -> Session {
          case \"$(cat '{behaviour}' 2>/dev/null)\" in\n\
            fail) echo 'error: thread not found' >&2; exit 1 ;;\n\
            slow) sleep 5 ;;\n\
+           orphan) sleep 30 >&2 & echo $! > '{orphan}'; echo 'error: left' >&2; exit 1 ;;\n\
          esac\n",
         log = dir.join("queued.log").display(),
         behaviour = dir.join("behaviour").display(),
+        orphan = dir.join("orphan.pid").display(),
     );
     std::fs::write(&codex, script).unwrap();
     chmod(&codex, 0o755);
@@ -391,4 +394,137 @@ fn a_daemon_restart_during_a_live_turn_gives_no_wake_before_its_end() {
     let runs = queued_runs(&session, 1);
     let batch = wake_turn(&session, "w1", &message(&session, &runs[0])).unwrap();
     assert_eq!(mails(&batch), [("during the live turn".to_owned(), false)]);
+}
+
+/// A failed wake is counted: its turn, which Codex may still start, is not the person's, so the
+/// limit holds after it.
+#[test]
+fn a_failed_wake_is_counted() {
+    let session = idle();
+    for round in 1..=9 {
+        woken_round(&session, round, round - 1);
+    }
+    behave(&session, "fail");
+    session.mail("m10", "reply 10");
+    let runs = queued_runs(&session, 10);
+    behave(&session, "");
+    // Codex had queued it after all: its turn comes, holding its mark.
+    let batch = wake_turn(&session, "w10", &message(&session, &runs[9])).unwrap();
+    session.seen(&batch);
+    session.stop("w10");
+    session.mail("m11", "reply 11");
+    queued_runs(&session, 10);
+    assert_eq!(reasons(&session), ["not_woken_wakes"]);
+}
+
+/// A person's prompt between a wake and its turn starts the count again once: the wake's own
+/// turn, coming after, does not.
+#[test]
+fn a_persons_prompt_between_a_wake_and_its_turn_resets_the_count_once() {
+    let session = idle();
+    for round in 1..=9 {
+        woken_round(&session, round, round - 1);
+    }
+    session.mail("m10", "reply 10");
+    let tenth = message(&session, &queued_runs(&session, 10)[9]);
+    let batch = session.prompt("p1").unwrap();
+    session.seen(&batch);
+    session.stop("p1");
+    woken_round(&session, 11, 10);
+    // The tenth wake's own turn, late, holds its mark: it is not the person's.
+    assert_eq!(wake_turn(&session, "w10", &tenth), None);
+    session.stop("w10");
+    for round in 12..=20 {
+        woken_round(&session, round, round - 1);
+    }
+    // Ten since the person's prompt, rounds 11 to 20: no eleventh.
+    session.mail("m21", "reply 21");
+    queued_runs(&session, 20);
+    assert_eq!(reasons(&session), ["not_woken_wakes"]);
+}
+
+#[test]
+fn a_daemon_restart_leaves_the_open_turns_mail_to_be_given_again() {
+    let session = attending();
+    let context = session.prompt("t1").expect("the batch");
+    session.home.ok(&["daemon", "stop"]);
+    session.home.ok(&["daemon", "start"]);
+    session.seen(&context);
+    // Its `Stop` comes after the restart ended the turn: it settles nothing.
+    session.stop("t1");
+    assert!(session.pending());
+    let again = session.prompt("t2").expect("the batch again");
+    assert_eq!(mails(&again), [("hello".to_owned(), true)]);
+}
+
+/// A `codex queue` that exits but leaves a process holding its stderr open is reported within
+/// the time allowed, and what it left is ended.
+#[test]
+fn a_codex_queue_that_leaves_a_process_behind_is_unconfirmed_in_time() {
+    let session = idle();
+    session
+        .home
+        .set_env("DESCANT_TEST_QUEUE_WITHIN_MS", Some("500"));
+    session.home.ok(&["daemon", "stop"]);
+    restart(&session);
+    assert_eq!(session.prompt("t1"), None);
+    session.stop("t1");
+    behave(&session, "orphan");
+    session.mail("2", "left behind");
+    queued_runs(&session, 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reasons(&session) != ["woken_unconfirmed"] {
+        assert!(Instant::now() < deadline, "{:?}", waiting(&session));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pid =
+        std::fs::read_to_string(session.home.state.parent().unwrap().join("orphan.pid")).unwrap();
+    let proc = PathBuf::from(format!("/proc/{}", pid.trim()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // Ended and reaped by its parent shell's end, or left a zombie of init's: not running.
+    while std::fs::read_to_string(proc.join("stat"))
+        .is_ok_and(|stat| !stat.split(") ").nth(1).unwrap_or("").starts_with('Z'))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the process left behind still runs"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A session its server names first, as Codex's MCP server does with no `CODEX_HOME` set, is
+/// woken under the same home its hooks name: Codex's default, `~/.codex`.
+#[test]
+fn a_session_its_server_named_first_is_woken_under_its_hooks_home() {
+    let mut session = idle();
+    let user = session.home.state.parent().unwrap().join("user");
+    std::fs::create_dir(&user).unwrap();
+    session.id = "019b0c1e-0000-7000-8000-000000000002".into();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_descant"));
+    command
+        .args(["mcp", "--attended", "--state-dir"])
+        .arg(&session.home.state)
+        .env_remove("DESCANT_STATE_DIR")
+        .env_remove("CODEX_HOME")
+        .env("HOME", &user)
+        .env("PATH", session.home.path());
+    let mut mcp = Mcp::spawn(command);
+    mcp.meta = json!({"sessionId": session.id});
+    let attended = mcp.call("attend", &json!({"team": "lead-peer"})).unwrap();
+    assert_eq!(attended["attends"], "lead-peer", "{attended}");
+    let hook = |event: &str, turn: &str| {
+        let out = session
+            .home
+            .hook_with(CODEX, event, &session.input(event, turn), |command| {
+                command.env_remove("CODEX_HOME").env("HOME", &user);
+            });
+        assert!(out.status.success());
+    };
+    hook("UserPromptSubmit", "t1");
+    hook("Stop", "t1");
+    session.mail("2", "two");
+    let runs = queued_runs(&session, 1);
+    let (home, _) = runs[0].split_once('|').unwrap();
+    assert_eq!(PathBuf::from(home), user.join(".codex"));
 }

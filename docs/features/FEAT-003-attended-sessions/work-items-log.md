@@ -382,3 +382,38 @@ DECISIONS: version 0.0.2; the release stays a draft for the owner to publish, as
 NOT DONE: publishing the draft release (the owner's)
 RISK ACCEPTED: none
 ```
+
+```text
+ITEM: FEAT-003/WP-008
+RESULT: ready for the independent check (risk contract, integration)
+COMMIT: 3694db1
+TREE: 3292dbecc7d31adc0f207e7d50444f23900d508e
+VERIFIED: full — cargo xtask verify — pass on this tree
+ACCEPTANCE:
+  on recorded Codex hook inputs: completed, interrupted, ended and missing-mark turns as in WP-003 — pass — cli tests/codex_sessions.rs a_completed_turn_acknowledges_the_mail_pending_before_the_session_attended, an_interrupted_turn_gives_its_mail_again, a_session_that_ends_leaves_its_mail_to_be_given_again, a_turn_whose_mark_is_not_in_the_transcript_gives_its_mail_again; agents tests/hooks.rs reads the five recorded Codex 0.163.0 inputs and finds the mark in the recorded rollout line
+           seen failing: the interrupted cases, with `Interrupt` not handled
+  mail during a turn wakes at its end — pass — mail_sent_during_a_turn_with_none_wakes_the_session_at_its_end; an_interrupted_turns_mail_wakes_the_session
+           seen failing: n/a, new
+  the wake limit as in WP-005, including a person's prompt after a failed `codex queue` — pass — the_tenth_wake_in_a_row_is_the_last_until_the_persons_prompt; a_failing_codex_queue_is_run_once_and_the_view_says_so (the tenth wake fails, is counted, the person's prompt resets the count, ten more and no eleventh)
+           seen failing: n/a, new
+  a failing or slow `codex queue` (a stand-in on PATH) is run once and the view says so — pass — a_failing_codex_queue_is_run_once_and_the_view_says_so (reason woken_unconfirmed, its words carry the command's stderr), a_slow_codex_queue_is_run_once_and_the_view_says_so (DESCANT_TEST_QUEUE_WITHIN_MS=300; "no answer within 300 ms"); daemon unit test one_codex_wake_is_queued_until_the_sessions_next_turn
+           seen failing: mail_sent_while_the_session_is_idle_queues_one_wake and the slow case, with the one-queued-wake guard removed
+  the daemon killed just before and just after running it queues no second wake for that session — pass — a_daemon_killed_around_codex_queue_queues_no_second_wake (crash points codex_queue and codex_queue_ran; after the restart the view says not_woken_unknown and no run is added)
+           seen failing: n/a, new
+  the daemon restarted during a live turn, then mail sent, gives no wake before that turn's end, and the view says the session's state is unknown — pass — a_daemon_restart_during_a_live_turn_gives_no_wake_before_its_end
+           seen failing: n/a, new
+OUTSIDE THE PACKAGE: cli tests: the Session helper takes an agent; Home gains set_env (environment for every descant run and the daemon it starts) and codex_home (CODEX_HOME of every hook)
+DECISIONS: `codex` is the one the daemon's PATH finds (the design's "its PATH", read as the daemon's: no protocol field carries a session's PATH); a hook's CODEX_HOME is its environment's or ~/.codex; the message is "Descant: new mail. (descant-wake:<nonce>)"; a command still running at 10 s is killed; the failure stays in the view until the wake's own turn or the person's; waking now looks at every idle session, not only those with a waiter; the reason code is woken_unconfirmed; protocol unchanged (reasons are strings)
+NOT DONE: none
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-003/WP-008
+RESULT: SEND BACK (independent check, round 1, Codex) — cause: code-error
+COMMIT: 3694db1
+FINDINGS:
+  1. crates/daemon/src/sessions.rs:96 — a session Codex's MCP server registered first, with no CODEX_HOME set, kept no home, so `codex queue` ran under the daemon's CODEX_HOME, not the one the session's hooks named. Fix: the server and the hooks name the home alike (`descant_protocol::codex_home_of_env`: the environment's, or ~/.codex); a session with none runs `codex queue` with CODEX_HOME removed, never the daemon's.
+  2. crates/daemon/src/waking.rs:315 — after a non-zero exit, stderr was read to its end with no deadline: a process the command left holding stderr kept the failure from the view. Fix: stderr read on a thread of its own and waited for within the same 10 s; the command runs in a process group of its own, ended on a timeout and when stderr is not closed in time.
+  3. crates/cli/tests/codex_sessions.rs — missing: a person's prompt between a Codex wake and its late turn; a failed wake shown counted; a daemon restart with a batch-bearing turn open. Fix: tests added.
+```

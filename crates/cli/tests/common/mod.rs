@@ -99,11 +99,26 @@ impl Home {
     /// gives its output; the test process is the session's process, as `claude` is a hook's
     /// parent.
     pub fn hook(&self, agent: &str, event: &str, input: &str) -> Output {
+        self.hook_with(agent, event, input, |command| {
+            command.env("CODEX_HOME", self.codex_home());
+        })
+    }
+
+    /// [`Home::hook`], with the environment `set` gives it instead of `CODEX_HOME`.
+    pub fn hook_with(
+        &self,
+        agent: &str,
+        event: &str,
+        input: &str,
+        set: impl FnOnce(&mut Command),
+    ) -> Output {
         let state = self.state.display().to_string();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_descant"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_descant"));
+        command
             .args(["hook", agent, event, "--state-dir", &state])
-            .env_remove("DESCANT_STATE_DIR")
-            .env("CODEX_HOME", self.codex_home())
+            .env_remove("DESCANT_STATE_DIR");
+        set(&mut command);
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
