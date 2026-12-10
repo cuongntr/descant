@@ -1,8 +1,8 @@
 // The control channel as Descant's pi extension speaks it (FEAT-002 design, "Agent tools"):
-// for each tool call, connect to the daemon's socket, say `hello`, read the worker's credential
-// file, make one call, and close. Nothing is kept between calls, as `descant mcp` keeps nothing:
-// a daemon that is down is `daemon_unreachable` whatever became of the file, and a stopped
-// worker's call is `not_registered`.
+// for each call, connect to the daemon's socket, say `hello`, read the worker's credential file
+// (or, in an attended session, the registration key), make one call, and close. Nothing is kept
+// between calls, as `descant mcp` keeps nothing: a daemon that is down is `daemon_unreachable`
+// whatever became of the file, and a stopped worker's call is `not_registered`.
 
 import { lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { createConnection, type Socket } from "node:net";
@@ -99,7 +99,7 @@ class Connection {
 
   private readonly socket: Socket;
 
-  private constructor(socket: Socket) {
+  constructor(socket: Socket) {
     this.socket = socket;
     socket.on("data", (chunk: Buffer) => {
       this.buffered = Buffer.concat([this.buffered, chunk]);
@@ -118,11 +118,25 @@ class Connection {
     socket.on("close", () => fail(new Error("the connection closed")));
   }
 
-  static open(path: string): Promise<Connection> {
+  /** Connects to `path`, within `withinMs` when given. */
+  static open(path: string, withinMs?: number): Promise<Connection> {
     return new Promise((done, failed) => {
       const socket = createConnection(path);
-      socket.once("connect", () => done(new Connection(socket)));
-      socket.once("error", (e) => failed(unreachable(path, e.message)));
+      const timer =
+        withinMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              socket.destroy();
+              failed(unreachable(path, `no connection within ${withinMs / 1000} s`));
+            }, withinMs);
+      socket.once("connect", () => {
+        clearTimeout(timer);
+        done(new Connection(socket));
+      });
+      socket.once("error", (e) => {
+        clearTimeout(timer);
+        failed(unreachable(path, e.message));
+      });
     });
   }
 
@@ -139,12 +153,15 @@ class Connection {
     }
   }
 
-  private nextLine(): Promise<string> {
+  private nextLine(withinMs: number | null): Promise<string> {
     return new Promise((done, failed) => {
-      const timer = setTimeout(() => {
-        this.waiting = null;
-        failed(new Error(`no answer within ${ANSWER_TIMEOUT_MS / 1000} s`));
-      }, ANSWER_TIMEOUT_MS);
+      const timer =
+        withinMs === null
+          ? undefined
+          : setTimeout(() => {
+              this.waiting = null;
+              failed(new Error(`no answer within ${withinMs / 1000} s`));
+            }, withinMs);
       this.waiting = (line) => {
         clearTimeout(timer);
         if (line instanceof Error) failed(line);
@@ -155,10 +172,10 @@ class Connection {
   }
 
   /** Calls `method` and gives its result; a refusal or a fault as a [`CallError`]. */
-  async call(method: string, params: object): Promise<unknown> {
+  async call(method: string, params: object, withinMs: number | null = ANSWER_TIMEOUT_MS): Promise<unknown> {
     const id = this.nextId++;
     this.socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    const answer = JSON.parse(await this.nextLine()) as {
+    const answer = JSON.parse(await this.nextLine(withinMs)) as {
       id?: unknown;
       result?: unknown;
       error?: { code: number; message: string; data?: { refusal?: Refusal } };
@@ -184,22 +201,59 @@ class Connection {
   }
 }
 
+/** How a call is made: its time limits, and what names its caller. */
+export interface Calling {
+  /** The fields that name the caller, merged into the call's params: `{ credential }` or
+   *  `{ session }`. Throws a [`CallError`] when they cannot be had. */
+  caller: () => Record<string, unknown>;
+  /** How long to wait to connect; unlimited when absent. */
+  connectWithinMs?: number;
+  /** How long to wait for each answer; `null` for no limit, as a waiting call has. */
+  answerWithinMs?: number | null;
+  /** Given the connection once it is open, so that the caller can close it. */
+  opened?: (connection: { close(): void }) => void;
+}
+
 /**
  * Makes one call of the control channel as the worker: `method` with `args` and the worker's
  * credential. Gives the result; throws a [`CallError`] with the refusal's code when the daemon
  * refused, or with the message alone when the call failed otherwise.
  */
 export async function call(endpoint: Endpoint, method: string, args: object): Promise<unknown> {
-  checkPrivate(endpoint.stateDir);
-  const socket = join(endpoint.stateDir, "daemon.sock");
-  const connection = await Connection.open(socket);
+  return callAs(endpoint.stateDir, method, args, {
+    caller: () => {
+      try {
+        return { credential: readFileSync(endpoint.credentialFile, "utf8").trim() };
+      } catch (e) {
+        throw new CallError(
+          "not_registered",
+          `cannot read the credential file ${endpoint.credentialFile}: ${(e as Error).message}`,
+        );
+      }
+    },
+  });
+}
+
+/** Makes one call of the control channel to the daemon of `stateDir`, as `calling` says. */
+export async function callAs(
+  stateDir: string,
+  method: string,
+  args: object,
+  calling: Calling,
+): Promise<unknown> {
+  checkPrivate(stateDir);
+  const socket = join(stateDir, "daemon.sock");
+  const connection = await Connection.open(socket, calling.connectWithinMs);
+  calling.opened?.(connection);
+  const answerWithin = calling.answerWithinMs === undefined ? ANSWER_TIMEOUT_MS : calling.answerWithinMs;
   try {
     let hello: HelloResult;
     try {
-      hello = (await connection.call("hello", {
-        protocol: PROTOCOL_VERSION,
-        client: "descant pi extension",
-      })) as HelloResult;
+      hello = (await connection.call(
+        "hello",
+        { protocol: PROTOCOL_VERSION, client: "descant pi extension" },
+        answerWithin ?? ANSWER_TIMEOUT_MS,
+      )) as HelloResult;
     } catch (e) {
       if (e instanceof CallError) throw e;
       // A daemon that took the connection but did not answer `hello` is not reached.
@@ -214,17 +268,9 @@ export async function call(endpoint: Endpoint, method: string, args: object): Pr
         `the daemon speaks protocol ${hello.protocol} and this extension ${PROTOCOL_VERSION}; use the same Descant version for both (restart the daemon after an upgrade)`,
       );
     }
-    let credential: string;
+    const caller = calling.caller();
     try {
-      credential = readFileSync(endpoint.credentialFile, "utf8").trim();
-    } catch (e) {
-      throw new CallError(
-        "not_registered",
-        `cannot read the credential file ${endpoint.credentialFile}: ${(e as Error).message}`,
-      );
-    }
-    try {
-      return await connection.call(method, { ...args, credential });
+      return await connection.call(method, { ...args, ...caller }, answerWithin);
     } catch (e) {
       if (e instanceof CallError) throw e;
       // The request may have reached the daemon before it stopped answering.

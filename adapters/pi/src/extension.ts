@@ -7,8 +7,13 @@
 //
 // The daemon gives it, in the worker's environment: DESCANT_STATE_DIR, DESCANT_CREDENTIAL_FILE,
 // and DESCANT_PERMISSIONS (`refuse` or `allow`; anything else refuses).
+//
+// In the Human's own pi session, the loader `descant setup` writes calls it with the state
+// directory and the `descant` binary, and with no worker credential it runs attended
+// (attended.ts).
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { attended, type AttendedOptions } from "./attended.ts";
 import { call, CallError, endpointFromEnv } from "./control.ts";
 import { TOOLS } from "./generated/control.ts";
 
@@ -29,7 +34,14 @@ function answer(value: unknown, isError: boolean) {
   };
 }
 
-export default function descant(pi: ExtensionAPI): void {
+export default function descant(pi: ExtensionAPI, options?: AttendedOptions): void {
+  if (options !== undefined) {
+    // A worker has its own copy, loaded with `-e`: the loader adds nothing to it.
+    if (!process.env["DESCANT_CREDENTIAL_FILE"]) {
+      attended(pi, options);
+    }
+    return;
+  }
   const endpoint = endpointFromEnv(process.env);
   const refuse = process.env["DESCANT_PERMISSIONS"] !== "allow";
 

@@ -329,6 +329,13 @@ impl Attended {
         self.wakes.forget(session);
     }
 
+    /// The agent reports `session` idle: so it is, if the daemon does not know its state. A
+    /// session the daemon saw a turn of keeps what that turn showed, since a report can cross a
+    /// turn's start on the way.
+    pub(crate) fn reported_idle(&self, session: SessionId) {
+        self.activities().entry(session).or_insert(Activity::Idle);
+    }
+
     fn set(&self, session: SessionId, activity: Option<Activity>) {
         let mut activities = self.activities();
         match activity {
@@ -570,6 +577,31 @@ mod tests {
         assert_eq!(attended.activity(session), Some(Activity::Idle));
         ended(&mut store, &attended, session, "it ended").unwrap();
         assert_eq!(attended.activity(session), None);
+    }
+
+    #[test]
+    fn an_idle_report_makes_only_an_unknown_session_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("state.db")).unwrap();
+        let attended = Attended::new(dir.path().join("attended.key"));
+        let session = store
+            .register_session(&NewSession {
+                agent: "pi",
+                agent_session: Some("a"),
+                process: None,
+                directory: "/work",
+                codex_home: None,
+            })
+            .unwrap();
+        attended.reported_idle(session);
+        assert_eq!(attended.activity(session), Some(Activity::Idle));
+        turn_start(&mut store, &[7; 32], &attended, session, &start("t1")).unwrap();
+        // A report that crossed the turn's start on the way leaves it busy.
+        attended.reported_idle(session);
+        assert_eq!(
+            attended.activity(session),
+            Some(Activity::Busy("t1".into()))
+        );
     }
 
     #[test]

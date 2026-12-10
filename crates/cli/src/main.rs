@@ -97,6 +97,15 @@ enum Command {
         #[arg(long)]
         wait: bool,
     },
+    /// The tool `found` of an attended pi session, for Descant's extension in pi, which cannot
+    /// read scores or start the daemon itself: reads the session and the tool's arguments as
+    /// JSON on stdin, and prints the tool's answer as JSON, `{"result": …}` or `{"error": …}`.
+    #[command(hide = true)]
+    PiFound {
+        /// The state directory of the Descant that set the session up.
+        #[arg(long)]
+        state_dir: std::path::PathBuf,
+    },
     /// Serve Descant's tools to a coding agent over stdio, as the participant whose credential
     /// is in the file. The daemon names this command in each worker's configuration; `descant
     /// setup` names it with `--attended` in the Human's own agent's.
@@ -185,6 +194,16 @@ fn main() -> ExitCode {
     {
         return hook(agent, event, state_dir, *wait);
     }
+    if let Command::PiFound { state_dir } = &cli.command {
+        let mut input = String::new();
+        // An unread input is answered as one that is not JSON.
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+        println!(
+            "{}",
+            descant_mcp::pi_found(&StateDir::at(state_dir), &team::Founding, &input)
+        );
+        return ExitCode::SUCCESS;
+    }
     // The attended server's state directory is its argument, whatever the environment says.
     let outcome = if let Command::Mcp {
         attended: true,
@@ -259,7 +278,7 @@ fn run(command: Command) -> Result<(), String> {
     }
     let state = StateDir::from_env().map_err(|e| e.to_string())?;
     match command {
-        Command::Score { .. } | Command::Hook { .. } => {
+        Command::Score { .. } | Command::Hook { .. } | Command::PiFound { .. } => {
             unreachable!("answered before, without the state directory")
         }
         Command::Daemon { action } => match action {

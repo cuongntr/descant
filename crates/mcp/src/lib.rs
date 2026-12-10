@@ -136,12 +136,7 @@ impl<'a> Attended<'a> {
     /// The session making a call with `meta`: Codex's, by the session id in `_meta`; otherwise
     /// Claude Code's, by this server's parent, the `claude` process.
     fn session(&self, meta: &Value) -> Result<By, ToolError> {
-        let key = std::fs::read_to_string(self.state.attended_key()).map_err(|_| ToolError {
-            refusal: Some(Refusal::NotRegistered),
-            message: "Descant is not set up for this session: it has no registration key; \
-                      `descant setup` sets it up"
-                .to_owned(),
-        })?;
+        let key = registration_key(&self.state)?;
         let codex = match meta
             .get("sessionId")
             .or_else(|| meta.get("x-codex-turn-metadata")?.get("session_id"))
@@ -158,7 +153,7 @@ impl<'a> Attended<'a> {
         };
         let caller = match codex {
             Some(id) => SessionCaller {
-                key: Credential::new(&key),
+                key,
                 agent: SessionAgent::Codex,
                 session_id: Some(id.to_owned()),
                 process: None,
@@ -167,7 +162,7 @@ impl<'a> Attended<'a> {
                 codex_program: descant_protocol::codex_program_of_env(),
             },
             None => SessionCaller {
-                key: Credential::new(&key),
+                key,
                 agent: SessionAgent::ClaudeCode,
                 session_id: None,
                 process: Some(std::os::unix::process::parent_id()),
@@ -179,21 +174,52 @@ impl<'a> Attended<'a> {
         Ok(By::Session(caller))
     }
 
-    /// `found`: reads the score, starts the daemon when none runs, and founds the team in the
-    /// session's working directory; the session then attends it.
     fn found(&self, by: &By, arguments: Value) -> Result<Value, ToolError> {
-        let params = Tool::found_params(arguments).map_err(fault)?;
-        let score = self.founding.read_score(&params.score).map_err(fault)?;
-        let mut client = match connect(&self.state) {
-            Err(e) if e.refusal == Some(Refusal::DaemonUnreachable) => {
-                self.founding.start_daemon(&self.state).map_err(fault)?;
-                connect(&self.state)?
-            }
-            connected => connected?,
-        };
-        let call = Tool::found(by, params, score, self.directory.clone());
-        make(&mut client, call)
+        found(&self.state, self.founding, by, arguments, &self.directory)
     }
+}
+
+/// The registration key of `state`, which every call of an attended session carries.
+///
+/// # Errors
+///
+/// `not_registered` when there is none: Descant is not set up.
+pub fn registration_key(state: &StateDir) -> Result<Credential, ToolError> {
+    let key = std::fs::read_to_string(state.attended_key()).map_err(|_| ToolError {
+        refusal: Some(Refusal::NotRegistered),
+        message: "Descant is not set up for this session: it has no registration key; \
+                  `descant setup` sets it up"
+            .to_owned(),
+    })?;
+    Ok(Credential::new(&key))
+}
+
+/// The tool `found` of the attended session `by`: reads the score, starts the daemon when none
+/// runs, and founds the team in `directory`, the session's working directory; the session then
+/// attends it. pi's extension calls it through `descant pi-found`.
+///
+/// # Errors
+///
+/// [`ToolError`] when the score cannot be read, the daemon cannot be started, or the call is
+/// refused.
+pub fn found(
+    state: &StateDir,
+    founding: &dyn Founding,
+    by: &By,
+    arguments: Value,
+    directory: &str,
+) -> Result<Value, ToolError> {
+    let params = Tool::found_params(arguments).map_err(fault)?;
+    let score = founding.read_score(&params.score).map_err(fault)?;
+    let mut client = match connect(state) {
+        Err(e) if e.refusal == Some(Refusal::DaemonUnreachable) => {
+            founding.start_daemon(state).map_err(fault)?;
+            connect(state)?
+        }
+        connected => connected?,
+    };
+    let call = Tool::found(by, params, score, directory.to_owned());
+    make(&mut client, call)
 }
 
 impl Daemon for Attended<'_> {
@@ -221,6 +247,44 @@ impl Daemon for Attended<'_> {
             }
         }
         make(&mut client, call)
+    }
+}
+
+/// The answer of an attended pi session's `found`, as `descant pi-found` prints it for Descant's
+/// extension in pi: `{"result": …}` or `{"error": …}`. `input` is the call, as JSON: the
+/// session's `session_id`, `process` and `directory`, and the tool's `arguments`.
+#[must_use]
+pub fn pi_found(state: &StateDir, founding: &dyn Founding, input: &str) -> Value {
+    let answer = (|| {
+        let mut input: Value =
+            serde_json::from_str(input).map_err(|e| fault(format!("reading the call: {e}")))?;
+        let text_of = |name: &str| {
+            input[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| fault(format!("reading the call: no `{name}`")))
+        };
+        let session_id = text_of("session_id")?;
+        let directory = text_of("directory")?;
+        let process = input["process"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .ok_or_else(|| fault("reading the call: no `process`".to_owned()))?;
+        let by = By::Session(SessionCaller {
+            key: registration_key(state)?,
+            agent: SessionAgent::Pi,
+            session_id: Some(session_id),
+            process: Some(process),
+            directory: directory.clone(),
+            codex_home: None,
+            codex_program: None,
+        });
+        let arguments = input["arguments"].take();
+        found(state, founding, &by, arguments, &directory)
+    })();
+    match answer {
+        Ok(result) => json!({ "result": result }),
+        Err(error) => json!({ "error": error }),
     }
 }
 

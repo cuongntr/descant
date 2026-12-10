@@ -577,6 +577,10 @@
           ],
           "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
         },
+        "idle": {
+          "description": "The agent reports the session idle as it makes the call, as pi's extension does with\n`ctx.isIdle()`: a session whose state the daemon does not know, since it started, is then\nidle. Left out, or false, it changes nothing.",
+          "type": "boolean"
+        },
         "session": {
           "anyOf": [
             {

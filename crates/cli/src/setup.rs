@@ -1,7 +1,7 @@
 //! `descant setup`: sets up, or with `--remove` takes out, the Human's own coding agents:
-//! Claude Code and Codex.
+//! Claude Code, Codex and pi.
 
-use descant_attended::setup::{self, ClaudeCodeHome, CodexHome, Run, Setup};
+use descant_attended::setup::{self, ClaudeCodeHome, CodexHome, PiHome, Run, Setup};
 use descant_protocol::StateDir;
 
 /// `descant setup`'s arguments.
@@ -40,6 +40,14 @@ pub(crate) fn setup(state: &StateDir, args: &Args) -> Result<(), String> {
         std::env::var_os("PATH").as_deref(),
     );
     let codex_running = descant_daemon::processes_running("codex").unwrap_or_default();
+    let pi = PiHome::from(
+        std::env::var_os("PI_CODING_AGENT_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from),
+        std::env::home_dir(),
+        std::env::var_os("PATH").as_deref(),
+    );
+    let pi_running = descant_daemon::processes_running("pi").unwrap_or_default();
     let mut out = std::io::stdout().lock();
     let mut s = Setup {
         descant,
@@ -48,6 +56,8 @@ pub(crate) fn setup(state: &StateDir, args: &Args) -> Result<(), String> {
         claude_running,
         codex,
         codex_running,
+        pi,
+        pi_running,
         out: &mut out,
     };
     let run = Run {

@@ -399,6 +399,11 @@ pub struct WaitArgs {
     /// after a later turn of its session started is released at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_turn: Option<String>,
+    /// The agent reports the session idle as it makes the call, as pi's extension does with
+    /// `ctx.isIdle()`: a session whose state the daemon does not know, since it started, is then
+    /// idle. Left out, or false, it changes nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
 }
 
 /// The answer of `session.wait`.

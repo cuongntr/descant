@@ -128,7 +128,10 @@ fn wait_once(
 ) -> Result<Waited, ClientError> {
     let mut client = Client::connect_within(state, "hook", ANSWER_WITHIN)?;
     client.answers_within(WAIT_AT_MOST)?;
-    let args = WaitArgs { agent_turn };
+    let args = WaitArgs {
+        agent_turn,
+        idle: false,
+    };
     client.call(Call::SessionWait(session_with(caller, args)))
 }
 

@@ -75,6 +75,8 @@ struct World {
     config: Option<PathBuf>,
     /// `CODEX_HOME`, when the test has Codex.
     codex: Option<PathBuf>,
+    /// `PI_CODING_AGENT_DIR`, when the test has pi.
+    pi: Option<PathBuf>,
 }
 
 impl World {
@@ -99,6 +101,7 @@ impl World {
             dir,
             config,
             codex: None,
+            pi: None,
         }
     }
 
@@ -151,6 +154,7 @@ impl World {
             .env_remove("DESCANT_LISTING_HOLD")
             .env_remove("DESCANT_AGENT_SETS_SERVER")
             .env_remove("CODEX_HOME")
+            .env_remove("PI_CODING_AGENT_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -160,6 +164,9 @@ impl World {
         };
         if let Some(codex) = &self.codex {
             command.env("CODEX_HOME", codex);
+        }
+        if let Some(pi) = &self.pi {
+            command.env("PI_CODING_AGENT_DIR", pi);
         }
         command
     }
@@ -1423,4 +1430,229 @@ fn removal_keeps_what_the_human_wrote_in_codexs_config_since_setup() {
     let after = std::fs::read_to_string(world.codex_config_path()).unwrap();
     assert!(after.contains("# since setup"), "{after}");
     assert!(!after.contains("descant"), "{after}");
+}
+
+/// A pi agent directory's own file, which setup leaves alone.
+const PI_SETTINGS: &str = "{\"defaultModel\": \"m\"}\n";
+
+impl World {
+    /// Claude Code as in [`World::new`], and pi with `PI_CODING_AGENT_DIR` set, holding a
+    /// settings file and no extension.
+    fn with_pi() -> Self {
+        let mut world = Self::new();
+        let pi = world.dir.path().join("pi-agent");
+        std::fs::create_dir(&pi).unwrap();
+        std::fs::write(pi.join("settings.json"), PI_SETTINGS).unwrap();
+        world.pi = Some(pi);
+        world
+    }
+
+    fn pi_loader_path(&self) -> PathBuf {
+        self.pi.as_ref().unwrap().join("extensions/descant.js")
+    }
+
+    fn pi_extension_path(&self) -> PathBuf {
+        self.home.state.join("pi/descant-pi.js")
+    }
+
+    fn assert_pi_set_up(&self) {
+        let loader = std::fs::read_to_string(self.pi_loader_path()).unwrap();
+        assert!(loader.starts_with("// descant loader\n"), "{loader}");
+        assert!(
+            loader.contains(&format!("const stateDir = \"{}\";", self.state())),
+            "{loader}"
+        );
+        assert!(
+            loader.contains(&format!(
+                "const descant = \"{}\";",
+                env!("CARGO_BIN_EXE_descant")
+            )),
+            "{loader}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(self.pi_extension_path()).unwrap(),
+            std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../adapters/pi/dist/descant-pi.js")
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(self.pi.as_ref().unwrap().join("settings.json")).unwrap(),
+            PI_SETTINGS
+        );
+    }
+
+    fn assert_pi_removed(&self) {
+        assert!(!self.pi_loader_path().exists());
+        assert_eq!(
+            std::fs::read_to_string(self.pi.as_ref().unwrap().join("settings.json")).unwrap(),
+            PI_SETTINGS
+        );
+    }
+}
+
+/// AC-003, AC-008 and AC-012 for pi: listed and changed nothing without `--yes`; set up once,
+/// twice changing nothing; removal takes the loader out and says the file is as it was.
+#[test]
+fn pi_is_listed_set_up_once_and_taken_out() {
+    let world = World::with_pi();
+    let listed = world.ok(&["setup"]);
+    assert!(!world.pi_loader_path().exists());
+    assert!(!world.pi_extension_path().exists());
+    for said in [
+        "pi:".to_owned(),
+        format!(
+            "{}: adds the loader of Descant's extension",
+            world.pi_loader_path().display()
+        ),
+        format!(
+            "{}: Descant's extension, written from this binary",
+            world.pi_extension_path().display()
+        ),
+        format!(
+            "backed up first, once, to {}",
+            world
+                .home
+                .state
+                .join("setup-backup/pi-descant.js")
+                .display()
+        ),
+        format!(
+            "- Setup installs code into pi: the loader {} runs Descant's extension, {}",
+            world.pi_loader_path().display(),
+            world.pi_extension_path().display()
+        ),
+    ] {
+        assert!(listed.contains(&said), "{said:?} not in:\n{listed}");
+    }
+
+    world.ok(&["setup", "--yes"]);
+    world.assert_set_up();
+    world.assert_pi_set_up();
+    let set_up = std::fs::read(world.pi_loader_path()).unwrap();
+    let again = world.ok(&["setup", "--yes"]);
+    assert_eq!(std::fs::read(world.pi_loader_path()).unwrap(), set_up);
+    assert!(
+        again.contains(&format!(
+            "{}: Descant's loader is there",
+            world.pi_loader_path().display()
+        )),
+        "{again}"
+    );
+
+    let listed = world.ok(&["setup", "--remove"]);
+    assert!(
+        listed.contains(&format!(
+            "{}: takes out the loader of Descant's extension",
+            world.pi_loader_path().display()
+        )),
+        "{listed}"
+    );
+    assert!(world.pi_loader_path().exists());
+    let removed = world.ok(&["setup", "--remove", "--yes"]);
+    world.assert_removed();
+    world.assert_pi_removed();
+    assert!(
+        removed.contains(&format!(
+            "{}: as it was before setup",
+            world.pi_loader_path().display()
+        )),
+        "{removed}"
+    );
+}
+
+/// Setup and removal stopped at each of pi's steps, and run again, finish the work.
+#[test]
+fn pi_setup_and_removal_stopped_at_any_point_finish_when_run_again() {
+    for step in [
+        "setup-pi-extension",
+        "setup-backup-pi-loader",
+        "setup-pi-loader",
+    ] {
+        let world = World::with_pi();
+        let out = world.run(&["setup", "--yes"], &[("DESCANT_CRASH_AFTER", step)]);
+        assert_eq!(out.status.code(), Some(86), "{step}: {}", stderr(&out));
+        world.ok(&["setup", "--yes"]);
+        world.assert_pi_set_up();
+        world.ok(&["setup", "--remove", "--yes"]);
+        world.assert_pi_removed();
+        world.assert_removed();
+    }
+    let world = World::with_pi();
+    world.ok(&["setup", "--yes"]);
+    let out = world.run(
+        &["setup", "--remove", "--yes"],
+        &[("DESCANT_CRASH_AFTER", "remove-pi-loader")],
+    );
+    assert_eq!(out.status.code(), Some(86), "{}", stderr(&out));
+    world.ok(&["setup", "--remove", "--yes"]);
+    world.assert_pi_removed();
+    world.assert_removed();
+}
+
+/// A `descant.js` that is not Descant's loader, or is one for another state directory, makes
+/// setup refuse pi alone, changing nothing for it; removal leaves it.
+#[test]
+fn a_descant_js_not_of_this_descant_makes_setup_refuse_pi_alone() {
+    let other = "// descant loader\nconst stateDir = \"/elsewhere/state\";\n";
+    for (text, why) in [
+        ("export default () => {};\n", "is not Descant's loader"),
+        (other, "is Descant's loader for another state directory"),
+    ] {
+        let world = World::with_pi();
+        std::fs::create_dir_all(world.pi_loader_path().parent().unwrap()).unwrap();
+        std::fs::write(world.pi_loader_path(), text).unwrap();
+        let out = world.run(&["setup", "--yes"], &[]);
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains(why), "{}", stderr(&out));
+        assert_eq!(
+            std::fs::read_to_string(world.pi_loader_path()).unwrap(),
+            text
+        );
+        assert!(!world.pi_extension_path().exists());
+        // Claude Code is set up all the same.
+        world.assert_set_up();
+        world.ok(&["setup", "--remove", "--yes"]);
+        assert_eq!(
+            std::fs::read_to_string(world.pi_loader_path()).unwrap(),
+            text
+        );
+        world.assert_removed();
+    }
+}
+
+/// A loader written by someone else while setup runs is refused, and kept.
+#[test]
+fn a_descant_js_written_while_setup_runs_is_refused() {
+    let world = World::with_pi();
+    let loader = world.pi_loader_path();
+    let out = world.run(
+        &["setup", "--yes"],
+        &[("DESCANT_AGENT_WRITES", loader.to_str().unwrap())],
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("changed while setup ran"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(std::fs::read_to_string(&loader).unwrap(), "\n");
+}
+
+#[test]
+fn setup_warns_while_pi_runs() {
+    let world = World::with_pi();
+    let pi = world.home.bin.join("pi");
+    std::fs::write(&pi, "#!/bin/sh\nsleep 30\n").unwrap();
+    common::chmod(&pi, 0o755);
+    let mut running = Command::new(&pi).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let listed = world.ok(&["setup"]);
+    let _ = running.kill();
+    let _ = running.wait();
+    assert!(
+        listed.contains("warning: pi runs (process ") && listed.contains(&running.id().to_string()),
+        "{listed}"
+    );
 }

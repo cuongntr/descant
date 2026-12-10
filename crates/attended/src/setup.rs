@@ -49,9 +49,12 @@ macro_rules! say {
 }
 
 mod codex;
+mod pi;
 
 pub use codex::CodexHome;
 use codex::{CodexPlan, CodexRemoval};
+pub use pi::PiHome;
+use pi::{PiPlan, PiRemoval};
 
 /// Where Claude Code keeps what setup changes, as its own variables place it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +119,10 @@ pub struct Setup<'a> {
     pub codex: Option<CodexHome>,
     /// The pids of the Human's `codex` processes.
     pub codex_running: Vec<u32>,
+    /// pi's agent directory, if it has one.
+    pub pi: Option<PiHome>,
+    /// The pids of the Human's `pi` processes.
+    pub pi_running: Vec<u32>,
     /// Where setup says what it does.
     pub out: &'a mut dyn Write,
 }
@@ -127,6 +134,7 @@ impl std::fmt::Debug for Setup<'_> {
             .field("state", &self.state)
             .field("claude_code", &self.claude_code)
             .field("codex", &self.codex)
+            .field("pi", &self.pi)
             .finish_non_exhaustive()
     }
 }
@@ -154,12 +162,13 @@ pub fn setup(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
 fn setup_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     let claude = s.claude_code.clone().filter(ClaudeCodeHome::found);
     let codex = s.codex.clone().filter(CodexHome::found);
-    if claude.is_none() && codex.is_none() {
+    let pi = s.pi.clone().filter(PiHome::found);
+    if claude.is_none() && codex.is_none() && pi.is_none() {
         say!(
             s,
-            "No agent to set up: neither Claude Code nor Codex is on PATH or has a home."
+            "No agent to set up: none of Claude Code, Codex and pi is on PATH or has a home."
         )?;
-        return statements(s, None, None);
+        return statements(s, None, None, None);
     }
     let ours = Ours::new(&s.descant, &s.state);
     let mut refused = Vec::new();
@@ -173,24 +182,34 @@ fn setup_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
             .map_err(|e| refused.push(e))
             .ok()
     });
+    let pi = pi.and_then(|home| {
+        PiPlan::new(&ours, &s.state, home)
+            .map_err(|e| refused.push(e))
+            .ok()
+    });
+    let any = claude.is_some() || codex.is_some() || pi.is_some();
     if let Some(plan) = &claude {
         plan.list(s, &ours)?;
     }
     if let Some(plan) = &codex {
         plan.list(s, &ours)?;
     }
-    if (claude.is_some() || codex.is_some()) && !s.state.attended_key().exists() {
+    if let Some(plan) = &pi {
+        plan.list(s)?;
+    }
+    if any && !s.state.attended_key().exists() {
         say!(
             s,
             "  {}: the registration key, written (0600)",
             s.state.attended_key().display()
         )?;
     }
-    running_warning(s, claude.is_some(), codex.is_some())?;
+    running_warning(s, claude.is_some(), codex.is_some(), pi.is_some())?;
     statements(
         s,
         claude.as_ref().map(|plan| &plan.home),
         codex.as_ref().map(|plan| &plan.home),
+        pi.as_ref().map(|plan| &plan.home),
     )?;
     if !run.yes {
         listing_read();
@@ -200,7 +219,7 @@ fn setup_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         )?;
         return refusals(&refused);
     }
-    if claude.is_none() && codex.is_none() {
+    if !any {
         return refusals(&refused);
     }
 
@@ -221,6 +240,13 @@ fn setup_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
             s,
             "Set up. Codex sessions started from now on with `--dangerously-bypass-hook-trust` \
              run Descant's hooks; every Codex session has its tools."
+        )?;
+    }
+    if let Some(plan) = &pi {
+        plan.apply(s)?;
+        say!(
+            s,
+            "Set up. pi sessions started from now on run Descant's extension."
         )?;
     }
     refusals(&refused)
@@ -346,15 +372,23 @@ fn remove_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
         .filter(CodexHome::found)
         .map(|home| CodexRemoval::new(&ours, home))
         .transpose()?;
+    let pi =
+        s.pi.clone()
+            .filter(PiHome::found)
+            .map(|home| PiRemoval::new(&ours, home))
+            .transpose()?;
     let key = s.state.attended_key();
     list_removal(s, home.as_ref(), &found)?;
     if let Some(codex) = &codex {
         codex.list(s)?;
     }
+    if let Some(pi) = &pi {
+        pi.list(s)?;
+    }
     if key.exists() {
         say!(s, "  {}: the registration key, removed", key.display())?;
     }
-    running_warning(s, home.is_some(), codex.is_some())?;
+    running_warning(s, home.is_some(), codex.is_some(), pi.is_some())?;
     if !run.yes {
         listing_read();
         return say!(
@@ -369,6 +403,9 @@ fn remove_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     if let Some(codex) = &codex {
         codex.apply(s, &ours)?;
     }
+    if let Some(pi) = &pi {
+        pi.apply()?;
+    }
     match fs::remove_file(&key) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -382,6 +419,9 @@ fn remove_locked(s: &mut Setup<'_>, run: Run) -> Result<(), String> {
     if let Some(codex) = &codex {
         differences(s, &codex.home.hooks, codex::HOOKS_BACKUP, Format::Json)?;
         differences(s, &codex.home.config, codex::CONFIG_BACKUP, Format::Toml)?;
+    }
+    if let Some(pi) = &pi {
+        pi.differences(s)?;
     }
     // Nothing setup changed is left: the backups go too.
     match fs::remove_dir_all(s.state.setup_backup()) {
@@ -453,6 +493,8 @@ fn under_lock(
             claude_running: s.claude_running.clone(),
             codex: s.codex.clone(),
             codex_running: s.codex_running.clone(),
+            pi: s.pi.clone(),
+            pi_running: s.pi_running.clone(),
             out: &mut listing,
         },
         run,
@@ -1249,10 +1291,11 @@ fn lock(state: &StateDir, run: Run) -> Result<Option<File>, String> {
 
 /// Warns of each agent set up or taken out, `claude` and `codex` saying which, while a process of
 /// it runs for the Human.
-fn running_warning(s: &mut Setup<'_>, claude: bool, codex: bool) -> Result<(), String> {
+fn running_warning(s: &mut Setup<'_>, claude: bool, codex: bool, pi: bool) -> Result<(), String> {
     for (agent, running, concerned) in [
         ("Claude Code", s.claude_running.clone(), claude),
         ("Codex", s.codex_running.clone(), codex),
+        ("pi", s.pi_running.clone(), pi),
     ] {
         if !concerned || running.is_empty() {
             continue;
@@ -1273,6 +1316,7 @@ fn statements(
     s: &mut Setup<'_>,
     home: Option<&ClaudeCodeHome>,
     codex: Option<&CodexHome>,
+    pi: Option<&PiHome>,
 ) -> Result<(), String> {
     say!(s, "")?;
     say!(s, "What this means:")?;
@@ -1306,6 +1350,15 @@ fn statements(
         say!(
             s,
             "- Codex runs these hooks only once trusted: in sessions started with `codex --dangerously-bypass-hook-trust`, which lifts Codex's trust check for every hook of that session, yours and any project's included, or after you trust each of them when Codex asks. Until then a Codex session gets no mail at its turns and is not woken."
+        )?;
+    }
+    if let Some(pi) = pi {
+        say!(
+            s,
+            "- Setup installs code into pi: the loader {} runs Descant's extension, {}, inside every pi session you start, with all that a pi extension can do there; the extension runs `{} pi-found ...` for the tool `found`. Every pi session you start has the tools.",
+            pi.loader.display(),
+            s.state.pi_extension().display(),
+            s.descant.display()
         )?;
     }
     say!(
@@ -1350,6 +1403,8 @@ fn agent_writes(path: &Path) {
     if std::env::var_os("DESCANT_AGENT_WRITES").is_some_and(|at| Path::new(&at) == path) {
         let mut file = OpenOptions::new()
             .append(true)
+            .create(true)
+            .truncate(false)
             .open(path)
             .expect("the test's file");
         file.write_all(b"\n").expect("the test's write");

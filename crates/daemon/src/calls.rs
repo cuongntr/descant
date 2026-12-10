@@ -220,6 +220,9 @@ fn session_call(
             return Ok(Served::Answer(Response::result(id, &ended)));
         }
         (SessionAction::Wait, Call::SessionWait(wait)) => {
+            if wait.args.idle {
+                caller.attended.reported_idle(session);
+            }
             let turn = wait.args.agent_turn.as_deref();
             let Some((waiter, answer)) = caller.attended.wakes.wait(session, turn) else {
                 // A later turn has started since the one whose end started this waiter.

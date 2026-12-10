@@ -1,5 +1,11 @@
 // Descant's extension for pi, built by adapters/pi/scripts/build.ts: do not edit.
 
+// src/attended.ts
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync as readFileSync2 } from "node:fs";
+import { join as join2 } from "node:path";
+
 // src/control.ts
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -8,6 +14,106 @@ import { dirname, join } from "node:path";
 // src/generated/control.ts
 var PROTOCOL_VERSION = 4;
 var TOOLS = {
+  "send": {
+    "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id. The team's score decides whom you may message; a refusal says why, with a stable code.",
+    "method": "send",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `send` tool.",
+      "properties": {
+        "body": {
+          "description": "The mail's text.",
+          "type": "string"
+        },
+        "client_id": {
+          "description": "A new identifier of your own for this mail, such as a few random words. Give the same\none again only to retry this mail, which is then recorded once.",
+          "type": "string"
+        },
+        "to": {
+          "description": "The recipient: a participant id, such as the `from` of a mail you were given, or a role\nname that one participant holds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "body",
+        "client_id"
+      ],
+      "type": "object"
+    }
+  },
+  "start": {
+    "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to.",
+    "method": "start",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `start` tool.",
+      "properties": {
+        "role": {
+          "description": "The role to start a new worker for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    }
+  },
+  "team": {
+    "description": "Your team in Descant: your participant id and role, the participants and roles you may send mail to, and the roles you may start a worker for.",
+    "method": "team.describe",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `team` tool: none.",
+      "type": "object"
+    }
+  }
+};
+var ATTENDED_TOOLS = {
+  "attend": {
+    "description": "Attend one of the Human's open teams in Descant, which `team` lists: this session then acts there as the Human's participant, taking the team from another session attending it.",
+    "method": "team.attend",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `attend` tool.",
+      "properties": {
+        "team": {
+          "description": "One of the Human's open teams, by name, as `team` lists them.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "team"
+      ],
+      "type": "object"
+    }
+  },
+  "found": {
+    "description": "Found a team in Descant from a score, a shipped score's name such as `lead-peer` or a score file's absolute path, in this session's working directory; this session then attends it, as the Human's participant. Starts Descant when it is not running.",
+    "method": "team.found",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `found` tool.",
+      "properties": {
+        "name": {
+          "description": "The team's name; by default the score's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "description": "A shipped score's name, such as `lead-peer`, or a score file's absolute path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "score"
+      ],
+      "type": "object"
+    }
+  },
   "send": {
     "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id. The team's score decides whom you may message; a refusal says why, with a stable code.",
     "method": "send",
@@ -147,11 +253,22 @@ var Connection = class _Connection {
     socket.on("error", fail);
     socket.on("close", () => fail(new Error("the connection closed")));
   }
-  static open(path) {
+  /** Connects to `path`, within `withinMs` when given. */
+  static open(path, withinMs) {
     return new Promise((done, failed) => {
       const socket = createConnection(path);
-      socket.once("connect", () => done(new _Connection(socket)));
-      socket.once("error", (e) => failed(unreachable(path, e.message)));
+      const timer = withinMs === void 0 ? void 0 : setTimeout(() => {
+        socket.destroy();
+        failed(unreachable(path, `no connection within ${withinMs / 1e3} s`));
+      }, withinMs);
+      socket.once("connect", () => {
+        clearTimeout(timer);
+        done(new _Connection(socket));
+      });
+      socket.once("error", (e) => {
+        clearTimeout(timer);
+        failed(unreachable(path, e.message));
+      });
     });
   }
   wake() {
@@ -166,12 +283,12 @@ var Connection = class _Connection {
       waiting(this.failed);
     }
   }
-  nextLine() {
+  nextLine(withinMs) {
     return new Promise((done, failed) => {
-      const timer = setTimeout(() => {
+      const timer = withinMs === null ? void 0 : setTimeout(() => {
         this.waiting = null;
-        failed(new Error(`no answer within ${ANSWER_TIMEOUT_MS / 1e3} s`));
-      }, ANSWER_TIMEOUT_MS);
+        failed(new Error(`no answer within ${withinMs / 1e3} s`));
+      }, withinMs);
       this.waiting = (line) => {
         clearTimeout(timer);
         if (line instanceof Error) failed(line);
@@ -181,41 +298,58 @@ var Connection = class _Connection {
     });
   }
   /** Calls `method` and gives its result; a refusal or a fault as a [`CallError`]. */
-  async call(method, params) {
+  async call(method, params, withinMs = ANSWER_TIMEOUT_MS) {
     const id = this.nextId++;
     this.socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}
 `);
-    const answer2 = JSON.parse(await this.nextLine());
-    if (answer2.id !== id) {
-      throw new CallError(null, `unreadable answer from the daemon: id ${String(answer2.id)}, not ${id}`);
+    const answer3 = JSON.parse(await this.nextLine(withinMs));
+    if (answer3.id !== id) {
+      throw new CallError(null, `unreadable answer from the daemon: id ${String(answer3.id)}, not ${id}`);
     }
-    if (answer2.error !== void 0) {
-      const refusal = answer2.error.data?.refusal;
+    if (answer3.error !== void 0) {
+      const refusal = answer3.error.data?.refusal;
       if (refusal !== void 0) {
-        throw new CallError(refusal, answer2.error.message);
+        throw new CallError(refusal, answer3.error.message);
       }
       throw new CallError(
         null,
-        `the daemon could not serve this (${answer2.error.code}): ${answer2.error.message}`
+        `the daemon could not serve this (${answer3.error.code}): ${answer3.error.message}`
       );
     }
-    return answer2.result;
+    return answer3.result;
   }
   close() {
     this.socket.destroy();
   }
 };
 async function call(endpoint, method, args) {
-  checkPrivate(endpoint.stateDir);
-  const socket = join(endpoint.stateDir, "daemon.sock");
-  const connection = await Connection.open(socket);
+  return callAs(endpoint.stateDir, method, args, {
+    caller: () => {
+      try {
+        return { credential: readFileSync(endpoint.credentialFile, "utf8").trim() };
+      } catch (e) {
+        throw new CallError(
+          "not_registered",
+          `cannot read the credential file ${endpoint.credentialFile}: ${e.message}`
+        );
+      }
+    }
+  });
+}
+async function callAs(stateDir, method, args, calling) {
+  checkPrivate(stateDir);
+  const socket = join(stateDir, "daemon.sock");
+  const connection = await Connection.open(socket, calling.connectWithinMs);
+  calling.opened?.(connection);
+  const answerWithin = calling.answerWithinMs === void 0 ? ANSWER_TIMEOUT_MS : calling.answerWithinMs;
   try {
     let hello;
     try {
-      hello = await connection.call("hello", {
-        protocol: PROTOCOL_VERSION,
-        client: "descant pi extension"
-      });
+      hello = await connection.call(
+        "hello",
+        { protocol: PROTOCOL_VERSION, client: "descant pi extension" },
+        answerWithin ?? ANSWER_TIMEOUT_MS
+      );
     } catch (e) {
       if (e instanceof CallError) throw e;
       throw new CallError(
@@ -229,17 +363,9 @@ async function call(endpoint, method, args) {
         `the daemon speaks protocol ${hello.protocol} and this extension ${PROTOCOL_VERSION}; use the same Descant version for both (restart the daemon after an upgrade)`
       );
     }
-    let credential;
+    const caller = calling.caller();
     try {
-      credential = readFileSync(endpoint.credentialFile, "utf8").trim();
-    } catch (e) {
-      throw new CallError(
-        "not_registered",
-        `cannot read the credential file ${endpoint.credentialFile}: ${e.message}`
-      );
-    }
-    try {
-      return await connection.call(method, { ...args, credential });
+      return await connection.call(method, { ...args, ...caller }, answerWithin);
     } catch (e) {
       if (e instanceof CallError) throw e;
       throw new CallError(
@@ -252,9 +378,13 @@ async function call(endpoint, method, args) {
   }
 }
 
-// src/extension.ts
-var READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
-var PERMISSION_TITLE = "descant: permission";
+// src/attended.ts
+var BATCH_TYPE = "descant-batch";
+var WAKE_TYPE = "descant-wake";
+var CONNECT_WITHIN_MS = 1e3;
+var ANSWER_WITHIN_MS = 1e3;
+var RETRY_MS = 2e3;
+var REOPEN_MS = 1e3;
 function answer(value, isError) {
   return {
     content: [{ type: "text", text: JSON.stringify(value) }],
@@ -262,7 +392,256 @@ function answer(value, isError) {
     ...isError ? { isError: true } : {}
   };
 }
-function descant(pi) {
+function marksIn(text, kind) {
+  return text.match(new RegExp(`${kind}:[A-Za-z0-9:_-]+`, "g")) ?? [];
+}
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => part && typeof part === "object" && "text" in part ? String(part.text) : "").join("\n");
+  }
+  return "";
+}
+function attended(pi, options) {
+  let ctx = null;
+  let run = null;
+  let held = null;
+  let waiter = null;
+  let waiting = false;
+  let stopped = false;
+  let retry = null;
+  const session = () => {
+    let key;
+    try {
+      key = readFileSync2(join2(options.stateDir, "attended.key"), "utf8");
+    } catch {
+      throw new CallError(
+        "not_registered",
+        "Descant is not set up for this session: it has no registration key; `descant setup` sets it up"
+      );
+    }
+    if (ctx === null) {
+      throw new CallError("not_registered", "pi has not started this session yet");
+    }
+    return {
+      key,
+      agent: "pi",
+      session_id: ctx.sessionManager.getSessionId(),
+      process: process.pid,
+      directory: ctx.cwd
+    };
+  };
+  const calling = (more = {}) => ({
+    caller: () => ({ session: session() }),
+    connectWithinMs: CONNECT_WITHIN_MS,
+    ...more
+  });
+  const quick = (method, args) => callAs(options.stateDir, method, args, calling({ answerWithinMs: ANSWER_WITHIN_MS }));
+  const later = (ms) => {
+    if (stopped) return;
+    retry = setTimeout(() => {
+      retry = null;
+      void wait();
+    }, ms);
+    retry.unref();
+  };
+  const give = (wake) => {
+    if (ctx !== null && ctx.isIdle()) {
+      held = null;
+      pi.sendMessage({ customType: WAKE_TYPE, content: wake, display: true }, { triggerTurn: true });
+    } else {
+      held = wake;
+    }
+  };
+  const wait = async () => {
+    if (waiting || stopped || ctx === null) return;
+    waiting = true;
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
+    const began = Date.now();
+    let next = 0;
+    try {
+      const waited = await callAs(
+        options.stateDir,
+        "session.wait",
+        { idle: ctx.isIdle() },
+        calling({
+          answerWithinMs: null,
+          opened: (connection) => {
+            waiter = connection;
+          }
+        })
+      );
+      if (typeof waited.wake === "string" && !stopped) {
+        give(waited.wake);
+      } else if (Date.now() - began < REOPEN_MS) {
+        next = REOPEN_MS;
+      }
+    } catch {
+      next = RETRY_MS;
+    } finally {
+      waiter = null;
+      waiting = false;
+    }
+    later(next);
+  };
+  const stopWaiting = () => {
+    stopped = true;
+    if (retry !== null) clearTimeout(retry);
+    retry = null;
+    waiter?.close();
+  };
+  for (const name of Object.keys(ATTENDED_TOOLS)) {
+    const tool = ATTENDED_TOOLS[name];
+    const takes = Object.keys("properties" in tool.parameters ? tool.parameters.properties : {});
+    pi.registerTool({
+      name,
+      label: `Descant ${name}`,
+      description: tool.description,
+      parameters: tool.parameters,
+      async execute(_toolCallId, params, _signal, _onUpdate, toolCtx) {
+        ctx ??= toolCtx;
+        const given = params ?? {};
+        const extra = Object.keys(given).find((key) => !takes.includes(key));
+        if (extra !== void 0) {
+          return answer({ message: `the arguments of \`${name}\`: unknown field \`${extra}\`` }, true);
+        }
+        try {
+          if (name === "found") {
+            const result = await found(options, session(), given);
+            void wait();
+            return answer(result, false);
+          }
+          if (name === "team") {
+            const state = await callAs(options.stateDir, "session.register", {}, calling());
+            if (typeof state.attends !== "string") {
+              return answer(state, false);
+            }
+          }
+          return answer(await callAs(options.stateDir, tool.method, given, calling()), false);
+        } catch (e) {
+          const error = e instanceof CallError ? e.toolError : { message: String(e) };
+          return answer(error, true);
+        }
+      }
+    });
+  }
+  pi.on("session_start", async (_event, startCtx) => {
+    ctx = startCtx;
+    stopped = false;
+    try {
+      await quick("session.register", {});
+    } catch {
+    }
+    void wait();
+  });
+  pi.on("before_agent_start", async (event) => {
+    held = null;
+    const wakes = event.messageType === "custom" && event.message.customType === WAKE_TYPE ? marksIn(textOf(event.message.content), "descant-wake") : [];
+    const turn = `pi-run-${randomUUID()}`;
+    run = { turn, batchMark: null, lastStop: null };
+    let started;
+    try {
+      started = await quick("session.turn_start", { agent_turn: turn, wakes });
+    } catch {
+      return void 0;
+    }
+    if (typeof started.batch !== "string") return void 0;
+    run.batchMark = marksIn(started.batch, "descant-batch").at(-1) ?? null;
+    return { message: { customType: BATCH_TYPE, content: started.batch, display: true } };
+  });
+  pi.on("message_end", async (event) => {
+    const message = event.message;
+    if (run !== null && message.role === "assistant") {
+      run.lastStop = message.stopReason ?? null;
+    }
+  });
+  pi.on("agent_settled", async (event) => {
+    const ended = run;
+    run = null;
+    if (ended !== null) {
+      const completed = !event.aborted && ended.lastStop !== "error";
+      try {
+        await quick("session.turn_end", {
+          agent_turn: ended.turn,
+          outcome: completed ? "completed" : "interrupted",
+          marks: completed && ended.batchMark !== null ? [ended.batchMark] : []
+        });
+      } catch {
+      }
+    }
+    if (held !== null) {
+      give(held);
+    }
+    void wait();
+  });
+  pi.on("session_shutdown", async (event) => {
+    stopWaiting();
+    if (event.reason !== "quit") return;
+    try {
+      await quick("session.end", {});
+    } catch {
+    }
+  });
+}
+function found(options, caller, args) {
+  return new Promise((done, failed) => {
+    const child = spawn(options.descant, ["pi-found", "--state-dir", options.stateDir], {
+      // Its failures are in its answer; pi's terminal is the person's.
+      stdio: ["pipe", "pipe", "ignore"]
+    });
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+    });
+    child.on(
+      "error",
+      (e) => failed(new CallError(null, `running ${options.descant}: ${e.message}`))
+    );
+    child.on("close", () => {
+      let answered;
+      try {
+        answered = JSON.parse(out);
+      } catch {
+        failed(new CallError(null, `${options.descant} pi-found gave no answer`));
+        return;
+      }
+      if (answered.error !== void 0) {
+        const error = new CallError(answered.error.refusal ?? null, answered.error.message);
+        failed(error);
+      } else {
+        done(answered.result);
+      }
+    });
+    child.stdin.end(
+      JSON.stringify({
+        session_id: caller.session_id,
+        process: caller.process,
+        directory: caller.directory,
+        arguments: args
+      })
+    );
+  });
+}
+
+// src/extension.ts
+var READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
+var PERMISSION_TITLE = "descant: permission";
+function answer2(value, isError) {
+  return {
+    content: [{ type: "text", text: JSON.stringify(value) }],
+    details: {},
+    ...isError ? { isError: true } : {}
+  };
+}
+function descant(pi, options) {
+  if (options !== void 0) {
+    if (!process.env["DESCANT_CREDENTIAL_FILE"]) {
+      attended(pi, options);
+    }
+    return;
+  }
   const endpoint = endpointFromEnv(process.env);
   const refuse = process.env["DESCANT_PERMISSIONS"] !== "allow";
   for (const name of Object.keys(TOOLS)) {
@@ -278,13 +657,13 @@ function descant(pi) {
         const given = params ?? {};
         const extra = Object.keys(given).find((key) => !takes.includes(key));
         if (extra !== void 0) {
-          return answer({ message: `the arguments of \`${name}\`: unknown field \`${extra}\`` }, true);
+          return answer2({ message: `the arguments of \`${name}\`: unknown field \`${extra}\`` }, true);
         }
         try {
-          return answer(await call(endpoint, tool.method, given), false);
+          return answer2(await call(endpoint, tool.method, given), false);
         } catch (e) {
           const error = e instanceof CallError ? e.toolError : { message: String(e) };
-          return answer(error, true);
+          return answer2(error, true);
         }
       }
     });
