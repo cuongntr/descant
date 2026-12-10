@@ -591,3 +591,12 @@ FINDINGS:
   3. crates/cli/src/health.rs:162 — runs of spaces in the fix text of an unreadable input (beyond the package). Fixed.
 VERIFIED: full — cargo xtask verify — pass at tree 606543f827a5a331821afafa123d950d07eaf17b (a first run failed setup.rs a_descant_js_not_of_this_descant_makes_setup_refuse_pi_alone with "Text file busy" executing a stand-in written by a parallel test, an existing race of the test harness, cause environment; it passed three times alone and on the second full run)
 ```
+
+```text
+ITEM: FEAT-003/WP-012
+RESULT: SEND BACK (independent check, round 2, a fresh Claude agent) — cause: code-error
+COMMIT: ae9e5fd
+FINDINGS:
+  1. crates/attended/src/setup/report.rs:164, :136 — health judged setup less strictly than setup: a Codex server `descant` naming this state directory but not as setup writes it counted as set up, and a Claude Code server `descant` not this Descant's was passed over as missing, so the fix given ("run `descant setup --yes`") would be refused (design "Setup and removal"). Fix (abde559): health asks setup's own plan (Ours::found for Claude Code, CodexPlan::new, PiPlan::new) and, where it refuses, says its refusal with the fix to take out or correct what it names; a pi loader for another state directory is named too. Test an_entry_setup_refuses_is_named_with_its_fix (a Codex hook not of setup's form, a foreign Claude Code server, a pi loader of another state directory, then a Codex server of this state with an extra key).
+VERIFIED: full — cargo xtask verify — pass at tree 733368afb788411928c0f9751b3d7854bda2dde9, first run
+```
