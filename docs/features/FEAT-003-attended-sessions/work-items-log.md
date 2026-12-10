@@ -482,3 +482,13 @@ FINDINGS:
   3. setup.rs:689 — hook ownership ignored `type` and other keys. Fix: a hook of Descant's has `type = "command"`; Codex's has no other key, and removal leaves one with more; test a_codex_hook_with_more_than_setup_writes_is_left_to_the_human.
   4. codex.rs:335 — removal restored the backup when only TOML values matched, losing the Human's later comments. Fix: the backup is put back only when the file is byte for byte as setup left it; test removal_keeps_what_the_human_wrote_in_codexs_config_since_setup.
 ```
+
+```text
+ITEM: FEAT-003/WP-009
+RESULT: SEND BACK (independent check, round 2, Codex) — cause: code-error
+COMMIT: eb6e94d
+FINDINGS:
+  1. crates/attended/src/setup/codex.rs:356 — a config.toml absent before setup was deleted at removal whenever no key remained, losing a comment written since (INV-008). Fix (228895a): taken away only when byte for byte as setup made it; comments above the server's header move to the next table or the file's end; tests a_codex_config_absent_before_setup_keeps_what_was_written_since, comments_above_the_server_stay_in_the_file.
+  2. crates/attended/src/setup.rs:1125 — a file absent before setup was reported as differing in "the whole file" rather than the keys added since (AC-003). Fix: an absent file compares as one with no keys; same test (lists `tui`); without_a_configuration_directory_setup_uses_the_home now expects `mcpServers`, `numStartups`.
+VERIFIED: full — cargo xtask verify — pass at tree 326a265570ca0b8f738c2d46e2be2a8244e1e590
+```
