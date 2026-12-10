@@ -580,3 +580,14 @@ DECISIONS: session.fault is served before the session is resolved, on the key al
 NOT DONE: none in the package
 RISK ACCEPTED: none
 ```
+
+```text
+ITEM: FEAT-003/WP-012
+RESULT: SEND BACK (independent check, round 1, a fresh Claude agent; two Codex runs gave no answer, the model at capacity, the second ended by its 50-minute limit) — cause: code-error
+COMMIT: 12ef264
+FINDINGS:
+  1. crates/attended/src/setup/report.rs:229 — the `codex app-server` health runs began Codex's plugin sync (`git fetch` into $CODEX_HOME/.tmp, from the network), and killing the app-server alone left its `git` running (design "Sub-agents of attended sessions": a read-only report). Fix (2c208ee): `--disable plugins --disable remote_plugin`, and the app-server leads its own process group, ended whole; the health test's stand-in checks the arguments and that a child it starts does not outlive it (seen failing with the group kill taken out).
+  2. report.rs:117, :136 — an entry of this Descant's not as setup writes it (`fits` false) counted as set up, and the fix "run `descant setup --yes`" would be refused (design "Setup and removal"). Fix: such entries are their own problem, named, with the fix to take them out first; test an_entry_not_as_setup_writes_it_is_named_with_its_fix.
+  3. crates/cli/src/health.rs:162 — runs of spaces in the fix text of an unreadable input (beyond the package). Fixed.
+VERIFIED: full — cargo xtask verify — pass at tree 606543f827a5a331821afafa123d950d07eaf17b (a first run failed setup.rs a_descant_js_not_of_this_descant_makes_setup_refuse_pi_alone with "Text file busy" executing a stand-in written by a parallel test, an existing race of the test harness, cause environment; it passed three times alone and on the second full run)
+```
