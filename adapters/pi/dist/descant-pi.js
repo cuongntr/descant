@@ -6,7 +6,7 @@ import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 
 // src/generated/control.ts
-var PROTOCOL_VERSION = 3;
+var PROTOCOL_VERSION = 4;
 var TOOLS = {
   "send": {
     "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id. The team's score decides whom you may message; a refusal says why, with a stable code.",

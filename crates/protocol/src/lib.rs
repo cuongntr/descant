@@ -29,7 +29,7 @@ pub use paths::{MustExist, StateDir, StateDirError, UnsafeState, config_file};
 pub use secret::{Credential, MailText};
 
 /// The protocol version this build speaks. Client and daemon must be equal in Phase 1.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// The JSON-RPC error code of every refusal; the reason is in `data.refusal`.
 pub const REFUSAL_CODE: i64 = -32000;
@@ -285,6 +285,10 @@ pub struct SessionCaller {
     /// The `CODEX_HOME` the session's hooks run under; Codex only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_home: Option<String>,
+    /// The `codex` the `PATH` of the session's hooks finds, an absolute path, which the daemon
+    /// runs `codex queue` with; Codex only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_program: Option<String>,
 }
 
 /// The `CODEX_HOME` a Codex session's hook or server runs under, which the daemon runs `codex
@@ -304,6 +308,22 @@ pub fn codex_home_of_env() -> Option<String> {
             )
         }
     }
+}
+
+/// The `codex` a Codex session's hook or server finds on its `PATH`, an absolute path: the first
+/// executable file of that name. `None` when there is none.
+#[must_use]
+pub fn codex_program_of_env() -> Option<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("codex"))
+        .find(|file| {
+            std::fs::metadata(file)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .map(|file| file.to_string_lossy().into_owned())
 }
 
 /// The agent of an attended session.

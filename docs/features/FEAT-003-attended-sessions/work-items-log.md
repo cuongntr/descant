@@ -417,3 +417,11 @@ FINDINGS:
   2. crates/daemon/src/waking.rs:315 — after a non-zero exit, stderr was read to its end with no deadline: a process the command left holding stderr kept the failure from the view. Fix: stderr read on a thread of its own and waited for within the same 10 s; the command runs in a process group of its own, ended on a timeout and when stderr is not closed in time.
   3. crates/cli/tests/codex_sessions.rs — missing: a person's prompt between a Codex wake and its late turn; a failed wake shown counted; a daemon restart with a batch-bearing turn open. Fix: tests added.
 ```
+
+```text
+ITEM: FEAT-003/WP-008
+RESULT: SEND BACK (independent check, round 2, Codex) — cause: code-error
+COMMIT: 4dae642
+FINDINGS:
+  1. crates/daemon/src/waking.rs:301 — `codex queue` ran the `codex` the daemon's PATH finds, not the one the session's finds, as design "Waking" says; another installation, or none on the daemon's PATH, gave a wrong or failed wake. Fix: a Codex session's hook and server send `codex_program`, the absolute path of the `codex` their PATH finds (`descant_protocol::codex_program_of_env`); the daemon keeps the latest in memory per session and runs it, the daemon's PATH only when none was named. Protocol 3 -> 4, as the plan's rule says for the first field added after the release; schema and the pi extension's types and bundle regenerated; design's Contracts row says so. Tests: the session's stand-in is on the hooks' PATH only, and one on the daemon's PATH fails the test if run.
+```

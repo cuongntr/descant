@@ -51,6 +51,8 @@ struct Waking {
     wakes: u32,
     /// The marks of the wakes given whose turn has not come, newest last.
     given: Vec<String>,
+    /// The `codex` a Codex session's latest call named: the one its hooks' `PATH` finds.
+    program: Option<String>,
 }
 
 /// A wake given and its turn not yet started.
@@ -200,9 +202,15 @@ impl Wakes {
         }
     }
 
+    /// The Codex `session`'s latest call named `program` as the `codex` its `PATH` finds.
+    pub(crate) fn program(&self, session: SessionId, program: &str) {
+        self.sessions().entry(session).or_default().program = Some(program.to_owned());
+    }
+
     /// Notes a wake of the Codex `session` as given, before `codex queue` runs: its text, or
-    /// `None` when a wake given to it has not had its turn yet, or it has had its ten.
-    fn queue(&self, session: SessionId) -> Option<(String, String)> {
+    /// `None` when a wake given to it has not had its turn yet, or it has had its ten. Gives
+    /// the `codex` to run, as its latest call named it.
+    fn queue(&self, session: SessionId) -> Option<(String, String, Option<String>)> {
         let mut sessions = self.sessions();
         let waking = sessions.entry(session).or_default();
         // At most one wake queued until the session's next turn: one whose `codex queue`
@@ -213,7 +221,7 @@ impl Wakes {
         let mark = format!("{WAKE_PREFIX}{}", nonce());
         let text = format!("Descant: new mail. ({mark})");
         waking.given(None, mark.clone());
-        Some((mark, text))
+        Some((mark, text, waking.program.clone()))
     }
 
     /// Runs `codex queue` for the wake `mark` of `session`, the Codex thread `thread`, under
@@ -224,12 +232,12 @@ impl Wakes {
         session: SessionId,
         thread: String,
         codex_home: Option<String>,
-        (mark, text): (String, String),
+        (mark, text, program): (String, String, Option<String>),
     ) {
         let sessions = Arc::clone(&self.sessions);
         crash_point("codex_queue");
         std::thread::spawn(move || {
-            let ran = codex_queue(&thread, codex_home.as_deref(), &text);
+            let ran = codex_queue(program.as_deref(), &thread, codex_home.as_deref(), &text);
             crash_point("codex_queue_ran");
             if let Err(why) = ran {
                 eprintln!(
@@ -291,14 +299,20 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Runs `codex queue --thread <thread> --message <text>` with the `codex` the daemon's `PATH`
-/// finds, under `codex_home`, in a process group of its own: `Err` with why, when it did not
+/// Runs `codex queue --thread <thread> --message <text>` with `program`, the `codex` the
+/// session's hooks found (the one the daemon's `PATH` finds when it named none), under
+/// `codex_home`, in a process group of its own: `Err` with why, when it did not
 /// start, exited other than 0, or gave no answer within [`QUEUE_WITHIN`], which ends the
 /// group. What it wrote to stderr is waited for within the same time, so a process it left
 /// behind holding stderr open holds nothing up; the group is ended then too.
-fn codex_queue(thread: &str, codex_home: Option<&str>, text: &str) -> Result<(), String> {
+fn codex_queue(
+    program: Option<&str>,
+    thread: &str,
+    codex_home: Option<&str>,
+    text: &str,
+) -> Result<(), String> {
     use std::os::unix::process::CommandExt as _;
-    let mut command = Command::new(descant_agents::codex::PROGRAM);
+    let mut command = Command::new(program.unwrap_or(descant_agents::codex::PROGRAM));
     command
         .args(["queue", "--thread", thread, "--message", text])
         .stdin(Stdio::null())
@@ -592,8 +606,10 @@ mod tests {
     fn one_codex_wake_is_queued_until_the_sessions_next_turn() {
         let wakes = Wakes::default();
         let idle = Some(&Activity::Idle);
-        let (mark, text) = wakes.queue(S).unwrap();
+        wakes.program(S, "/opt/codex/bin/codex");
+        let (mark, text, program) = wakes.queue(S).unwrap();
         assert!(text.contains(&mark), "{text}");
+        assert_eq!(program.as_deref(), Some("/opt/codex/bin/codex"));
         assert!(wakes.queue(S).is_none(), "one at a time");
         assert_eq!(wakes.attending(S, idle), Attending::Woken);
         wakes

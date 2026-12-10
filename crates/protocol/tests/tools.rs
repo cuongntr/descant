@@ -125,6 +125,7 @@ fn a_sessions_tools_make_their_calls_as_the_session() {
         process: None,
         directory: "/work".into(),
         codex_home: None,
+        codex_program: None,
     });
     let session = json!({"key": "k", "agent": "codex", "session_id": "s1", "directory": "/work"});
     let wire = |call: Call| serde_json::to_value(call).unwrap();

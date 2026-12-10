@@ -109,7 +109,15 @@ fn decide(
     let principal = match call.caller() {
         Caller::Nobody => None,
         Caller::Credential(presented) => principal(store, human, presented)?,
-        Caller::Session(session) => sessions::principal(store, &attended.key, session)?,
+        Caller::Session(caller) => {
+            let principal = sessions::principal(store, &attended.key, caller)?;
+            if let (Some(Principal::Session { session, .. }), Some(program)) =
+                (&principal, &caller.codex_program)
+            {
+                attended.wakes.program(*session, program);
+            }
+            principal
+        }
     };
     let Some(principal) = principal else {
         return Ok(Served::Answer(refused(id, &Refusal::NotRegistered)));

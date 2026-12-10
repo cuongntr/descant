@@ -164,6 +164,7 @@ impl<'a> Attended<'a> {
                 process: None,
                 directory: self.directory.clone(),
                 codex_home: descant_protocol::codex_home_of_env(),
+                codex_program: descant_protocol::codex_program_of_env(),
             },
             None => SessionCaller {
                 key: Credential::new(&key),
@@ -172,6 +173,7 @@ impl<'a> Attended<'a> {
                 process: Some(std::os::unix::process::parent_id()),
                 directory: self.directory.clone(),
                 codex_home: None,
+                codex_program: None,
             },
         };
         Ok(By::Session(caller))

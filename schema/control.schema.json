@@ -1644,6 +1644,13 @@
             "null"
           ]
         },
+        "codex_program": {
+          "description": "The `codex` the `PATH` of the session's hooks finds, an absolute path, which the daemon\nruns `codex queue` with; Codex only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "directory": {
           "description": "The session's working directory, an absolute path.",
           "type": "string"
@@ -2159,7 +2166,7 @@
       }
     }
   },
-  "x-protocol": 3,
+  "x-protocol": 4,
   "x-results": {
     "daemon.status": {
       "$ref": "#/$defs/DaemonStatus"

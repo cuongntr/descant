@@ -62,13 +62,17 @@ fn hook_now(state: &StateDir, agent: &str, event: &str, input: &str) -> Option<S
 /// without a key.
 fn caller(state: &StateDir, agent: SessionAgent, input: &HookInput) -> Option<SessionCaller> {
     let key = std::fs::read_to_string(state.attended_key()).ok()?;
-    let (process, codex_home) = match agent {
+    let (process, codex_home, codex_program) = match agent {
         // A Codex hook runs as a child of Codex's shared app-server, not of the session, which
         // its session id names alone; the daemon wakes it under the same `CODEX_HOME`.
-        SessionAgent::Codex => (None, Some(descant_protocol::codex_home_of_env()?)),
+        SessionAgent::Codex => (
+            None,
+            Some(descant_protocol::codex_home_of_env()?),
+            descant_protocol::codex_program_of_env(),
+        ),
         // A Claude Code hook runs as a child of the session's `claude` process.
         SessionAgent::ClaudeCode | SessionAgent::Pi => {
-            (Some(std::os::unix::process::parent_id()), None)
+            (Some(std::os::unix::process::parent_id()), None, None)
         }
     };
     Some(SessionCaller {
@@ -78,6 +82,7 @@ fn caller(state: &StateDir, agent: SessionAgent, input: &HookInput) -> Option<Se
         process,
         directory: input.cwd.clone().unwrap_or_default(),
         codex_home,
+        codex_program,
     })
 }
 

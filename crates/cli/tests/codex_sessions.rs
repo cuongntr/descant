@@ -14,13 +14,22 @@ use common::chmod;
 use common::mcp::Mcp;
 use common::session::{CODEX, Session, mails};
 
-/// A Codex session attending a team, with a stand-in `codex` whose `queue` writes its
-/// `CODEX_HOME` and arguments to [`queued`] and does what the file `behaviour` says: exit 1,
-/// or answer late.
+/// A Codex session attending a team, with a stand-in `codex` on the session's `PATH` whose
+/// `queue` writes its `CODEX_HOME` and arguments to [`queued`] and does what the file
+/// `behaviour` says: exit 1, answer late, or leave a process behind. Another `codex`, on the
+/// daemon's `PATH` only, must never run.
 fn attending() -> Session {
     let session = Session::attending_as(CODEX);
     let dir = session.home.state.parent().unwrap().to_owned();
-    let codex = session.home.bin.join("codex");
+    let wrong = session.home.bin.join("codex");
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n",
+        dir.join("wrong-codex.log").display()
+    );
+    std::fs::write(&wrong, script).unwrap();
+    chmod(&wrong, 0o755);
+    std::fs::create_dir(session.home.session_bin()).unwrap();
+    let codex = session.home.session_bin().join("codex");
     let script = format!(
         "#!/bin/sh\n\
          [ \"$1\" = queue ] || exit 3\n\
@@ -39,9 +48,14 @@ fn attending() -> Session {
     session
 }
 
-/// Every `codex queue` run so far, as the stand-in logged it.
+/// Every `codex queue` run so far, as the stand-in logged it; none of the daemon's own.
 fn queued(session: &Session) -> Vec<String> {
-    let log = session.home.state.parent().unwrap().join("queued.log");
+    let dir = session.home.state.parent().unwrap();
+    assert!(
+        !dir.join("wrong-codex.log").exists(),
+        "the daemon ran the `codex` of its own PATH"
+    );
+    let log = dir.join("queued.log");
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -508,7 +522,7 @@ fn a_session_its_server_named_first_is_woken_under_its_hooks_home() {
         .env_remove("DESCANT_STATE_DIR")
         .env_remove("CODEX_HOME")
         .env("HOME", &user)
-        .env("PATH", session.home.path());
+        .env("PATH", session.home.session_path());
     let mut mcp = Mcp::spawn(command);
     mcp.meta = json!({"sessionId": session.id});
     let attended = mcp.call("attend", &json!({"team": "lead-peer"})).unwrap();
@@ -517,7 +531,10 @@ fn a_session_its_server_named_first_is_woken_under_its_hooks_home() {
         let out = session
             .home
             .hook_with(CODEX, event, &session.input(event, turn), |command| {
-                command.env_remove("CODEX_HOME").env("HOME", &user);
+                command
+                    .env_remove("CODEX_HOME")
+                    .env("HOME", &user)
+                    .env("PATH", session.home.session_path());
             });
         assert!(out.status.success());
     };

@@ -54,6 +54,20 @@ impl Home {
         }
     }
 
+    /// The `PATH` every hook runs with: the session's, which finds first what is in
+    /// `session-bin`, before the daemon's.
+    pub fn session_path(&self) -> std::ffi::OsString {
+        let mut path = self.session_bin().into_os_string();
+        path.push(":");
+        path.push(self.path());
+        path
+    }
+
+    /// Found first on a session's `PATH` only, not the daemon's.
+    pub fn session_bin(&self) -> PathBuf {
+        self.state.parent().unwrap().join("session-bin")
+    }
+
     /// The `CODEX_HOME` every hook runs under: a Codex session's.
     pub fn codex_home(&self) -> PathBuf {
         self.state.parent().unwrap().join("codex-home")
@@ -100,7 +114,9 @@ impl Home {
     /// parent.
     pub fn hook(&self, agent: &str, event: &str, input: &str) -> Output {
         self.hook_with(agent, event, input, |command| {
-            command.env("CODEX_HOME", self.codex_home());
+            command
+                .env("CODEX_HOME", self.codex_home())
+                .env("PATH", self.session_path());
         })
     }
 
