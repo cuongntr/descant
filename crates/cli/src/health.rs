@@ -159,7 +159,7 @@ fn fault_line(fault: &InputFault) -> (String, String, Problem) {
             fault.agent, fault.event, fault.message
         ),
         fix: format!(
-            "{} {version} may give its events otherwise than the versions Descant was tested              with: use a tested version, or a Descant that supports this one; until then its              sessions go on unattended at that event. This report clears when the daemon              starts again",
+            "{} {version} may give its events otherwise than the versions Descant was tested with: use a tested version, or a Descant that supports this one; until then its sessions go on unattended at that event. This report clears when the daemon starts again",
             fault.agent
         ),
     };
@@ -194,6 +194,18 @@ fn render_attended(agents: &[AttendedAgent]) -> String {
                         .to_owned(),
                 }),
             ),
+            SetupState::NotAsWritten(entries) => (
+                "set up otherwise than setup writes".to_owned(),
+                Some(Problem {
+                    what: format!(
+                        "{} not as `descant setup` writes it, so setup refuses this agent",
+                        entries.join(", ")
+                    ),
+                    fix: "take those entries out of the agent's file, then run `descant setup \
+                          --yes`"
+                        .to_owned(),
+                }),
+            ),
             SetupState::Unreadable(why) => (
                 "setup not known".to_owned(),
                 Some(Problem {
@@ -220,7 +232,7 @@ fn attended_problems(agents: &[AttendedAgent]) -> usize {
         .filter(|agent| {
             matches!(
                 agent.setup,
-                SetupState::Partial(_) | SetupState::Unreadable(_)
+                SetupState::Partial(_) | SetupState::Unreadable(_) | SetupState::NotAsWritten(_)
             )
         })
         .count()

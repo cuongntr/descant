@@ -149,12 +149,16 @@ fn a_credential_problem_gets_the_fix_that_suits_it() {
 }
 
 /// A stand-in `codex`: its version, and as `app-server` the answers to `initialize` and
-/// `config/read`, sub-agents off when `$CODEX_HOME/off` exists. It writes the `CODEX_HOME` it
-/// ran under beside itself.
+/// `config/read`, sub-agents off when `$CODEX_HOME/off` exists. It writes beside itself the
+/// `CODEX_HOME` it ran under, its arguments, and the pid of a child it leaves running.
 const CODEX: &str = r#"#!/bin/sh
 [ "$1" = --version ] && exec echo 'codex-cli 0.163.0'
 if [ "$1" = app-server ]; then
   echo "$CODEX_HOME" > "$(dirname "$0")/codex-home-seen"
+  echo "$*" > "$(dirname "$0")/codex-args-seen"
+  # Something it starts, as its plugin sync starts `git`: it must not outlive the app-server.
+  sleep 300 >/dev/null 2>&1 &
+  echo $! > "$(dirname "$0")/codex-child"
   read -r line; echo '{"id":1,"result":{}}'
   read -r line; read -r line
   if [ -f "$CODEX_HOME/off" ]; then
@@ -270,6 +274,28 @@ fn health_reports_each_agents_sub_agents_and_a_partial_setup() {
             .trim(),
         codex.to_str().unwrap()
     );
+    // No plugin sync, which fetches into Codex's home, and nothing left running.
+    assert_eq!(
+        std::fs::read_to_string(home.bin.join("codex-args-seen"))
+            .unwrap()
+            .trim(),
+        "app-server --disable hooks --disable plugins --disable remote_plugin"
+    );
+    let child = std::fs::read_to_string(home.bin.join("codex-child")).unwrap();
+    let child = std::path::Path::new("/proc").join(child.trim());
+    // Ended, or ended and not reaped yet.
+    let gone = || {
+        std::fs::read_to_string(child.join("stat")).map_or(true, |stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !gone() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(gone(), "the app-server's child outlived it");
 
     std::fs::write(
         claude.join("settings.json"),
@@ -308,6 +334,42 @@ fn health_reports_each_agents_sub_agents_and_a_partial_setup() {
          it out"
             .to_owned(),
         "1 problem found".to_owned(),
+    ] {
+        assert!(shown.contains(&said), "{said:?} not in:\n{shown}");
+    }
+}
+
+/// An entry of this Descant's that is not as setup writes it is no setup, partial or whole: it
+/// is named, with the fix setup itself needs.
+#[test]
+fn an_entry_not_as_setup_writes_it_is_named_with_its_fix() {
+    let home = attended_home();
+    let codex = home.user_home().join("codex-home");
+    std::fs::create_dir_all(&codex).unwrap();
+    let bin = home.bin.display().to_string();
+    home.set_env("PATH", Some(&format!("{bin}:/usr/bin:/bin")));
+    home.set_env("CODEX_HOME", Some(codex.to_str().unwrap()));
+    let hook = format!(
+        "{} hook codex Stop --state-dir {}",
+        env!("CARGO_BIN_EXE_descant"),
+        home.state.display()
+    );
+    let entry = json!({"type": "command", "command": hook, "timeout": 5});
+    std::fs::write(
+        codex.join("hooks.json"),
+        json!({"hooks": {"Stop": [{"hooks": [entry]}]}}).to_string(),
+    )
+    .unwrap();
+    let (shown, passed) = health(&home);
+    assert!(!passed, "{shown}");
+    for said in [
+        "codex attended: set up otherwise than setup writes;".to_owned(),
+        format!(
+            "broken: the Stop hook `{hook}` not as `descant setup` writes it, so setup refuses \
+             this agent"
+        ),
+        "fix: take those entries out of the agent's file, then run `descant setup --yes`"
+            .to_owned(),
     ] {
         assert!(shown.contains(&said), "{said:?} not in:\n{shown}");
     }

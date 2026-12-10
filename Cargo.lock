@@ -497,6 +497,7 @@ dependencies = [
  "descant-client",
  "descant-protocol",
  "getrandom 0.4.3",
+ "rustix",
  "serde_json",
  "toml_edit",
 ]

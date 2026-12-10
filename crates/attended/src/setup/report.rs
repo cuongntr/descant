@@ -4,8 +4,9 @@
 //! means. Read from the agents' homes as setup finds them, so it is said with the daemon down.
 
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -38,6 +39,8 @@ pub enum SetupState {
     Partial(Vec<String>),
     /// Its files could not be read.
     Unreadable(String),
+    /// Entries of this Descant's not as setup writes them, which setup refuses: these.
+    NotAsWritten(Vec<String>),
 }
 
 /// Whether an attended session of an agent can start sub-agents by the agent's own means.
@@ -115,6 +118,15 @@ fn claude_setup(ours: &Ours, home: &ClaudeCodeHome) -> Result<SetupState, String
     let settings = read_json(&home.settings)?;
     let claude_json = read_json(&home.claude_json)?;
     let found = ours.ours_only(settings.value.as_ref(), claude_json.value.as_ref());
+    let unfit: Vec<String> = found
+        .hooks
+        .iter()
+        .filter(|entry| !entry.fits)
+        .map(|entry| format!("the {} hook `{}`", entry.event, entry.command))
+        .collect();
+    if !unfit.is_empty() {
+        return Ok(SetupState::NotAsWritten(unfit));
+    }
     let hooks: Vec<(String, bool)> = found
         .hooks
         .iter()
@@ -131,9 +143,20 @@ fn claude_setup(ours: &Ours, home: &ClaudeCodeHome) -> Result<SetupState, String
 fn codex_setup(ours: &Ours, home: &CodexHome) -> Result<SetupState, String> {
     let hooks = read_json(&home.hooks)?;
     let config = codex::read_toml(&home.config)?;
-    let found: Vec<(String, bool)> = entries(codex::CODEX, hooks.value.as_ref())
+    let ours_there: Vec<_> = entries(codex::CODEX, hooks.value.as_ref())
         .into_iter()
         .filter(|entry| entry.state == ours.state)
+        .collect();
+    let unfit: Vec<String> = ours_there
+        .iter()
+        .filter(|entry| !entry.fits)
+        .map(|entry| format!("the {} hook `{}`", entry.event, entry.command))
+        .collect();
+    if !unfit.is_empty() {
+        return Ok(SetupState::NotAsWritten(unfit));
+    }
+    let found: Vec<(String, bool)> = ours_there
+        .into_iter()
         .map(|entry| (entry.event, false))
         .collect();
     let expected: Vec<(&str, bool)> = CODEX_HOOKS.iter().map(|event| (*event, false)).collect();
@@ -220,13 +243,24 @@ fn codex_sub_agents(home: &CodexHome) -> SubAgents {
 }
 
 /// Codex's effective configuration under the home `dir`, from `config/read` of `program
-/// app-server`, which starts no thread and makes no model call.
+/// app-server`, which starts no thread and makes no model call. Its plugin sync is turned off,
+/// which would otherwise fetch from the network into the home; the app-server is the leader of
+/// its own process group, which is ended whole, so nothing it started outlives it.
 fn config_read(program: &Path, dir: &Path) -> Result<Value, String> {
     let cwd = std::env::current_dir()
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut child = Command::new(program)
-        .args(["app-server", "--disable", "hooks"])
+        .args([
+            "app-server",
+            "--disable",
+            "hooks",
+            "--disable",
+            "plugins",
+            "--disable",
+            "remote_plugin",
+        ])
+        .process_group(0)
         .env("CODEX_HOME", dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -280,9 +314,19 @@ fn config_read(program: &Path, dir: &Path) -> Result<Value, String> {
         .unwrap_or_else(|_| {
             Err("`codex app-server` did not answer `config/read` within 10 s".to_owned())
         });
-    let _ = child.kill();
-    let _ = child.wait();
+    end_group(&mut child);
     read
+}
+
+/// Ends the process group `child` leads, whatever of it still runs, and reaps `child`.
+fn end_group(child: &mut Child) {
+    if let Some(pid) = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+    let _ = child.wait();
 }
 
 #[cfg(test)]
