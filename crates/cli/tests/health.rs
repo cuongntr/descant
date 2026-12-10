@@ -339,38 +339,87 @@ fn health_reports_each_agents_sub_agents_and_a_partial_setup() {
     }
 }
 
-/// An entry of this Descant's that is not as setup writes it is no setup, partial or whole: it
-/// is named, with the fix setup itself needs.
+/// An entry of this Descant's that setup refuses is no setup, partial or whole: `health` names
+/// it as setup's own refusal does, with the fix.
 #[test]
-fn an_entry_not_as_setup_writes_it_is_named_with_its_fix() {
+fn an_entry_setup_refuses_is_named_with_its_fix() {
     let home = attended_home();
-    let codex = home.user_home().join("codex-home");
-    std::fs::create_dir_all(&codex).unwrap();
+    let user = home.user_home();
+    let claude = user.join("claude-config");
+    let codex = user.join("codex-home");
+    let pi = user.join("pi-agent");
+    std::fs::create_dir_all(pi.join("extensions")).unwrap();
+    for dir in [&claude, &codex] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
     let bin = home.bin.display().to_string();
     home.set_env("PATH", Some(&format!("{bin}:/usr/bin:/bin")));
+    home.set_env("CLAUDE_CONFIG_DIR", Some(claude.to_str().unwrap()));
     home.set_env("CODEX_HOME", Some(codex.to_str().unwrap()));
-    let hook = format!(
-        "{} hook codex Stop --state-dir {}",
-        env!("CARGO_BIN_EXE_descant"),
-        home.state.display()
-    );
+    home.set_env("PI_CODING_AGENT_DIR", Some(pi.to_str().unwrap()));
+    let descant = env!("CARGO_BIN_EXE_descant");
+    let state = home.state.display().to_string();
+    let fix = "fix: take out or correct what it names in the agent's file, then run `descant \
+               setup --yes`";
+
+    // A Codex hook of this state directory, synchronous where setup writes it otherwise.
+    let hook = format!("{descant} hook codex Stop --state-dir {state}");
     let entry = json!({"type": "command", "command": hook, "timeout": 5});
     std::fs::write(
         codex.join("hooks.json"),
         json!({"hooks": {"Stop": [{"hooks": [entry]}]}}).to_string(),
     )
     .unwrap();
+    // A Claude Code server `descant` that is not this Descant's.
+    std::fs::write(
+        claude.join(".claude.json"),
+        json!({"mcpServers": {"descant": {"type": "stdio", "command": "/elsewhere/descant",
+            "args": ["mcp"]}}})
+        .to_string(),
+    )
+    .unwrap();
+    // pi's loader of Descant's for another state directory.
+    std::fs::write(
+        pi.join("extensions/descant.js"),
+        "// descant loader\nconst stateDir = \"/elsewhere/state\";\n",
+    )
+    .unwrap();
     let (shown, passed) = health(&home);
     assert!(!passed, "{shown}");
     for said in [
         "codex attended: set up otherwise than setup writes;".to_owned(),
-        format!(
-            "broken: the Stop hook `{hook}` not as `descant setup` writes it, so setup refuses \
-             this agent"
-        ),
-        "fix: take those entries out of the agent's file, then run `descant setup --yes`"
+        format!("broken: Codex: the Stop hook `{hook}` is not as setup writes it"),
+        "claude-code attended: set up otherwise than setup writes;".to_owned(),
+        "broken: Claude Code: an MCP server `descant` is there and is not this Descant's"
             .to_owned(),
+        "pi attended: set up otherwise than setup writes;".to_owned(),
+        format!(
+            "broken: pi: {} is Descant's loader for another state directory",
+            pi.join("extensions/descant.js").display()
+        ),
+        fix.to_owned(),
+        "3 problems found".to_owned(),
     ] {
         assert!(shown.contains(&said), "{said:?} not in:\n{shown}");
+    }
+
+    // A Codex server naming this state directory, with a key setup does not write.
+    std::fs::remove_file(codex.join("hooks.json")).unwrap();
+    std::fs::write(
+        codex.join("config.toml"),
+        format!(
+            "[mcp_servers.descant]\ncommand = \"{descant}\"\nargs = [\"mcp\", \"--attended\", \"--state-dir\", \
+             \"{state}\"]\ndefault_tools_approval_mode = \"approve\"\nenabled = false\n"
+        ),
+    )
+    .unwrap();
+    let (shown, passed) = health(&home);
+    assert!(!passed, "{shown}");
+    for said in [
+        "codex attended: set up otherwise than setup writes;",
+        "is this Descant's but not as setup writes it",
+        fix,
+    ] {
+        assert!(shown.contains(said), "{said:?} not in:\n{shown}");
     }
 }

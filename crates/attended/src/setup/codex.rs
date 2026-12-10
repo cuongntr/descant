@@ -116,8 +116,8 @@ pub(super) struct CodexPlan {
     pub(super) home: CodexHome,
     hooks: Read,
     config: ReadToml,
-    missing: Vec<&'static str>,
-    server_missing: bool,
+    pub(super) missing: Vec<&'static str>,
+    pub(super) server_missing: bool,
     /// `hooks.json` with the missing entries added, when some are.
     new_hooks: Option<Value>,
     /// `config.toml` with the server added, when it is missing.

@@ -132,7 +132,7 @@ pub(super) struct PiPlan {
     /// The loader as setup read it; `None` when it is absent.
     read: Option<Vec<u8>>,
     /// The loader to write, when Descant's is not there.
-    new_loader: Option<String>,
+    pub(super) new_loader: Option<String>,
 }
 
 impl PiPlan {

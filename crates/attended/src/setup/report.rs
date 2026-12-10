@@ -10,12 +10,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use descant_protocol::StateDir;
 use serde_json::{Value, json};
 
-use super::codex::{self, CODEX_HOOKS};
-use super::pi::{self, Loader};
+use super::codex::{self, CODEX_HOOKS, CodexPlan};
+use super::pi::{self, PiPlan};
+use super::read_json;
 use super::{CLAUDE_CODE, CLAUDE_CODE_HOOKS, ClaudeCodeHome, CodexHome, Ours, PiHome, Setup};
-use super::{entries, read_json};
 
 /// One of the Human's agents in `health`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +40,9 @@ pub enum SetupState {
     Partial(Vec<String>),
     /// Its files could not be read.
     Unreadable(String),
-    /// Entries of this Descant's not as setup writes them, which setup refuses: these.
-    NotAsWritten(Vec<String>),
+    /// Setup refuses this agent, as the reason says: an entry of Descant's naming another
+    /// state directory or not as setup writes it, or a `descant` server not this Descant's.
+    Refused(String),
 }
 
 /// Whether an attended session of an agent can start sub-agents by the agent's own means.
@@ -81,7 +83,7 @@ pub fn report(s: &Setup<'_>) -> Vec<AttendedAgent> {
     if let Some(home) = s.pi.clone().filter(PiHome::found) {
         agents.push(AttendedAgent {
             agent: "pi",
-            setup: pi_setup(&ours, &home).unwrap_or_else(SetupState::Unreadable),
+            setup: pi_setup(&ours, &s.state, &home).unwrap_or_else(SetupState::Unreadable),
             sub_agents: SubAgents::NoneOfItsOwn,
         });
     }
@@ -117,16 +119,10 @@ fn hooks_missing(expected: &[(&str, bool)], found: &[(String, bool)]) -> Vec<Str
 fn claude_setup(ours: &Ours, home: &ClaudeCodeHome) -> Result<SetupState, String> {
     let settings = read_json(&home.settings)?;
     let claude_json = read_json(&home.claude_json)?;
-    let found = ours.ours_only(settings.value.as_ref(), claude_json.value.as_ref());
-    let unfit: Vec<String> = found
-        .hooks
-        .iter()
-        .filter(|entry| !entry.fits)
-        .map(|entry| format!("the {} hook `{}`", entry.event, entry.command))
-        .collect();
-    if !unfit.is_empty() {
-        return Ok(SetupState::NotAsWritten(unfit));
-    }
+    let found = match ours.found(settings.value.as_ref(), claude_json.value.as_ref()) {
+        Ok(found) => found,
+        Err(why) => return Ok(SetupState::Refused(why)),
+    };
     let hooks: Vec<(String, bool)> = found
         .hooks
         .iter()
@@ -140,47 +136,33 @@ fn claude_setup(ours: &Ours, home: &ClaudeCodeHome) -> Result<SetupState, String
     Ok(state_of(missing, present))
 }
 
+/// Judged by setup's own plan, so `health` refuses what setup refuses; its files are read
+/// first so that one it cannot read is said as such.
 fn codex_setup(ours: &Ours, home: &CodexHome) -> Result<SetupState, String> {
-    let hooks = read_json(&home.hooks)?;
-    let config = codex::read_toml(&home.config)?;
-    let ours_there: Vec<_> = entries(codex::CODEX, hooks.value.as_ref())
-        .into_iter()
-        .filter(|entry| entry.state == ours.state)
-        .collect();
-    let unfit: Vec<String> = ours_there
+    read_json(&home.hooks)?;
+    codex::read_toml(&home.config)?;
+    let plan = match CodexPlan::new(ours, home.clone()) {
+        Ok(plan) => plan,
+        Err(why) => return Ok(SetupState::Refused(why)),
+    };
+    let mut missing: Vec<String> = plan
+        .missing
         .iter()
-        .filter(|entry| !entry.fits)
-        .map(|entry| format!("the {} hook `{}`", entry.event, entry.command))
+        .map(|event| format!("the {event} hook"))
         .collect();
-    if !unfit.is_empty() {
-        return Ok(SetupState::NotAsWritten(unfit));
-    }
-    let found: Vec<(String, bool)> = ours_there
-        .into_iter()
-        .map(|entry| (entry.event, false))
-        .collect();
-    let expected: Vec<(&str, bool)> = CODEX_HOOKS.iter().map(|event| (*event, false)).collect();
-    let mut missing = hooks_missing(&expected, &found);
-    let server = config
-        .doc
-        .as_ref()
-        .and_then(codex::server_of)
-        .is_some_and(|server| codex::names_ours(ours, server));
-    if !server {
+    if plan.server_missing {
         missing.push("the MCP server `descant`".to_owned());
     }
-    Ok(state_of(missing, found.len() + usize::from(server)))
+    let present = CODEX_HOOKS.len() - plan.missing.len() + usize::from(!plan.server_missing);
+    Ok(state_of(missing, present))
 }
 
-fn pi_setup(ours: &Ours, home: &PiHome) -> Result<SetupState, String> {
-    let loader = pi::read_loader(&home.loader)?;
-    let ours_there = loader
-        .as_deref()
-        .is_some_and(|bytes| pi::loader_state(bytes) == Loader::Names(ours.state.clone()));
-    Ok(if ours_there {
-        SetupState::Whole
-    } else {
-        SetupState::Absent
+fn pi_setup(ours: &Ours, state: &StateDir, home: &PiHome) -> Result<SetupState, String> {
+    pi::read_loader(&home.loader)?;
+    Ok(match PiPlan::new(ours, state, home.clone()) {
+        Ok(plan) if plan.new_loader.is_none() => SetupState::Whole,
+        Ok(_) => SetupState::Absent,
+        Err(why) => SetupState::Refused(why),
     })
 }
 

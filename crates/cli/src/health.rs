@@ -194,15 +194,12 @@ fn render_attended(agents: &[AttendedAgent]) -> String {
                         .to_owned(),
                 }),
             ),
-            SetupState::NotAsWritten(entries) => (
+            SetupState::Refused(why) => (
                 "set up otherwise than setup writes".to_owned(),
                 Some(Problem {
-                    what: format!(
-                        "{} not as `descant setup` writes it, so setup refuses this agent",
-                        entries.join(", ")
-                    ),
-                    fix: "take those entries out of the agent's file, then run `descant setup \
-                          --yes`"
+                    what: why.clone(),
+                    fix: "take out or correct what it names in the agent's file, then run \
+                          `descant setup --yes`"
                         .to_owned(),
                 }),
             ),
@@ -232,7 +229,7 @@ fn attended_problems(agents: &[AttendedAgent]) -> usize {
         .filter(|agent| {
             matches!(
                 agent.setup,
-                SetupState::Partial(_) | SetupState::Unreadable(_) | SetupState::NotAsWritten(_)
+                SetupState::Partial(_) | SetupState::Unreadable(_) | SetupState::Refused(_)
             )
         })
         .count()
