@@ -20,7 +20,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-008 | done | commit 63cf45f; cargo xtask verify pass; Codex check 3 rounds |
 | WP-009 | done | commit a191d4c; cargo xtask verify pass; Codex check 3 rounds |
 | WP-010 | done | commit feebb56; cargo xtask verify pass; Codex check 2 rounds |
-| WP-012 | doing |  |
+| WP-012 | review |  |
 | WP-013 | todo |  |
 | WP-014 | todo |  |
 | WP-015 | done | done — v0.0.2 at 99519ae — exit suite with real agents pass, release run 48360497748 install check pass on three platforms — draft for the owner to publish |

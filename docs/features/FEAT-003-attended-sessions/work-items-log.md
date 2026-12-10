@@ -558,3 +558,25 @@ VERIFIED: full — cargo xtask verify — pass at tree 8a347038692eca5be245c6fdb
 ACCEPTANCE: as in the evidence of aa51ebc, with round 1's finding fixed and its tests passing
 CHECK: two Codex rounds; round 2 PASS
 ```
+
+```text
+ITEM: FEAT-003/WP-012
+RESULT: handed back for review
+COMMIT: 12ef264
+TREE: c752caaf223d0d01a95dbf23de172adca9333bb7
+VERIFIED: full — cargo xtask verify — pass on this tree (a first run failed the three timing tests sends_stay_fast_* by 0.2-0.3 s at load 8; they pass alone and on the second full run; WP-012 changes nothing they time); probe — real Codex 0.163.0 `app-server` answered `initialize` and `config/read` with no thread under the test CODEX_HOME, its config.toml unchanged (sha256 7f70d7551866 before and after)
+ACCEPTANCE:
+  AC-011 on temporary agent homes: Claude Code with and without Agent and Task denied, Codex with and without sub-agents off, pi with none; the report does not fail health — pass — cli tests/health.rs health_reports_each_agents_sub_agents_and_a_partial_setup (a stand-in codex answers config/read under the CODEX_HOME it is given)
+           seen failing: n/a, new
+  a partial setup is named with its fix and fails health — pass — the same test (one Codex hook, no server: "set up in part … missing …", the fix, 1 problem); attended setup::report::tests
+           seen failing: n/a, new
+  a hook of each agent given an input it cannot read exits 0 with no output, and health then fails naming the agent, the event and the version — pass — a_hook_that_cannot_read_its_input_says_nothing_and_fails_health (claude-code and codex; not JSON, and no session_id); a_fault_with_a_wrong_key_is_refused
+           seen failing: n/a, new
+  as does the pi extension given an event it cannot read — pass — adapters/pi test/attended.test.ts "an event the extension cannot read is reported, the session carries on, and `health` fails naming it" (agent_settled without a boolean aborted: unfinished, the batch given again; before_agent_start of an unknown kind opens no turn)
+           seen failing: n/a, new
+  the health answer's new field and session.fault in the committed schema at protocol 4; the CLI, the extension's generated types and bundle updated — pass — protocol tests/schema.rs (the method list), schema/control.schema.json, adapters/pi src/generated/control.ts, dist/descant-pi.js; build.test.ts stale-types tests
+OUTSIDE THE PACKAGE: cli tests' common Home runs descant with HOME a temporary folder and without CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR, so `health` never reads the Human's agent homes; the schema's result list is made by a macro to stay within clippy's function length
+DECISIONS: session.fault is served before the session is resolved, on the key alone, since a hook that cannot read its input cannot name its session; it registers nothing. Faults are kept in memory, the latest per agent and event, and clear when the daemon starts again (the fix says so). Hook inputs carry no agent version, so health names the version of the agent installed, as its agent line gives it. The sub-agents' report and the setup state are found by `descant health` itself from the agent homes as setup finds them (design amended), so they are said with the daemon down. Codex's report runs `codex app-server --disable hooks` with CODEX_HOME set and asks initialize then config/read, no thread, within 10 s. An unreadable pi before_agent_start opens no turn (a wake's run cannot pass for the person's, so the wake limit holds); an unreadable agent_settled ends the turn unfinished; an unreadable session_start leaves the session unregistered.
+NOT DONE: none in the package
+RISK ACCEPTED: none
+```
