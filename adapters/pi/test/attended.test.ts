@@ -77,15 +77,17 @@ class StandIn {
     return result?.message?.content;
   }
 
-  /** The run's end, as pi settles it. */
-  async settle(how: { aborted?: boolean; stop?: string } = {}): Promise<void> {
-    await this.emit("message_end", { message: { role: "assistant", stopReason: how.stop ?? "stop" } });
+  /** The run's end, as pi settles it; `stop: null` gives no assistant message. */
+  async settle(how: { aborted?: boolean; stop?: string | null } = {}): Promise<void> {
+    if (how.stop !== null) {
+      await this.emit("message_end", { message: { role: "assistant", stopReason: how.stop ?? "stop" } });
+    }
     this.idle = true;
     await this.emit("agent_settled", { aborted: how.aborted ?? false });
   }
 
   /** A whole run; gives the batch it was given. */
-  async run(how: { wake?: Message; aborted?: boolean; stop?: string } = {}): Promise<string | undefined> {
+  async run(how: { wake?: Message; aborted?: boolean; stop?: string | null } = {}): Promise<string | undefined> {
     const batch = await this.start(how.wake);
     await this.settle(how);
     return batch;
@@ -212,7 +214,7 @@ test("with no daemon ever started, the session has the attended tools and `found
   peer = descant("start", "peer").split("\n")[0]!.replace(/^participant (\d+),.*$/, "$1");
 });
 
-test("a run completed acknowledges its batch; aborted or failed by the provider gives it again", { skip }, async () => {
+test("a run completed acknowledges its batch; aborted, failed, cut off or with no stop gives it again", { skip }, async () => {
   const pi = await attending();
   await mail("one");
   const wake = await pi.wake();
@@ -222,7 +224,7 @@ test("a run completed acknowledges its batch; aborted or failed by the provider 
   assert.match(batch ?? "", /one/);
   assert.equal(await pi.run(), undefined, "acknowledged: not given again");
 
-  for (const how of [{ aborted: true }, { stop: "error" }]) {
+  for (const how of [{ aborted: true }, { stop: "error" }, { stop: "length" }, { stop: null }]) {
     await mail(`two ${JSON.stringify(how)}`);
     const woken = await pi.wake();
     const first = await pi.run({ wake: woken, ...how });

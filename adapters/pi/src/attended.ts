@@ -6,7 +6,7 @@
 // - Each run's start (`before_agent_start`) is a turn's start, under a reference of the
 //   extension's own; the batch the daemon opens is returned as a message pi adds to the run.
 // - The run's end (`agent_settled`) is the turn's end: completed when not aborted and its last
-//   stop was not `error`, unfinished otherwise.
+//   stop was `stop`, unfinished otherwise.
 // - A waiting call is kept open to the daemon, which answers it with a wake while the session is
 //   idle with mail pending. The wake starts a run with `sendMessage(..., { triggerTurn: true })`,
 //   or, if pi has become busy meanwhile, is kept and given at the next settle.
@@ -265,7 +265,9 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
     const ended = run;
     run = null;
     if (ended !== null) {
-      const completed = !event.aborted && ended.lastStop !== "error";
+      // Completed only after a last stop of `stop`: `error`, `length` (cut off at the token
+      // limit) or no stop at all leave the batch unread or half read.
+      const completed = !event.aborted && ended.lastStop === "stop";
       try {
         await quick("session.turn_end", {
           agent_turn: ended.turn,

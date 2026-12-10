@@ -560,7 +560,7 @@ function attended(pi, options) {
     const ended = run;
     run = null;
     if (ended !== null) {
-      const completed = !event.aborted && ended.lastStop !== "error";
+      const completed = !event.aborted && ended.lastStop === "stop";
       try {
         await quick("session.turn_end", {
           agent_turn: ended.turn,
