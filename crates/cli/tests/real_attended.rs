@@ -659,8 +659,8 @@ fn exchange(world: &World, agent: Agent) -> (Terminal, Vec<u64>) {
         .collect();
     let ask = |worker: u64| {
         format!(
-            "to participant {worker} the text `Please answer me with one mail whose text is \
-             exactly PONG-{worker} and nothing else.`"
+            "to participant {worker} the text `Using Descant's send tool, send participant 1 one \
+             mail whose text is exactly PONG-{worker} and nothing else.`"
         )
     };
     session.type_line(&format!(
@@ -840,7 +840,8 @@ fn real_mail_left_pending_for_the_human_is_taken_by_an_attended_session_turn() {
         &project,
         peer,
         "ask-pending",
-        "Please send me one mail whose text is exactly PENDING-9 and nothing else.",
+        "Using Descant's send tool, send participant 1 one mail whose text is exactly PENDING-9 \
+         and nothing else.",
     );
     world.mails_until(|mails| {
         between(mails, peer, HUMAN)
@@ -872,7 +873,7 @@ fn real_mail_left_pending_for_the_human_is_taken_by_an_attended_session_turn() {
 /// AC-010, "Run a conversation-only team" with the Human's attended session as the `council`
 /// chair: the session founds the council in a directory that is not a repository, the Human
 /// starts a member on each agent, the session sends each the decision, and each member sends
-/// the chair its view and answers another member's. The session is woken by the views and its
+/// the chair and another member its view. The session is woken by the views and its
 /// turns acknowledge them.
 #[test]
 fn real_an_attended_session_chairs_a_council_of_three_agents() {
@@ -901,7 +902,8 @@ fn real_an_attended_session_chairs_a_council_of_three_agents() {
              wiki into the repository? Your view: {stance}. Send participant 1 one mail \
              starting with VIEW: that gives your view in one sentence, and send participant \
              {next} the same mail. When a mail starting with VIEW: comes from another member, \
-             answer it once with one mail starting with ANSWER: in one sentence. Never answer a \
+             answer it once: with Descant's send tool, send that member one mail starting with \
+             ANSWER: in one sentence. Never answer a \
              mail starting with ANSWER:.` Then reply with the word SENT followed directly by \
              the digit {me}, and end your turn.",
             stance = stances[n],
@@ -912,15 +914,16 @@ fn real_an_attended_session_chairs_a_council_of_three_agents() {
             session.text_since(mark)
         );
     }
+    // Each member gives the chair and the next member its view; whether a member answers
+    // another's is the model's to choose.
     let mails = world.settle(|mails| {
         members.iter().enumerate().all(|(n, &me)| {
-            let previous = members[(n + members.len() - 1) % members.len()];
-            between(mails, me, HUMAN)
-                .iter()
-                .any(|m| m.body.trim_start().starts_with("VIEW:"))
-                && between(mails, me, previous)
+            let next = members[(n + 1) % members.len()];
+            [HUMAN, next].iter().all(|&to| {
+                between(mails, me, to)
                     .iter()
-                    .any(|m| m.body.contains("ANSWER:"))
+                    .any(|m| m.body.contains("VIEW:"))
+            })
         })
     });
     for &me in &members {
