@@ -38,11 +38,12 @@ const CLAUDE_ENV: &str = "DESCANT_REAL_CLAUDE_TOKEN_FILE";
 const CODEX_ENV: &str = "DESCANT_REAL_CODEX_HOME";
 const PI_ENV: &str = "DESCANT_REAL_PI_AGENT_DIR";
 
-/// How long a real turn, or a worker's reply, may take.
-const TURN: Duration = Duration::from_mins(5);
+/// How long a real turn, or a worker's reply, may take: Codex retries a model at capacity
+/// after five to six minutes, so a turn may wait out two such retries.
+const TURN: Duration = Duration::from_mins(15);
 
 /// How long a conversation's mail may take to settle.
-const SETTLE: Duration = Duration::from_mins(15);
+const SETTLE: Duration = Duration::from_mins(30);
 
 /// How long no new mail must arrive before a conversation is taken as settled.
 const QUIET: Duration = Duration::from_secs(30);
