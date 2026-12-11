@@ -613,3 +613,28 @@ CHECK NOTES BEYOND THE PACKAGE:
   3. adapters/pi test/attended.test.ts: the health run kept the caller's CLAUDE_CONFIG_DIR and CODEX_HOME. Fixed in a536619.
 ACCEPTANCE: as handed back in 12ef264's evidence, with the setup state judged by setup's own refusals (abde559)
 ```
+
+```text
+ITEM: FEAT-003/WP-013
+RESULT: closed (risk integration: no independent check required, as for WP-007)
+COMMIT: cd89b27
+TREE: 0f8c884c43869549fda44663c5127754c142679b
+VERIFIED: full — cargo xtask verify — pass on this tree, first run; the real tests (crates/cli/tests/real_attended.rs, behind DESCANT_REAL_CLAUDE_TOKEN_FILE, DESCANT_REAL_CODEX_HOME and DESCANT_REAL_PI_AGENT_DIR) with Claude Code 2.1.341 (haiku), Codex 0.163.0 (gpt-5.6-luna) and pi 1.9.0 (openai-codex/gpt-5.6-luna:low), each passing on the tree named:
+  real_an_attended_claude_code_session_exchanges_mail_with_codex_and_pi_workers — pass at bb8c189 (2026-12-11)
+  real_an_attended_pi_session_exchanges_mail_is_interrupted_and_runs_without_descant — pass at bb8c189
+  real_an_attended_session_chairs_a_council_of_three_agents — pass at bb8c189
+  real_an_attended_codex_session_exchanges_mail_is_interrupted_and_runs_without_descant — pass at 119ff60
+  real_mail_left_pending_for_the_human_is_taken_by_an_attended_session_turn — pass at cd89b27
+  After bb8c189 and 119ff60 only the tests changed: answers compared without spaces (f2c1bf4), the Codex journey gives the next prompt after Escape (119ff60), mail text read through inbox and a council member's mail to another seen by its existence (cd89b27).
+ACCEPTANCE:
+  AC-002: each attended session exchanges mail with a worker of each other agent in both directions and is woken while idle — pass — the three real_an_attended_* tests (the wake's mark descant-wake: in the session's transcript; each worker's PONG to the Human acknowledged by a woken turn)
+  AC-004 for Codex and pi: a turn interrupted with Escape, and the session closed mid-turn, leave the mail unacknowledged and redelivered with the mark — pass — the Codex and pi tests (given_again in the transcript; a new session that attends is given the closed session's mail)
+  AC-005 for Codex and pi: with the daemon stopped a session completes a turn and its tool says daemon_unreachable — pass — the same tests
+  AC-010: the Human's attended Claude Code session as council chair, members on the three agents — pass — real_an_attended_session_chairs_a_council_of_three_agents (each member's VIEW to the chair acknowledged by the chair's woken turns; the room left empty)
+  AC-009 with a real session — pass — real_mail_left_pending_for_the_human_is_taken_by_an_attended_session_turn
+  the Human's own agent files unchanged — pass — each test compares ~/.claude/settings.json, ~/.pi/agent/settings.json and mcp.json, ~/.codex/config.toml and hooks.json before and after, and checks ~/.claude.json names none of its directories; the Codex test home's config.toml and hooks.json put back (sha256 7f70d7551866 after every run)
+OUTSIDE THE PACKAGE: the workers' real tests (crates/daemon/tests/real_*.rs) name gpt-5.6-luna for Codex and openai-codex/gpt-5.6-luna:low for pi (0274ba7): pi's login is now under the provider openai-codex, and gpt-6-luna was at capacity throughout
+DECISIONS: the owner chose to record, not change, what Codex 0.163.0 does with a wake queued after the person presses Escape: it starts no turn until the person's next prompt (Codex's logs: the queue changed 5 s after the Interrupt hook, no turn for 15 minutes). design.md "Waking" says so; the Codex journey types the next prompt after Escape, as the Claude Code journey does. Worker asks name Descant's send tool: a Codex worker asked to "answer me with one mail" answered in text.
+NOT DONE: none in the package
+RISK ACCEPTED: the real tests depend on the providers' capacity; on 2026-12-10 and 11 OpenAI's models were often at capacity or overloaded, and most runs failed on that, not on Descant
+```
