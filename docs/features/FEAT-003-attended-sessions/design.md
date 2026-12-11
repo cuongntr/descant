@@ -236,7 +236,10 @@ is busy waits for the turn's end, which makes the session idle and starts the wa
   daemon knows the waiter has ended when its call closes, and the waiting view says so.
 - **Codex:** the daemon runs `codex queue --thread <session id> --message "Descant: new mail."`,
   with the `CODEX_HOME` the session's hooks ran under and the `codex` its `PATH` finds. Codex
-  starts the message as a new turn when the session is next idle, never inside a running turn. At
+  starts the message as a new turn when the session is next idle, never inside a running turn;
+  after the person interrupts a turn with Escape, Codex 0.163.0 holds it until their next prompt
+  (seen in WP-013's test on 2026-12-11), so the mail of that turn waits for that prompt, as it
+  does for Claude Code, and the waiting view says *woken; taken in the session's next turn*. At
   most one wake is queued per session until its next `UserPromptSubmit`. The daemon notes the
   wake as queued before it runs the command, in memory, and never runs it twice for one wake:
   a command that exits non-zero, or gives no answer within 10 seconds, may still have queued the

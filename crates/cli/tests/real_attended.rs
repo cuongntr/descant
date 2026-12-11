@@ -741,7 +741,13 @@ fn interrupted_and_closed(
         unacknowledged(&status, held),
         "acknowledged by an interrupted turn:\n{status}"
     );
-    // The session is idle with the mail pending: it is woken, and that turn completes.
+    // The session is idle with the mail pending. pi wakes it; Codex holds a wake queued after
+    // an interrupt until the person's next prompt (FEAT-003 design, "Waking"), so the person
+    // gives one. Either way the next turn completes and acknowledges the mail.
+    if agent == Agent::Codex {
+        std::thread::sleep(Duration::from_secs(10));
+        session.type_line("Say OK and nothing else.");
+    }
     world.status_seen(&session, TURN, |s| !unacknowledged(s, held));
     assert!(
         given_again(&world.transcripts()),
