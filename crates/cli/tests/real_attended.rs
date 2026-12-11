@@ -608,12 +608,14 @@ fn given_again(transcripts: &str) -> bool {
 }
 
 /// Types `prompt` and waits until the session draws `answer`, which the prompt asks for but
-/// does not hold: a word followed directly by a digit.
+/// does not hold: a word followed directly by a digit. Spaces are not compared, since an agent
+/// may draw a word in pieces, as Codex drew `FOUN DED1`.
 fn prompt(session: &mut Terminal, prompt: &str, answer: &str) {
     let mark = session.mark();
     session.type_line(prompt);
+    let joined = |t: &str| t.split_whitespace().collect::<String>();
     assert!(
-        session.wait_for(mark, TURN, |t| t.contains(answer)),
+        session.wait_for(mark, TURN, |t| joined(t).contains(answer)),
         "no {answer}:\n{}",
         session.text_since(mark)
     );
