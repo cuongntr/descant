@@ -23,9 +23,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use descant_client::{Client, read_credential};
-use descant_domain::ids::MailId;
 use descant_protocol::{MailState, StateDir, ViewArgs};
-use descant_store::Store;
 use serde_json::json;
 
 mod common;
@@ -96,6 +94,7 @@ struct Mail {
     from: u64,
     to: u64,
     state: MailState,
+    /// Its text when it is to the Human, which `inbox` gives; empty otherwise.
     body: String,
 }
 
@@ -366,25 +365,31 @@ impl World {
         text
     }
 
-    /// Every mail of the one open team, oldest first, through `view` and the store for each
-    /// text.
+    /// Every mail of the one open team, oldest first, through `view`, with the text of each mail
+    /// to the Human through `inbox`.
     fn mails(&self) -> Vec<Mail> {
         let state = self.state();
         let credential = read_credential(&state.human_credential()).unwrap();
         let mut client = Client::connect(&state, "test").unwrap();
-        let store = Store::open(&state.database()).unwrap();
+        // The text of each mail to the Human, from `inbox`; Descant gives the Human no other.
+        let texts: std::collections::BTreeMap<u64, String> = client
+            .inbox(&credential)
+            .unwrap()
+            .mails
+            .into_iter()
+            .map(|mail| (mail.mail, mail.body.as_str().to_owned()))
+            .collect();
         let mut mails = Vec::new();
         let mut view = client.view(&credential, ViewArgs::default()).unwrap();
         loop {
             let page = view.mail.remove(0);
             for mail in &page.mails {
-                let body = store.body(MailId::new(mail.mail)).unwrap().unwrap();
                 mails.push(Mail {
                     id: mail.mail,
                     from: mail.from,
                     to: mail.to,
                     state: mail.state,
-                    body: body.as_str().to_owned(),
+                    body: texts.get(&mail.mail).cloned().unwrap_or_default(),
                 });
             }
             if !page.older {
@@ -922,16 +927,15 @@ fn real_an_attended_session_chairs_a_council_of_three_agents() {
             session.text_since(mark)
         );
     }
-    // Each member gives the chair and the next member its view; whether a member answers
-    // another's is the model's to choose.
+    // Each member gives the chair its view, and mails the next member; whether a member
+    // answers another's is the model's to choose. Only mail to the Human is read here.
     let mails = world.settle(|mails| {
         members.iter().enumerate().all(|(n, &me)| {
             let next = members[(n + 1) % members.len()];
-            [HUMAN, next].iter().all(|&to| {
-                between(mails, me, to)
-                    .iter()
-                    .any(|m| m.body.contains("VIEW:"))
-            })
+            between(mails, me, HUMAN)
+                .iter()
+                .any(|m| m.body.contains("VIEW:"))
+                && !between(mails, me, next).is_empty()
         })
     });
     for &me in &members {
