@@ -53,8 +53,8 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// The Human's participant id in every team.
 const HUMAN: u64 = 1;
 
-/// What every wake's text starts with, on all three agents.
-const WAKE: &str = "Descant: new mail";
+/// The mark every wake's text carries, which each agent keeps in its transcript.
+const WAKE: &str = "descant-wake:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Agent {
@@ -662,18 +662,23 @@ fn exchange(world: &World, agent: Agent) -> (Terminal, Vec<u64>) {
              exactly PONG-{worker} and nothing else.`"
         )
     };
-    let mark = session.mark();
     session.type_line(&format!(
         "Using Descant's send tool, send two mails, each with a client_id of your own: {} and \
          {}. Then end your turn; do not wait or poll.",
         ask(workers[0]),
         ask(workers[1])
     ));
-    assert!(
-        session.wait_for(mark, TURN, |t| t.contains(WAKE)),
-        "the session was not woken:\n{}",
-        session.text_since(mark)
-    );
+    // The replies come while the session is idle: a wake, whose text with its mark the agent
+    // keeps in its transcript, starts its next turn.
+    let deadline = Instant::now() + TURN;
+    while !world.transcripts().contains(WAKE) {
+        assert!(
+            Instant::now() < deadline,
+            "the session was not woken:\n{}",
+            session.text_since(0)
+        );
+        std::thread::sleep(Duration::from_secs(3));
+    }
     let mails = world.settle(|mails| {
         workers.iter().all(|&w| {
             between(mails, w, HUMAN)
