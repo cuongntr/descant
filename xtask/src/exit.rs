@@ -4,8 +4,8 @@
 //!
 //! It runs `verify` first, with the real agents' settings removed so no real test runs twice,
 //! then every test target of the workspace once more with them set, one result per target, and
-//! maps each criterion to the targets that prove it. Then it builds the release archives with
-//! `dist build` and installs them on a clean Linux container, which checks setup's text from the
+//! maps each criterion to the targets that prove it. Then it builds this machine's release archive
+//! and the installer with `dist build` and installs them on a clean Linux container, which checks setup's text from the
 //! installed binary (FEAT-003 AC-008). FEAT-002's AC-020, installing a release on clean machines
 //! of each platform, is run by the release workflow on a tag and recorded beside this run.
 
@@ -220,12 +220,15 @@ pub fn exit(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds the release archives and installer with `dist build`, as the release workflow does,
-/// and installs them on a clean container with `tools/install-check-container.sh`, which checks
-/// setup's text from the installed binary; whether both passed, and what they printed.
+/// Builds the release archive of this machine's target and the installer with `dist build`, as
+/// the release workflow does, and installs them on a clean container of the machine's own
+/// architecture with `tools/install-check-container.sh`, which checks setup's text from the
+/// installed binary; whether both passed, and what they printed. The other targets are left to
+/// the release workflow: `dist` builds none for macOS from Linux.
 fn release(root: &Path) -> Result<(bool, String), String> {
+    let host = host_target()?;
     let mut dist = Command::new("dist");
-    dist.args(["build", "--artifacts=local"]);
+    dist.args(["build", "--artifacts=all", "--target", &host]);
     let (built, mut text) = match run_merged(dist, root) {
         Ok(ran) => ran,
         Err(e) => (
@@ -253,6 +256,19 @@ struct Failure {
     target: String,
     test: String,
     why: String,
+}
+
+/// The target triple of this machine, as `rustc -vV` names it.
+fn host_target() -> Result<String, String> {
+    let out = Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .map_err(|e| format!("rustc -vV: {e}"))?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::to_owned)
+        .ok_or_else(|| "rustc -vV names no host".to_owned())
 }
 
 /// A failed test against a real agent, run once more: the agents' answers vary from run to run,
@@ -533,12 +549,17 @@ fn criteria_section(
                 .iter()
                 .map(|target| result_of(target))
                 .fold("passed", |all, one| if one == "passed" { all } else { one });
-            let _ = writeln!(*text, "| {criterion} | {} | {result} |", targets.join(", "));
+            // Named with its feature: the two features number their criteria alike.
+            let _ = writeln!(
+                *text,
+                "| {feature}/{criterion} | {} | {result} |",
+                targets.join(", ")
+            );
         }
         if feature == "FEAT-002" {
             text.push_str(
-                "| AC-020 | the release workflow's install check, on a tag | recorded beside, \
-                 when run |\n",
+                "| FEAT-002/AC-020 | the release workflow's install check, on a tag | recorded \
+                 beside, when run |\n",
             );
         }
     }
@@ -548,7 +569,7 @@ fn criteria_section(
 fn release_section(text: &mut String, release: &(bool, String)) {
     let _ = write!(
         *text,
-        "\n## The release on a clean container\n\n`dist build`, then \
+        "\n## The release on a clean container\n\n`dist build --target <this machine's>`, then \
          `tools/install-check-container.sh {CLEAN_IMAGE} target/distrib`: **{}**.\n\n```\n{}\n```\n",
         if release.0 { "passed" } else { "failed" },
         release

@@ -15,6 +15,7 @@
 //! whatever environment an agent gives its MCP servers. The Human's own agent files are
 //! compared before and after.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -94,7 +95,7 @@ struct Mail {
     from: u64,
     to: u64,
     state: MailState,
-    /// Its text when it is to the Human, which `inbox` gives; empty otherwise.
+    /// Its text when it is to the Human; empty otherwise.
     body: String,
 }
 
@@ -366,19 +367,16 @@ impl World {
     }
 
     /// Every mail of the one open team, oldest first, through `view`, with the text of each mail
-    /// to the Human through `inbox`.
+    /// to the Human: through `inbox` while it waits, and from the batch that gave it to the
+    /// session, in the session's transcript, after. Descant gives the Human no other.
     fn mails(&self) -> Vec<Mail> {
         let state = self.state();
         let credential = read_credential(&state.human_credential()).unwrap();
         let mut client = Client::connect(&state, "test").unwrap();
-        // The text of each mail to the Human, from `inbox`; Descant gives the Human no other.
-        let texts: std::collections::BTreeMap<u64, String> = client
-            .inbox(&credential)
-            .unwrap()
-            .mails
-            .into_iter()
-            .map(|mail| (mail.mail, mail.body.as_str().to_owned()))
-            .collect();
+        let mut texts = batch_texts(&self.transcripts());
+        for mail in client.inbox(&credential).unwrap().mails {
+            texts.insert(mail.mail, mail.body.as_str().to_owned());
+        }
         let mut mails = Vec::new();
         let mut view = client.view(&credential, ViewArgs::default()).unwrap();
         loop {
@@ -561,6 +559,48 @@ fn humans_files() -> Vec<Option<Vec<u8>>> {
     .iter()
     .map(|file| std::fs::read(home.join(file)).ok())
     .collect()
+}
+
+/// The text of each mail in the batches found in `transcripts`, by the mail's id. A batch is
+/// JSON within a string of a transcript's line, itself JSON, at whatever depth the agent keeps
+/// it.
+fn batch_texts(transcripts: &str) -> BTreeMap<u64, String> {
+    let mut texts = BTreeMap::new();
+    for line in transcripts.lines() {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+            batch_texts_in(&value, &mut texts);
+        }
+    }
+    texts
+}
+
+fn batch_texts_in(value: &serde_json::Value, texts: &mut BTreeMap<u64, String>) {
+    const HEAD: &str = "Mail from your team in Descant, as JSON:";
+    match value {
+        serde_json::Value::String(text) => {
+            for (at, _) in text.match_indices(HEAD) {
+                let Some(start) = text[at..].find('[') else {
+                    continue;
+                };
+                let list = serde_json::Deserializer::from_str(&text[at + start..])
+                    .into_iter::<Vec<serde_json::Value>>()
+                    .next()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                for mail in list {
+                    if let (Some(id), Some(body)) = (mail["mail"].as_u64(), mail["text"].as_str()) {
+                        texts.insert(id, body.to_owned());
+                    }
+                }
+            }
+            if let Ok(inner) = serde_json::from_str::<serde_json::Value>(text) {
+                batch_texts_in(&inner, texts);
+            }
+        }
+        serde_json::Value::Array(values) => values.iter().for_each(|v| batch_texts_in(v, texts)),
+        serde_json::Value::Object(map) => map.values().for_each(|v| batch_texts_in(v, texts)),
+        _ => {}
+    }
 }
 
 /// Appends to `text` every `.jsonl` file under `dir` changed since `since`.
