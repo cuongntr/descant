@@ -1,0 +1,16 @@
+[package]
+name = "descant-repo"
+description = "Git through the git program: fixed arguments, hardened settings, typed results."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
