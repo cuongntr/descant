@@ -92,6 +92,11 @@ own branch, fetched by its id into the repository as `refs/descant/t/1/1`, is th
 changed path Git's own `diff --name-only` gives, and the repository's checkout stays on `main`,
 clean.
 
+Run again with the clone D-011 names, after the design's first review asked for it: `git
+clone --shared --no-checkout --separate-git-dir <dir>`, the base checked out on a new branch
+through the alternates with no fetch, `<dir>` as Codex's one writable root. Codex added,
+committed (`8d53e84 hello`) and left the copy clean.
+
 Not observed: macOS, where Codex's sandbox is a different mechanism; the design's tests run
 there before the feature closes.
 
