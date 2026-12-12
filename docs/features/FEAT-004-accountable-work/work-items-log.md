@@ -202,3 +202,37 @@ FINDINGS:
   3. no database check that reply_to is in the same team — nit, accepted: the design places it in send and the notice writer
   4. cli attended_mcp found_does_not_wait_on_a_daemon_that_does_not_answer failed once in parallel, passed on rerun, untouched — environment
 ```
+
+```text
+ITEM: FEAT-004/WP-018
+RESULT: ready for check
+COMMIT: d467caa
+TREE: 94485120a994f709d3e9d87375771047bbea1dba
+VERIFIED: full — cargo xtask verify — pass (offline scenarios PASSED) — about 6 min
+ACCEPTANCE:
+  AC-021 (score) — pass — crates/score/tests/findings.rs ac_021_each_card_finding_is_at_its_line (both keys, multi-line and 121-character descriptions, a path outside, an unreadable file, one not given), ac_021_a_card_over_16_kib_is_a_finding_at_its_role (at the limit it checks; common alone over it at its key)
+  AC-021 (client) — pass — crates/client/tests/prompts.rs ac_021_only_a_regular_file_inside_the_scores_directory_is_read (link at the last and at a middle component, .., absolute, ./, //, a file as a directory, missing, a directory, a FIFO, over the limit, not UTF-8)
+  AC-021 (cli) — pass — crates/cli/tests/score.rs ac_021_prompt_files_are_read_beside_the_score_and_never_through_a_link
+  AC-021 (daemon) — pass — crates/daemon/tests/enforcement.rs ac_021_the_daemon_checks_the_cards_again_and_keeps_those_the_score_names (over the limit and missing refused, an unnamed file not kept, kept prompts used after a restart); health.rs a_team_whose_kept_prompts_are_unreadable_is_named_with_why
+  shipped cards — pass — crates/score/tests/shipped.rs ac_021_every_shipped_role_has_a_card_within_every_limit (description, headings, Briefs exactly for roles that give work, 40 lines, 16 KiB, embedded files are those named), the_shipped_files_are_the_files_under_scores
+  a Phase 1 score parses to the same model — pass — shipped.rs ac_021_a_shipped_score_without_its_cards_is_the_same_score; every Phase 1 test unchanged
+  seen failing: before the change (unknown keys description, prompt and prompt_file in a role)
+OUTSIDE THE PACKAGE: daemon test helpers found_shipped and shipped_prompts, since shipped scores now need their prompts; store gains found_team_with_prompts and team_prompts
+DECISIONS: shipped card files under scores/cards/<score>/<role>.md; a common prompt is allowed but no shipped score has one; check(text) is check_with with no files, so a score naming prompt files fails it; the daemon keeps only the files the score names; a path with ., .. or an empty component is a finding in score and refused by the reader; a hard link inside the directory is read (the design rules out followed links only); prompts kept as JSON, an unreadable one makes the team's score fail with that reason
+NOT DONE: delivering the cards to participants (WP-019)
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-004/WP-018
+CHECK: PASS
+ROUND: 1
+BY: Claude Sonnet 5.5, independent subagent without the implementer's context (a different model from the implementer's, for auth)
+TREE: the working tree before d467caa's last fixes; verification of d467caa recorded above
+RAN: cargo test for score, client, protocol, cli score; daemon enforcement, health, upgrade; cargo xtask check-deps; each card compared with its score's routes, starts and rights
+FINDINGS:
+  1. corrupt kept prompts JSON reported as a missing file — nit, fixed in d467caa (its own reason; a health test)
+  2. no test of a hard link — nit, the test says the design reads it
+  3. rustix twice in client's Cargo.toml — nit, fixed in d467caa
+  4. the slp supervisor card claimed a power Descant does not define — nit, reworded in d467caa
+```
