@@ -695,3 +695,64 @@ fn a_conversation_only_team_has_no_repository_and_no_work() {
         assert_eq!(n, 0, "{table}");
     }
 }
+
+#[test]
+fn the_open_reads_go_through_the_partial_index_of_open_assignments() {
+    let f = Fixture::new();
+    let conn = f.sql();
+    let plan = |query: &str| -> String {
+        let mut statement = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap();
+        let rows: Vec<String> = statement
+            .query_map([1, 200], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        rows.join("; ")
+    };
+    for query in [
+        "SELECT id FROM assignment INDEXED BY assignment_open
+         WHERE team = ?1 AND closed_at IS NULL ORDER BY id DESC LIMIT ?2",
+        "SELECT a.id FROM assignment a INDEXED BY assignment_open
+             LEFT JOIN participant p ON p.id = a.assignee
+         WHERE a.team = ?1 AND a.closed_at IS NULL ORDER BY a.id LIMIT ?2",
+    ] {
+        let plan = plan(query);
+        assert!(plan.contains("assignment_open"), "{plan}");
+    }
+    // The store's own queries name the index, so a change that drops it fails to prepare.
+    let source = include_str!("../src/work.rs");
+    assert_eq!(source.matches("INDEXED BY assignment_open").count(), 3);
+}
+
+#[test]
+fn a_run_ends_only_for_the_assignment_it_verifies() {
+    let mut f = Fixture::new();
+    let (a, lease) = f.dispatched("src", 0);
+    let (b, _) = f.dispatched("docs", 1);
+    let (lead, peer) = (f.lead().id, f.peer(0).id);
+    let t = f.hand_back(a, 0, 1);
+    f.write(a, peer, &t, Some(lease), Some("refs/descant/t/1/x"))
+        .unwrap();
+    let read = f.store.assignment(f.team, a).unwrap().unwrap();
+    let run = f.store.next_run_id().unwrap();
+    let t = assignment::verify(f.team(), &f.lead(), &read, run).unwrap();
+    f.write(a, lead, &t, None, None).unwrap();
+    // A result for `a`'s run written against `b` writes nothing.
+    let other = f.store.assignment(f.team, b).unwrap().unwrap();
+    let t = assignment::verified(&other, lead, run, commit(1), Outcome::Passed);
+    let refused = f.store.write_transition(&Write {
+        team: f.team,
+        assignment: b,
+        actor: None,
+        sender: Some(lead),
+        read: State::Dispatched,
+        transition: &t,
+        lease: None,
+        reference: None,
+        run_end: None,
+    });
+    assert!(matches!(refused, Err(StoreError::Stale(_))), "{refused:?}");
+    assert_eq!(f.store.pending_runs(f.team).unwrap().len(), 1);
+}

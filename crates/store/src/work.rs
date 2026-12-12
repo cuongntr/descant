@@ -344,7 +344,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<AssignmentEntry>, StoreError> {
         let query = if open {
-            "SELECT id, outcome, created_at FROM assignment
+            "SELECT id, outcome, created_at FROM assignment INDEXED BY assignment_open
              WHERE team = ?1 AND closed_at IS NULL ORDER BY id DESC LIMIT ?2"
         } else {
             "SELECT id, outcome, created_at FROM assignment
@@ -463,7 +463,7 @@ impl Store {
     ) -> Result<BTreeSet<String>, StoreError> {
         let paths = all(
             &self.conn,
-            "SELECT cp.path FROM assignment a
+            "SELECT cp.path FROM assignment a INDEXED BY assignment_open
              JOIN candidate c ON c.assignment = a.id
                  AND c.n = (SELECT max(n) FROM candidate WHERE assignment = a.id)
              JOIN candidate_path cp ON cp.candidate = c.id
@@ -615,10 +615,12 @@ impl Store {
                               WHERE assignment = a.id AND kind = 'asked'), 0)
                       > coalesce((SELECT max(id) FROM assignment_event
                                   WHERE assignment = a.id
-                                    AND kind IN ('answered', 'dispatched', 'reclaimed')), 0),
+                                    AND kind IN ('answered', 'dispatched', 'reclaimed',
+                                                 'sent_back')), 0),
                     EXISTS (SELECT 1 FROM verification v JOIN candidate c ON c.id = v.candidate
                             WHERE c.assignment = a.id AND v.state IN ('queued', 'running'))
-             FROM assignment a LEFT JOIN participant p ON p.id = a.assignee
+             FROM assignment a INDEXED BY assignment_open
+                 LEFT JOIN participant p ON p.id = a.assignee
              WHERE a.team = ?1 AND a.closed_at IS NULL ORDER BY a.id LIMIT ?2",
             (sql(team.get())?, limit),
             |row| {
@@ -814,7 +816,8 @@ fn effects(tx: &Connection, w: &Write<'_>, a: &Assignment) -> Result<(), StoreEr
             let changed = tx.execute(
                 "UPDATE verification SET state = ?2, exit_code = ?3, keep_ignored = ?4,
                      log = ?5, detail = ?6, ended_at = unixepoch()
-                 WHERE id = ?1 AND state IN ('queued', 'running')",
+                 WHERE id = ?1 AND state IN ('queued', 'running') AND team = ?7
+                   AND candidate IN (SELECT id FROM candidate WHERE assignment = ?8)",
                 (
                     sql(run.get())?,
                     outcome.name(),
@@ -822,6 +825,8 @@ fn effects(tx: &Connection, w: &Write<'_>, a: &Assignment) -> Result<(), StoreEr
                     end.keep_ignored,
                     end.log,
                     end.detail,
+                    sql(w.team.get())?,
+                    id,
                 ),
             )?;
             if changed != 1 {
