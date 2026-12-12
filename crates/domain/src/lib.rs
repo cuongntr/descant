@@ -5,6 +5,7 @@
 //! enum is refused here (FEAT-002 design, "The turn proof").
 #![deny(clippy::wildcard_enum_match_arm)]
 
+pub mod assignment;
 pub mod authorize;
 pub mod batch;
 pub mod ids;

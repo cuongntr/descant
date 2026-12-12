@@ -191,6 +191,9 @@ fn waiting_entry(item: &WaitingItem) -> WaitingEntry {
     let (mail, worker) = match item.subject {
         Subject::Mail(mail) => (Some(mail.get()), None),
         Subject::Worker(worker) => (None, Some(worker.get())),
+        // The daemon gives the view no assignment or lease before FEAT-004's status work
+        // (WP-015), which adds their fields to the entry.
+        Subject::Assignment(_) | Subject::Lease(_) => (None, None),
     };
     WaitingEntry {
         mail,
@@ -199,7 +202,7 @@ fn waiting_entry(item: &WaitingItem) -> WaitingEntry {
         detail: item.reason.to_string(),
         party: match item.party {
             Party::Participant(p) => Some(p.get()),
-            Party::Descant => None,
+            Party::Descant | Party::Roles(_) => None,
         },
     }
 }

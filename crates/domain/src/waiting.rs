@@ -8,7 +8,9 @@
 
 use std::fmt;
 
-use crate::ids::{MailId, ParticipantId, TurnId};
+use crate::assignment::{LeaseState, State};
+use crate::ids::{AssignmentId, LeaseId, MailId, ParticipantId, TurnId};
+use crate::score::Right;
 
 /// How long a worker's open turn may go without an event before it is shown as silent.
 pub const SILENT_AFTER_SECS: u64 = 45;
@@ -93,6 +95,10 @@ pub enum Subject {
     Mail(MailId),
     /// A worker.
     Worker(ParticipantId),
+    /// An assignment (FEAT-004).
+    Assignment(AssignmentId),
+    /// A lease (FEAT-004).
+    Lease(LeaseId),
 }
 
 /// Who must act.
@@ -102,6 +108,8 @@ pub enum Party {
     Participant(ParticipantId),
     /// Descant itself.
     Descant,
+    /// The participants whose role has this right, whichever of them acts.
+    Roles(Right),
 }
 
 /// Why something waits.
@@ -150,6 +158,22 @@ pub enum Reason {
     /// A mail to the Human, whose session was not woken: it is taken at the person's next
     /// prompt.
     NotWoken(NotWoken),
+    /// An assignment created and not dispatched.
+    NotDispatched,
+    /// An assignment its running assignee works on.
+    BeingWorkedOn,
+    /// An assignment whose assignee asked and has no answer yet.
+    Asked,
+    /// An assignment whose assignee is a stopped worker: it can be reclaimed.
+    HolderStopped,
+    /// A handed-back assignment whose candidate's verification is queued or running.
+    Verifying,
+    /// A handed-back assignment to be decided.
+    ToBeDecided,
+    /// A lease taken by a dispatch whose copy is being prepared.
+    Dispatching,
+    /// A live lease whose holder is a stopped worker: it can be reclaimed.
+    LeaseHolderStopped,
 }
 
 /// Why a session with mail pending for the Human was not woken.
@@ -208,6 +232,78 @@ pub fn waiting(facts: &Facts) -> Vec<WaitingItem> {
             reason: pending.clone(),
             party: human,
         });
+    }
+    items
+}
+
+/// One open assignment, as the waiting view needs it (FEAT-004 design, "The waiting view").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignmentFacts {
+    /// Its id.
+    pub id: AssignmentId,
+    /// Its state; final ones wait for nothing.
+    pub state: State,
+    /// Its assignee, and whether it is a worker that has stopped.
+    pub assignee: Option<(ParticipantId, bool)>,
+    /// Whether its assignee asked a question that has no answer since.
+    pub question_open: bool,
+    /// Whether a verification of its latest candidate is queued or running.
+    pub verifying: bool,
+}
+
+/// One lease, as the waiting view needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseFacts {
+    /// Its id.
+    pub id: LeaseId,
+    /// Its state; released and superseded ones wait for nothing.
+    pub state: LeaseState,
+    /// Whether its holder is a worker that has stopped.
+    pub holder_stopped: bool,
+}
+
+/// Every open assignment and holding lease of a team that waits, each with why and who must
+/// act.
+#[must_use]
+pub fn work(assignments: &[AssignmentFacts], leases: &[LeaseFacts]) -> Vec<WaitingItem> {
+    let mut items = Vec::new();
+    for a in assignments {
+        let waits = match a.state {
+            State::Accepted | State::Abandoned => None,
+            State::Created => Some((Reason::NotDispatched, Party::Roles(Right::Dispatch))),
+            State::Dispatched => Some(match a.assignee {
+                Some((_, true)) => (Reason::HolderStopped, Party::Roles(Right::Dispatch)),
+                _ if a.question_open => (Reason::Asked, Party::Roles(Right::Answer)),
+                Some((assignee, false)) => (Reason::BeingWorkedOn, Party::Participant(assignee)),
+                None => (Reason::NotDispatched, Party::Roles(Right::Dispatch)),
+            }),
+            State::HandedBack if a.verifying => Some((Reason::Verifying, Party::Descant)),
+            State::HandedBack => Some((Reason::ToBeDecided, Party::Roles(Right::Decide))),
+        };
+        if let Some((reason, party)) = waits {
+            items.push(WaitingItem {
+                subject: Subject::Assignment(a.id),
+                reason,
+                party,
+            });
+        }
+    }
+    for lease in leases {
+        let waits = match lease.state {
+            LeaseState::Preparing => Some((Reason::Dispatching, Party::Descant)),
+            LeaseState::Live if lease.holder_stopped => {
+                Some((Reason::LeaseHolderStopped, Party::Roles(Right::Dispatch)))
+            }
+            // A live lease of a running holder waits on its assignment, which shows it.
+            LeaseState::Live | LeaseState::Released | LeaseState::Superseded => None,
+        };
+        if let Some((reason, party)) = waits {
+            items.push(WaitingItem {
+                subject: Subject::Lease(lease.id),
+                reason,
+                party,
+            });
+        }
     }
     items
 }
@@ -325,6 +421,14 @@ impl Reason {
             Self::NotWoken(NotWoken::NoWaiter) => "not_woken_no_waiter",
             Self::NotWoken(NotWoken::WakesSpent) => "not_woken_wakes",
             Self::NotWoken(NotWoken::Unknown) => "not_woken_unknown",
+            Self::NotDispatched => "not_dispatched",
+            Self::BeingWorkedOn => "being_worked_on",
+            Self::Asked => "asked",
+            Self::HolderStopped => "holder_stopped",
+            Self::Verifying => "verifying",
+            Self::ToBeDecided => "to_be_decided",
+            Self::Dispatching => "dispatching",
+            Self::LeaseHolderStopped => "lease_holder_stopped",
         }
     }
 }
@@ -380,6 +484,18 @@ impl fmt::Display for Reason {
                 "not woken: the session's state is unknown since the daemon started; taken at \
                  its next turn",
             ),
+            Self::NotDispatched => f.write_str("not dispatched"),
+            Self::BeingWorkedOn => f.write_str("being worked on by its assignee"),
+            Self::Asked => f.write_str("its assignee asked, and waits for an answer"),
+            Self::HolderStopped => {
+                f.write_str("its assignee has stopped; start it again, or reclaim the assignment")
+            }
+            Self::Verifying => f.write_str("its candidate is being verified"),
+            Self::ToBeDecided => f.write_str("handed back, to be decided"),
+            Self::Dispatching => f.write_str("dispatching: the writer's copy is being prepared"),
+            Self::LeaseHolderStopped => {
+                f.write_str("held by a stopped worker; start it again, or reclaim its assignment")
+            }
         }
     }
 }

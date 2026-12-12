@@ -45,6 +45,23 @@ numeric_id!(
     /// A participant of one team: the Human or a worker.
     ParticipantId
 );
+numeric_id!(
+    /// An assignment of one team (FEAT-004), unique across the store.
+    AssignmentId
+);
+numeric_id!(
+    /// A lease: one participant's right to write a scope for one assignment, unique across the
+    /// store.
+    LeaseId
+);
+numeric_id!(
+    /// A recorded transition of an assignment, unique across the store.
+    EventId
+);
+numeric_id!(
+    /// A verification run, unique across the store.
+    RunId
+);
 
 /// The identifier a coding agent itself gives a turn, such as Codex's `turn.id`. Claude Code
 /// and pi give none.
