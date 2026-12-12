@@ -167,3 +167,38 @@ FINDINGS:
   4. no test for the sent_back fix — nit, accepted
   5. no cost test with many closed and few open assignments — nit, accepted
 ```
+
+```text
+ITEM: FEAT-004/WP-020
+RESULT: ready for check
+COMMIT: f6030b4
+TREE: ec76bc2f52750f429c0ea9f50e0c989544547aac
+VERIFIED: full — cargo xtask verify — pass (offline scenarios PASSED) — about 6 min
+ACCEPTANCE:
+  AC-022 (daemon) — pass — crates/daemon/tests/enforcement.rs ac_022_kinds_and_replies_are_enforced_from_the_teams_score_and_shown (six kinds in a conversation-only team and in a team with work rules; reply_to to a received mail, mail between others, another team's, a missing id; a repeat with another kind; inbox and status show and omit the label; four kind_reserved in the team's record)
+  AC-022 (domain) — pass — authorize.rs ac_022_reserved_kinds_are_refused_by_whether_the_score_has_work_rules
+  AC-022 (store) — pass — crates/store/tests/send.rs ac_022_a_mails_kind_and_reply_are_kept_and_read_back, ac_022_a_repeated_send_with_another_kind_or_reply_is_refused, ac_022_a_reply_to_a_mail_the_sender_cannot_see_is_refused_alike (u64::MAX included)
+  batch, status, view — pass — agents/tests/claude_code.rs a_batch_is_one_user_message_on_one_line (kind and reply_to present, absent when unset); cli status.rs render test; tui/tests/draw.rs
+  notice kinds and replies (AC-025 for domain and store) — pass — domain/tests/assignment.rs ac_025_each_events_notice_has_its_kind_and_its_reply; store/tests/work.rs lifecycle labels
+  migration 7 — pass — store/tests/upgrade.rs a_file_at_version_6_is_backed_up_then_brought_to_version_7_with_every_row_kept (mail, a notice, assignment, event; backup equal to version 6; new columns unset, retries 0)
+  protocol 5 — pass — schema/control.schema.json blessed; adapters/pi generated types and bundle rebuilt (verify checks they are current); protocol/tests/tools.rs send's params
+  seen failing: before the change (no kind or reply_to fields, version 6)
+OUTSIDE THE PACKAGE: CLI send gains --kind (alert not offered) and --reply-to; design.md typo (a stray backslash)
+DECISIONS: protocol has its own MailKind wire enum with conversions; the kind_reserved message names the work tool (dispatch, hand_back, decide); a reply_to beyond i64 is unknown_mail; the reply check runs after the repeat check, so a changed reply under the same client id is client_id_reused
+NOT DONE: none
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-004/WP-020
+CHECK: PASS
+ROUND: 1
+BY: Claude Sonnet 5.5, independent subagent without the implementer's context (a different model from the implementer's, for auth)
+TREE: the working tree before f6030b4's two last fixes; verification of f6030b4 recorded above
+RAN: cargo test for store, domain, protocol, agents, tui, cli; daemon enforcement and sessions; npm run generate and build in adapters/pi (no change)
+FINDINGS:
+  1. write.rs send — a reply_to beyond i64 gave an internal error, not unknown_mail — fixed in f6030b4 (a test with u64::MAX)
+  2. the send tool's schema offers alert — nit, its description now says alert is always refused
+  3. no database check that reply_to is in the same team — nit, accepted: the design places it in send and the notice writer
+  4. cli attended_mcp found_does_not_wait_on_a_daemon_that_does_not_answer failed once in parallel, passed on rerun, untouched — environment
+```
