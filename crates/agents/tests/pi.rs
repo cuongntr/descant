@@ -9,7 +9,7 @@
 use descant_agents::pi::{self, Busy, Event, Paths, Session};
 use descant_agents::{Delivery, Standing};
 use descant_domain::ids::{MailId, ParticipantId, TurnId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, Label};
 use descant_domain::score::{Permissions, RoleName};
 use descant_domain::turn::{OpenTurn, Outcome, Settlement, UnfinishedReason};
 use serde_json::{Value, json};
@@ -52,6 +52,7 @@ fn deliver(session: &mut Session) -> Result<(String, descant_domain::ids::AgentT
         from_role: &role,
         redelivered: false,
         body: &body,
+        label: Label::default(),
     };
     session.deliver(&[mail])
 }
@@ -425,7 +426,8 @@ fn the_version_is_the_first_word_and_stands_as_listed() {
     assert_eq!(pi::read_version("1.8.0\n"), Some("1.8.0".into()));
     assert_eq!(pi::read_version("pi\n"), None);
     assert_eq!(pi::standing("1.8.0", &[]), Standing::Tested);
-    assert_eq!(pi::standing("1.9.0", &[]), Standing::Untested);
+    assert_eq!(pi::standing("1.9.0", &[]), Standing::Tested);
+    assert_eq!(pi::standing("1.10.0", &[]), Standing::Untested);
     assert_eq!(
         pi::standing("1.8.0", &[("1.8.0", "a reason")]),
         Standing::Breaking("a reason")

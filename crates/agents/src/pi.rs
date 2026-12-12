@@ -27,7 +27,7 @@ pub const VERSION_ARG: &str = "--version";
 
 /// The versions this Descant was tested with: its transcripts were recorded from them, and the
 /// tests against the real agent passed on them (RISK-002).
-pub const TESTED: &[&str] = &["1.8.0"];
+pub const TESTED: &[&str] = &["1.8.0", "1.9.0"];
 
 /// The versions known to break Descant, each with the reason.
 pub const BREAKING: &[(&str, &str)] = &[];
