@@ -11,8 +11,8 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP | Status | Evidence |
 |---|---|---|
 | WP-001 | todo |  |
-| WP-002 | doing |  |
-| WP-003 | todo |  |
+| WP-002 | done | done — afd1a25 — full verification pass at tree d371cf60 — check: PASS by Sonnet subagent |
+| WP-003 | doing |  |
 | WP-004 | doing |  |
 | WP-005 | todo |  |
 | WP-006 | todo |  |
