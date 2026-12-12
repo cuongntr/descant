@@ -23,14 +23,25 @@ fn repo(path: &str) -> std::path::PathBuf {
 
 #[test]
 fn the_shipped_scores_check_clean() {
-    let files: Vec<_> = ["slp", "lead-peer", "council", "advisor"]
+    let files: Vec<_> = descant_score::SHIPPED
         .iter()
-        .map(|n| repo(&format!("scores/{n}.toml")))
+        .map(|(n, _)| repo(&format!("scores/{n}.toml")))
         .collect();
     let refs: Vec<&Path> = files.iter().map(AsRef::as_ref).collect();
     let (ok, said) = check(&refs);
     assert!(ok, "{said}");
-    assert_eq!(said.matches(": ok (").count(), 4, "{said}");
+    assert_eq!(
+        said.matches(": ok (").count(),
+        descant_score::SHIPPED.len(),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "slp.toml: ok (3 roles; the founder takes `supervisor`; work rules, up to 3 writers)"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("note:"), "{said}");
 }
 
 #[test]
@@ -47,4 +58,17 @@ fn every_finding_is_printed_with_its_file_and_line_and_the_command_fails() {
     );
     assert!(lines[1].starts_with(&format!("{shown}:6:24:")), "{said}");
     assert!(lines[2].starts_with(&format!("{shown}:12:")), "{said}");
+}
+
+#[test]
+fn a_clean_score_whose_notices_travel_beyond_its_mail_routes_is_noted() {
+    let file = repo("crates/score/tests/fixtures/notice-routes.toml");
+    let (ok, said) = check(&[&file]);
+    assert!(ok, "{said}");
+    assert_eq!(
+        said.matches(": note: work notices go from").count(),
+        2,
+        "{said}"
+    );
+    assert!(said.contains("from `peer` to `lead`"), "{said}");
 }

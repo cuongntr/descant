@@ -148,7 +148,7 @@ enum Command {
 enum TeamAction {
     /// Found a team from a score; you take its founder's role. Starts the daemon if needed.
     Found {
-        /// A shipped score (slp, lead-peer, council, advisor) or a score file.
+        /// A shipped score (slp, lead-reviewer, lead-peer, council, advisor) or a score file.
         score: String,
         /// The team's name; the score's name when left out.
         #[arg(long)]
@@ -381,7 +381,7 @@ fn view(state: &StateDir) -> Result<(), String> {
 }
 
 /// Prints each file's findings as `path:line:column: message (valid: ...)`, or that it is
-/// clean; fails when any file has a finding.
+/// clean with its notes; fails when any file has a finding.
 fn score_check(files: &[std::path::PathBuf]) -> Result<(), String> {
     let mut found = 0;
     for file in files {
@@ -395,11 +395,21 @@ fn score_check(files: &[std::path::PathBuf]) -> Result<(), String> {
             }
         };
         match descant_score::check(&text) {
-            Ok(score) => println!(
-                "{shown}: ok ({} roles; the founder takes `{}`)",
-                score.roles().len(),
-                score.founder()
-            ),
+            Ok(score) => {
+                let work = if score.has_work_rules() {
+                    format!("; work rules, up to {} writers", score.max_writers())
+                } else {
+                    String::new()
+                };
+                println!(
+                    "{shown}: ok ({} roles; the founder takes `{}`{work})",
+                    score.roles().len(),
+                    score.founder()
+                );
+                for note in descant_score::notes(&score) {
+                    println!("{shown}: note: {note}");
+                }
+            }
             Err(findings) => {
                 found += findings.len();
                 print_findings(&shown.to_string(), &findings);

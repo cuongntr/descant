@@ -1,10 +1,20 @@
 descant_score = 1
 founder = "lead"
 
-[work]
-dispatch = ["lead"]
+[limits]
+max_writers = 0
 
 [roles.lead]
+may_start = ["peer", "checker"]
+work = ["create", "dispatch", "write", "merge"]
 
-[roles.lead.work]
-may_decide = true
+[roles.peer]
+max_instances = 2
+work = ["write", "write"]
+isolation = "worktree"
+stall = { after = "10m" }
+
+[roles.checker]
+require_verification = true
+work = ["verify"]
+isolation = "worktree"

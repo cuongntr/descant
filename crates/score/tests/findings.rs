@@ -51,15 +51,52 @@ fn ac_008_three_findings_each_with_its_line_and_alternatives() {
 }
 
 #[test]
-fn a_work_rules_key_is_a_finding_naming_it() {
+fn ac_001_each_work_rule_problem_is_a_finding_at_its_line() {
     let found = findings(&fixture("work-rules.toml"));
-    assert_eq!(lines(&found), [4, 9], "{found:#?}");
-    for finding in &found {
-        assert!(
-            finding.message.contains("`work` declares work rules"),
-            "{finding}"
-        );
-        assert!(finding.message.contains("Phase 2"), "{finding}");
+    let said: Vec<String> = found.iter().map(ToString::to_string).collect();
+    let expect = [
+        "5:15: the team allows no writer: `max_writers` must be 1 or more",
+        "7:2: the score has work rules, but no role may `answer`",
+        "7:2: the score has work rules, but no role may `decide`",
+        "9:31: role `lead` is the founder's, which the Human holds",
+        "9:40: unknown right `merge` in the work of role `lead` (valid: create, dispatch, \
+         answer, decide, verify, write)",
+        "13:18: `write` is listed twice in `work`",
+        "15:1: `stall` declares stall rules, which come in Phase 3",
+        "18:24: role `checker` requires verification of its acceptances, but may not decide",
+        "20:13: role `checker` has an isolation level, but may not write",
+    ];
+    assert_eq!(said.len(), expect.len(), "{said:#?}");
+    for (got, want) in said.iter().zip(expect) {
+        assert!(got.starts_with(want), "{got}\n  should start with\n{want}");
+    }
+}
+
+#[test]
+fn work_rules_outside_their_place_are_findings() {
+    let text = r#"descant_score = 1
+founder = "lead"
+work = ["create"]
+
+[limits]
+max_writers = 2
+
+[roles.lead]
+work = "create"
+isolation = "sandbox"
+require_verification = "yes"
+"#;
+    let said: Vec<String> = findings(text).iter().map(ToString::to_string).collect();
+    let expect = [
+        "3:1: `work` belongs in each role, as the list of its rights, not in the score",
+        "6:15: `max_writers` limits leases, and no role of this score has work rules",
+        "9:8: `work` is a list of rights",
+        "10:13: isolation `sandbox` comes in Phase 4 (valid: none, worktree)",
+        "11:24: `require_verification` is `true` or `false`",
+    ];
+    assert_eq!(said.len(), expect.len(), "{said:#?}");
+    for (got, want) in said.iter().zip(expect) {
+        assert!(got.starts_with(want), "{got}\n  should start with\n{want}");
     }
 }
 
@@ -85,7 +122,7 @@ max_teams = 3
 [roles.lead]
 max_instances = "two"
 permissions = "maybe"
-isolation = "worktree"
+isolation = "jail"
 may_start = "peer"
 
 [roles.Peer]
@@ -100,10 +137,10 @@ may_start = ["idle"]
         "1:17: this Descant reads score format 1",
         "2:11: `Boss` is not a role name",
         "5:20: the team allows no participant",
-        "6:1: unknown key `max_teams` in `limits` (valid: max_participants)",
+        "6:1: unknown key `max_teams` in `limits` (valid: max_participants, max_writers)",
         "9:17: `max_instances` is a whole number",
         "10:15: unknown `permissions` for role `lead` (valid: refuse, allow)",
-        "11:13: isolation `worktree` comes in a later phase; Phase 1 has `none` (valid: none)",
+        "11:13: unknown `isolation` for role `lead` (valid: none, worktree)",
         "12:13: `may_start` is a list of role names",
         "14:8: `Peer` is not a role name",
         "17:17: role `idle` allows no instance",

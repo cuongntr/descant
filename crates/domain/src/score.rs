@@ -1,5 +1,5 @@
-//! A team's shape: its roles, who may message and start whom, and its limits (FEAT-002 design,
-//! "Scores"). A [`Score`] exists only once [`Score::new`] has found no [`Problem`], so every
+//! A team's shape: its roles, who may message and start whom, their work rights, and its limits
+//! (FEAT-002 design, "Scores"; FEAT-004 design, "Work rules in a score"). A [`Score`] exists only once [`Score::new`] has found no [`Problem`], so every
 //! role a score names is defined and every role can come to exist in a team.
 //!
 //! The file format and where each problem is in the file belong to the `score` crate; the
@@ -46,23 +46,93 @@ pub enum Permissions {
     Allow,
 }
 
-/// What separates a worker from the rest of the machine. Phase 1 has only `none`.
+/// What separates a worker from the rest of the machine. Neither level contains anything: a
+/// worker at either can write anywhere its user can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Isolation {
-    /// Nothing: the worker runs as the user, in the user's directory.
+    /// Nothing: the worker runs as the user; a writer at this level excludes every other.
     #[default]
     None,
+    /// A writer works in a copy of its own, beside other writers within their scopes.
+    Worktree,
 }
 
 impl Isolation {
+    /// Every level, in the order a score's checker lists them.
+    pub const ALL: [Self; 2] = [Self::None, Self::Worktree];
+
     /// The level's name, as a score writes it.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Worktree => "worktree",
         }
     }
+
+    /// The level a score's name gives.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.name() == name)
+    }
 }
+
+/// What a role may do with assignments (FEAT-004 design, "Work rules in a score").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Right {
+    /// Create an assignment, and abandon one it created that is not handed back.
+    Create,
+    /// Dispatch an assignment to a participant, and reclaim a stopped holder's lease.
+    Dispatch,
+    /// Answer a question on an assignment.
+    Answer,
+    /// Accept, send back or abandon a handed-back assignment, and abandon a dispatched one.
+    Decide,
+    /// Have Descant run the verification of a candidate.
+    Verify,
+    /// Receive a writable dispatch: hold a lease, ask, and hand back.
+    Write,
+}
+
+impl Right {
+    /// Every right, in the order a score's checker lists them.
+    pub const ALL: [Self; 6] = [
+        Self::Create,
+        Self::Dispatch,
+        Self::Answer,
+        Self::Decide,
+        Self::Verify,
+        Self::Write,
+    ];
+
+    /// The right's name, as a score writes it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Dispatch => "dispatch",
+            Self::Answer => "answer",
+            Self::Decide => "decide",
+            Self::Verify => "verify",
+            Self::Write => "write",
+        }
+    }
+
+    /// The right a score's name gives.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|right| right.name() == name)
+    }
+}
+
+impl fmt::Display for Right {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The live leases a team with work rules allows when its score names no limit.
+pub const DEFAULT_MAX_WRITERS: u32 = 3;
 
 /// A role as a score declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +147,11 @@ pub struct Role {
     pub permissions: Permissions,
     /// What separates its workers from the machine.
     pub isolation: Isolation,
+    /// What its participants may do with assignments; empty in a conversation-only role.
+    pub work: BTreeSet<Right>,
+    /// Whether its acceptances need a passed verification of the accepted commit, or an
+    /// override.
+    pub require_verification: bool,
 }
 
 impl Default for Role {
@@ -87,8 +162,19 @@ impl Default for Role {
             max_instances: 1,
             permissions: Permissions::default(),
             isolation: Isolation::default(),
+            work: BTreeSet::new(),
+            require_verification: false,
         }
     }
+}
+
+/// A score's limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The most participants the team may have, the Human included.
+    pub max_participants: u32,
+    /// The most live leases the team may have, when the score names it.
+    pub max_writers: Option<u32>,
 }
 
 /// Which list of a role names another role.
@@ -131,6 +217,18 @@ pub enum Problem {
     NoInstances(RoleName),
     /// The team allows no participant.
     NoParticipants,
+    /// `require_verification` on a role that may not decide.
+    VerificationWithoutDecide(RoleName),
+    /// An isolation level other than `none` on a role that may not write.
+    IsolationWithoutWrite(RoleName),
+    /// `max_writers` in a score without work rules.
+    WritersWithoutWork,
+    /// A writer limit of zero in a score with writers.
+    NoWriterPlaces,
+    /// A score with work rules in which no role has this right.
+    MissingRight(Right),
+    /// The founder's role, which the Human holds, may write; the Human holds no lease.
+    FounderWrites(RoleName),
 }
 
 /// A team's shape, checked.
@@ -138,6 +236,7 @@ pub enum Problem {
 pub struct Score {
     founder: RoleName,
     max_participants: u32,
+    max_writers: u32,
     roles: BTreeMap<RoleName, Role>,
 }
 
@@ -149,10 +248,15 @@ impl Score {
     /// Every [`Problem`] found.
     pub fn new(
         founder: RoleName,
-        max_participants: u32,
+        limits: Limits,
         roles: BTreeMap<RoleName, Role>,
     ) -> Result<Self, Vec<Problem>> {
+        let Limits {
+            max_participants,
+            max_writers,
+        } = limits;
         let mut problems = BTreeSet::new();
+        work_problems(&founder, max_writers, &roles, &mut problems);
         if roles.is_empty() {
             problems.insert(Problem::NoRoles);
         } else if !roles.contains_key(&founder) {
@@ -205,6 +309,7 @@ impl Score {
             Ok(Self {
                 founder,
                 max_participants,
+                max_writers: max_writers.unwrap_or(DEFAULT_MAX_WRITERS),
                 roles,
             })
         } else {
@@ -222,6 +327,60 @@ impl Score {
     #[must_use]
     pub fn max_participants(&self) -> u32 {
         self.max_participants
+    }
+
+    /// The most live leases the team may have.
+    #[must_use]
+    pub fn max_writers(&self) -> u32 {
+        self.max_writers
+    }
+
+    /// Whether any role has a work right: a score without is conversation-only, and its team
+    /// needs no repository and shows no work concept.
+    #[must_use]
+    pub fn has_work_rules(&self) -> bool {
+        self.roles.values().any(|role| !role.work.is_empty())
+    }
+
+    /// Whether a participant in `role` has `right`.
+    #[must_use]
+    pub fn may(&self, role: &RoleName, right: Right) -> bool {
+        self.role(role).is_some_and(|r| r.work.contains(&right))
+    }
+
+    /// The roles that have `right`.
+    pub fn roles_with(&self, right: Right) -> impl Iterator<Item = &RoleName> {
+        self.roles
+            .iter()
+            .filter(move |(_, role)| role.work.contains(&right))
+            .map(|(name, _)| name)
+    }
+
+    /// The pairs of roles between which work notices travel but `may_message` does not let
+    /// mail travel: notices follow the work rights, and the score's checker notes each pair.
+    #[must_use]
+    pub fn notice_routes_outside_messages(&self) -> BTreeSet<(RoleName, RoleName)> {
+        let with = |right| self.roles_with(right).cloned().collect::<BTreeSet<_>>();
+        let writers = with(Right::Write);
+        let mut coordinators = with(Right::Dispatch);
+        coordinators.extend(with(Right::Answer));
+        coordinators.extend(with(Right::Decide));
+        let mut routes = BTreeSet::new();
+        for writer in &writers {
+            for coordinator in &coordinators {
+                routes.insert((writer.clone(), coordinator.clone()));
+                routes.insert((coordinator.clone(), writer.clone()));
+            }
+        }
+        for decider in with(Right::Decide) {
+            for dispatcher in with(Right::Dispatch) {
+                routes.insert((decider.clone(), dispatcher));
+            }
+        }
+        routes
+            .into_iter()
+            .filter(|(from, to)| from != to && !self.may_message(from, to))
+            .collect()
     }
 
     /// Every role, by name.
@@ -247,6 +406,47 @@ impl Score {
     #[must_use]
     pub fn may_start(&self, from: &RoleName, role: &RoleName) -> bool {
         self.role(from).is_some_and(|r| r.may_start.contains(role))
+    }
+}
+
+/// The problems of a score's work rules.
+fn work_problems(
+    founder: &RoleName,
+    max_writers: Option<u32>,
+    roles: &BTreeMap<RoleName, Role>,
+    problems: &mut BTreeSet<Problem>,
+) {
+    let has_work = roles.values().any(|role| !role.work.is_empty());
+    for (name, role) in roles {
+        if role.require_verification && !role.work.contains(&Right::Decide) {
+            problems.insert(Problem::VerificationWithoutDecide(name.clone()));
+        }
+        if role.isolation != Isolation::None && !role.work.contains(&Right::Write) {
+            problems.insert(Problem::IsolationWithoutWrite(name.clone()));
+        }
+        if name == founder && role.work.contains(&Right::Write) {
+            problems.insert(Problem::FounderWrites(name.clone()));
+        }
+    }
+    if !has_work {
+        if max_writers.is_some() {
+            problems.insert(Problem::WritersWithoutWork);
+        }
+        return;
+    }
+    if max_writers == Some(0) {
+        problems.insert(Problem::NoWriterPlaces);
+    }
+    for right in [
+        Right::Create,
+        Right::Dispatch,
+        Right::Answer,
+        Right::Decide,
+        Right::Write,
+    ] {
+        if !roles.values().any(|role| role.work.contains(&right)) {
+            problems.insert(Problem::MissingRight(right));
+        }
     }
 }
 
@@ -289,6 +489,126 @@ mod tests {
         RoleName::new(text).unwrap()
     }
 
+    fn limits(max_participants: u32) -> Limits {
+        Limits {
+            max_participants,
+            max_writers: None,
+        }
+    }
+
+    fn worker(message: &[&str], start: &[&str], work: &[Right]) -> Role {
+        Role {
+            work: work.iter().copied().collect(),
+            ..role(message, start)
+        }
+    }
+
+    #[test]
+    fn every_right_and_level_has_one_name() {
+        for right in Right::ALL {
+            assert_eq!(Right::named(right.name()), Some(right));
+        }
+        for level in Isolation::ALL {
+            assert_eq!(Isolation::named(level.name()), Some(level));
+        }
+        assert_eq!(Right::named("merge"), None);
+        assert_eq!(Isolation::named("sandbox"), None);
+    }
+
+    #[test]
+    fn a_conversation_only_score_has_no_work_rules() {
+        let roles = BTreeMap::from([(name("a"), role(&[], &[]))]);
+        let score = Score::new(name("a"), limits(8), roles.clone()).unwrap();
+        assert!(!score.has_work_rules());
+        assert_eq!(score.max_writers(), DEFAULT_MAX_WRITERS);
+        let with_writers = Limits {
+            max_writers: Some(2),
+            ..limits(8)
+        };
+        assert_eq!(
+            Score::new(name("a"), with_writers, roles).unwrap_err(),
+            [Problem::WritersWithoutWork]
+        );
+    }
+
+    #[test]
+    fn work_rules_are_judged_as_a_whole() {
+        let lead = worker(&["peer"], &["peer"], &[Right::Create, Right::Dispatch]);
+        let peer = Role {
+            isolation: Isolation::Worktree,
+            ..worker(&["lead"], &[], &[Right::Write])
+        };
+        let watcher = Role {
+            require_verification: true,
+            isolation: Isolation::Worktree,
+            ..worker(&[], &[], &[Right::Verify])
+        };
+        let roles = BTreeMap::from([
+            (name("lead"), lead),
+            (name("peer"), peer),
+            (name("watcher"), watcher),
+        ]);
+        let mut lead_starts = roles.clone();
+        lead_starts
+            .get_mut(&name("lead"))
+            .unwrap()
+            .may_start
+            .insert(name("watcher"));
+        let none_writers = Limits {
+            max_writers: Some(0),
+            ..limits(8)
+        };
+        assert_eq!(
+            Score::new(name("lead"), none_writers, lead_starts).unwrap_err(),
+            [
+                Problem::VerificationWithoutDecide(name("watcher")),
+                Problem::IsolationWithoutWrite(name("watcher")),
+                Problem::NoWriterPlaces,
+                Problem::MissingRight(Right::Answer),
+                Problem::MissingRight(Right::Decide),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_founder_holds_no_lease() {
+        let roles = BTreeMap::from([(
+            name("lead"),
+            worker(
+                &[],
+                &[],
+                &[
+                    Right::Create,
+                    Right::Dispatch,
+                    Right::Answer,
+                    Right::Decide,
+                    Right::Write,
+                ],
+            ),
+        )]);
+        assert_eq!(
+            Score::new(name("lead"), limits(8), roles).unwrap_err(),
+            [Problem::FounderWrites(name("lead"))]
+        );
+    }
+
+    #[test]
+    fn notices_may_travel_where_mail_may_not() {
+        let all = [Right::Create, Right::Dispatch, Right::Answer, Right::Decide];
+        let roles = BTreeMap::from([
+            (name("lead"), worker(&["peer"], &["peer"], &all)),
+            (name("peer"), worker(&[], &[], &[Right::Write])),
+        ]);
+        let score = Score::new(name("lead"), limits(8), roles).unwrap();
+        assert!(score.has_work_rules());
+        assert!(score.may(&name("peer"), Right::Write));
+        assert!(!score.may(&name("peer"), Right::Decide));
+        assert_eq!(
+            score.notice_routes_outside_messages(),
+            BTreeSet::from([(name("peer"), name("lead"))])
+        );
+    }
+
     fn role(message: &[&str], start: &[&str]) -> Role {
         Role {
             may_message: message.iter().map(|n| name(n)).collect(),
@@ -318,7 +638,7 @@ mod tests {
                 },
             ),
         ]);
-        let problems = Score::new(name("lead"), 8, roles.clone()).unwrap_err();
+        let problems = Score::new(name("lead"), limits(8), roles.clone()).unwrap_err();
         assert_eq!(
             problems,
             [
@@ -332,7 +652,7 @@ mod tests {
             ]
         );
         // With no place at all, no role is called beyond the limit on top.
-        let problems = Score::new(name("lead"), 0, roles).unwrap_err();
+        let problems = Score::new(name("lead"), limits(0), roles).unwrap_err();
         assert!(problems.contains(&Problem::NoParticipants), "{problems:?}");
         assert!(
             !problems
@@ -349,7 +669,7 @@ mod tests {
             (name("b"), role(&[], &["c"])),
             (name("c"), role(&["a"], &[])),
         ]);
-        let score = Score::new(name("a"), 8, roles).unwrap();
+        let score = Score::new(name("a"), limits(8), roles).unwrap();
         assert!(score.may_start(&name("b"), &name("c")));
         assert!(score.may_message(&name("c"), &name("a")));
         assert!(!score.may_message(&name("a"), &name("c")));
@@ -364,17 +684,17 @@ mod tests {
                 (name("c"), role(&[], &[])),
             ])
         };
-        assert!(Score::new(name("a"), 3, roles()).is_ok());
+        assert!(Score::new(name("a"), limits(3), roles()).is_ok());
         let beyond = |role: &str, places| Problem::BeyondLimit {
             role: name(role),
             places,
         };
         assert_eq!(
-            Score::new(name("a"), 2, roles()).unwrap_err(),
+            Score::new(name("a"), limits(2), roles()).unwrap_err(),
             [beyond("c", 3)]
         );
         assert_eq!(
-            Score::new(name("a"), 1, roles()).unwrap_err(),
+            Score::new(name("a"), limits(1), roles()).unwrap_err(),
             [beyond("b", 2), beyond("c", 3)]
         );
     }
@@ -393,7 +713,7 @@ mod tests {
             (name("other"), role(&[], &[])),
         ]);
         assert_eq!(
-            Score::new(name("lead"), 8, roles).unwrap_err(),
+            Score::new(name("lead"), limits(8), roles).unwrap_err(),
             [
                 Problem::Unreachable(name("other")),
                 Problem::NoInstances(name("peer"))
@@ -414,7 +734,7 @@ mod tests {
             (name("peer"), role(&[], &[])),
         ]);
         assert_eq!(
-            Score::new(name("lead"), 8, roles).unwrap_err(),
+            Score::new(name("lead"), limits(8), roles).unwrap_err(),
             [Problem::NoInstances(name("lead"))]
         );
     }
@@ -423,7 +743,7 @@ mod tests {
     fn an_undefined_founder_is_one_problem() {
         let roles = BTreeMap::from([(name("a"), role(&[], &[]))]);
         assert_eq!(
-            Score::new(name("z"), 8, roles).unwrap_err(),
+            Score::new(name("z"), limits(8), roles).unwrap_err(),
             [Problem::UndefinedFounder(name("z"))]
         );
     }

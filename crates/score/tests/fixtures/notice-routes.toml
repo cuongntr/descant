@@ -1,0 +1,9 @@
+descant_score = 1
+founder = "lead"
+
+[roles.lead]
+may_start = ["peer"]
+work = ["create", "dispatch", "answer", "decide"]
+
+[roles.peer]
+work = ["write"]

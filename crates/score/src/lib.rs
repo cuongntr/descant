@@ -21,15 +21,20 @@
 //! max_instances = 4            # default 1
 //! may_message = ["lead", "peer"]
 //! permissions = "refuse"       # default; or "allow"
-//! isolation = "none"           # default; the only level in Phase 1
+//! isolation = "none"           # default; or "worktree", for a role that may write
 //! ```
+//!
+//! Work rules (FEAT-004 design, "Work rules in a score") add `work` and
+//! `require_verification` to a role and `max_writers` to the limits; a score with no `work`
+//! in any role is conversation-only. [`notes`] says where work notices travel beyond the
+//! score's `may_message` routes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 
 use descant_domain::score::{
-    Isolation, Permissions, Problem, Role, RoleName, Route, Score, distances,
+    Isolation, Limits, Permissions, Problem, Right, Role, RoleName, Route, Score, distances,
 };
 use toml_edit::{Document, Item, Key, TableLike, Value};
 
@@ -40,16 +45,18 @@ pub const FORMAT: i64 = 1;
 pub const DEFAULT_MAX_PARTICIPANTS: u32 = 8;
 
 const TOP_KEYS: &[&str] = &["descant_score", "description", "founder", "limits", "roles"];
-const LIMIT_KEYS: &[&str] = &["max_participants"];
+const LIMIT_KEYS: &[&str] = &["max_participants", "max_writers"];
 const ROLE_KEYS: &[&str] = &[
     "may_message",
     "may_start",
     "max_instances",
     "permissions",
     "isolation",
+    "work",
+    "require_verification",
 ];
-/// Keys of Phase 2's work rules: findings that say so, rather than unknown keys.
-const WORK_RULE_KEYS: &[&str] = &["work"];
+/// Keys of Phase 3's stall rules: findings that say so, rather than unknown keys.
+const STALL_RULE_KEYS: &[&str] = &["stall"];
 
 /// One thing wrong with a score file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,9 +90,13 @@ pub fn shipped(name: &str) -> Option<&'static str> {
         .map(|(_, text)| *text)
 }
 
-/// The four scores that ship with Descant, by name, as their files read.
-pub const SHIPPED: [(&str, &str); 4] = [
+/// The scores that ship with Descant, by name, as their files read.
+pub const SHIPPED: [(&str, &str); 5] = [
     ("slp", include_str!("../../../scores/slp.toml")),
+    (
+        "lead-reviewer",
+        include_str!("../../../scores/lead-reviewer.toml"),
+    ),
     ("lead-peer", include_str!("../../../scores/lead-peer.toml")),
     ("council", include_str!("../../../scores/council.toml")),
     ("advisor", include_str!("../../../scores/advisor.toml")),
@@ -100,14 +111,35 @@ pub fn check(text: &str) -> Result<Score, Vec<Finding>> {
     Reader::new(text).read()
 }
 
+/// What a valid score does that its author may not expect: one line for each pair of roles
+/// between which work notices travel but `may_message` lets no mail travel.
+#[must_use]
+pub fn notes(score: &Score) -> Vec<String> {
+    score
+        .notice_routes_outside_messages()
+        .into_iter()
+        .map(|(from, to)| {
+            format!(
+                "work notices go from `{from}` to `{to}`, which `may_message` does not allow \
+                 for mail"
+            )
+        })
+        .collect()
+}
+
 /// Where each name a [`Problem`] can be about is in the file.
 #[derive(Debug, Default)]
 struct Spans {
     founder: Option<Range<usize>>,
     max_participants: Option<Range<usize>>,
+    max_writers: Option<Range<usize>>,
     roles_key: Option<Range<usize>>,
     role: BTreeMap<RoleName, Range<usize>>,
     max_instances: BTreeMap<RoleName, Range<usize>>,
+    require_verification: BTreeMap<RoleName, Range<usize>>,
+    isolation: BTreeMap<RoleName, Range<usize>>,
+    /// Where each right is listed in a role's `work`.
+    right: BTreeMap<(RoleName, Right), Range<usize>>,
     entry: BTreeMap<(RoleName, Route, RoleName), Range<usize>>,
     /// Route entries of roles whose own name is not valid: `domain` never sees them, so
     /// their targets are checked here.
@@ -156,7 +188,8 @@ impl<'t> Reader<'t> {
             );
         }
         let founder = self.founder(top);
-        let max_participants = self.limits(top);
+        let limits = self.limits(top);
+        let max_participants = limits.max_participants;
         let roles = self.roles(top);
 
         // Without a founder, the rules can still be checked; whether a role is reachable
@@ -193,7 +226,7 @@ impl<'t> Reader<'t> {
             })
             .collect();
         self.orphan_routes(&roles, &role_names);
-        match Score::new(founder, max_participants, roles) {
+        match Score::new(founder, limits, roles) {
             Ok(score) if self.findings.is_empty() => return Ok(score),
             Ok(_) => {}
             Err(problems) => {
@@ -241,14 +274,22 @@ impl<'t> Reader<'t> {
                 continue;
             }
             let span = table.get_key_value(name).and_then(|(key, _)| key.span());
-            if WORK_RULE_KEYS.contains(&name) {
+            if STALL_RULE_KEYS.contains(&name) {
                 self.find(
                     span,
                     format!(
-                        "`{name}` declares work rules, which come in Phase 2; this Descant runs \
-                         conversation-only teams, so remove it"
+                        "`{name}` declares stall rules, which come in Phase 3; this Descant \
+                         does not read them, so remove it"
                     ),
                     Vec::new(),
+                );
+            } else if name == "work" {
+                self.find(
+                    span,
+                    format!(
+                        "`work` belongs in each role, as the list of its rights, not in {within}"
+                    ),
+                    strings(&right_names()),
                 );
             } else {
                 self.find(
@@ -322,23 +363,34 @@ impl<'t> Reader<'t> {
         name
     }
 
-    fn limits(&mut self, top: &dyn TableLike) -> u32 {
+    fn limits(&mut self, top: &dyn TableLike) -> Limits {
+        let mut limits = Limits {
+            max_participants: DEFAULT_MAX_PARTICIPANTS,
+            max_writers: None,
+        };
         let Some(item) = top.get("limits") else {
-            return DEFAULT_MAX_PARTICIPANTS;
+            return limits;
         };
-        let Some(limits) = item.as_table_like() else {
+        let Some(table) = item.as_table_like() else {
             self.find(item.span(), "`limits` is a table".into(), Vec::new());
-            return DEFAULT_MAX_PARTICIPANTS;
+            return limits;
         };
-        self.unknown_keys(limits, LIMIT_KEYS, "`limits`");
-        match limits.get("max_participants") {
-            None => DEFAULT_MAX_PARTICIPANTS,
-            Some(item) => {
-                self.spans.max_participants = item.span();
-                self.count(item, "`max_participants`")
-                    .unwrap_or(DEFAULT_MAX_PARTICIPANTS)
+        self.unknown_keys(table, LIMIT_KEYS, "`limits`");
+        if let Some(item) = table.get("max_participants") {
+            self.spans.max_participants = item.span();
+            if let Some(count) = self.count(item, "`max_participants`") {
+                limits.max_participants = count;
             }
         }
+        if let Some(item) = table.get("max_writers") {
+            self.spans.max_writers = item.span();
+            // A malformed limit is a finding of its own; the score is judged as if it were 3.
+            limits.max_writers = Some(
+                self.count(item, "`max_writers`")
+                    .unwrap_or(descant_domain::score::DEFAULT_MAX_WRITERS),
+            );
+        }
+        limits
     }
 
     /// A whole number of 0 or more, or a finding. Zero is left to `domain` to judge.
@@ -437,22 +489,89 @@ impl<'t> Reader<'t> {
                 ),
             }
         }
+        let levels: Vec<String> = Isolation::ALL.map(|l| l.name().to_owned()).to_vec();
         if let Some(item) = table.get("isolation") {
+            if let (Some(name), Some(span)) = (name, item.span()) {
+                self.spans.isolation.insert(name.clone(), span);
+            }
             match item.as_str() {
-                Some("none") => role.isolation = Isolation::None,
-                Some(level @ ("worktree" | "sandbox")) => self.find(
+                Some(text) if Isolation::named(text).is_some() => {
+                    role.isolation = Isolation::named(text).unwrap_or_default();
+                }
+                Some("sandbox") => self.find(
                     item.span(),
-                    format!("isolation `{level}` comes in a later phase; Phase 1 has `none`"),
-                    strings(&["none"]),
+                    "isolation `sandbox` comes in Phase 4".to_owned(),
+                    levels,
                 ),
                 _ => self.find(
                     item.span(),
                     format!("unknown `isolation` for role `{label}`"),
-                    strings(&["none"]),
+                    levels,
                 ),
             }
         }
+        if let Some(item) = table.get("require_verification") {
+            if let (Some(name), Some(span)) = (name, item.span()) {
+                self.spans.require_verification.insert(name.clone(), span);
+            }
+            match item.as_bool() {
+                Some(value) => role.require_verification = value,
+                None => self.find(
+                    item.span(),
+                    "`require_verification` is `true` or `false`".to_owned(),
+                    strings(&["true", "false"]),
+                ),
+            }
+        }
+        if let Some((key, item)) = table.get_key_value("work") {
+            role.work = self.work(label, name, key, item);
+        }
         role
+    }
+
+    /// A role's rights, from its `work` list.
+    fn work(
+        &mut self,
+        label: &str,
+        role: Option<&RoleName>,
+        key: &Key,
+        item: &Item,
+    ) -> BTreeSet<Right> {
+        let mut rights = BTreeSet::new();
+        let Some(array) = item.as_array() else {
+            self.find(
+                item.span().or_else(|| key.span()),
+                "`work` is a list of rights".to_owned(),
+                strings(&right_names()),
+            );
+            return rights;
+        };
+        for value in array {
+            let right = value.as_str().and_then(Right::named);
+            let Some(right) = right else {
+                let message = match value.as_str() {
+                    Some(text) => format!("unknown right `{text}` in the work of role `{label}`"),
+                    None => format!(
+                        "each right in `work` is a name, in quotes, not {}",
+                        value.type_name()
+                    ),
+                };
+                self.find(value.span(), message, strings(&right_names()));
+                continue;
+            };
+            if !rights.insert(right) {
+                self.find(
+                    value.span(),
+                    format!("`{right}` is listed twice in `work`"),
+                    Vec::new(),
+                );
+                continue;
+            }
+            if let (Some(role), Some(span)) = (role, value.span()) {
+                self.spans.right.insert((role.clone(), right), span);
+            }
+        }
+        rights
     }
 
     fn route(
@@ -564,8 +683,73 @@ impl<'t> Reader<'t> {
                 "the team allows no participant: `max_participants` must be 1 or more".to_owned(),
                 Vec::new(),
             ),
+            work @ (Problem::VerificationWithoutDecide(_)
+            | Problem::IsolationWithoutWrite(_)
+            | Problem::WritersWithoutWork
+            | Problem::NoWriterPlaces
+            | Problem::MissingRight(_)
+            | Problem::FounderWrites(_)) => work_finding(spans, work, roles),
         };
         self.find(span, message, alternatives);
+    }
+}
+
+/// Where a work-rule [`Problem`] is, what it says and its alternatives.
+fn work_finding(
+    spans: &Spans,
+    problem: &Problem,
+    roles: &[String],
+) -> (Option<Range<usize>>, String, Vec<String>) {
+    match problem {
+        Problem::VerificationWithoutDecide(name) => (
+            spans.require_verification.get(name).cloned(),
+            format!(
+                "role `{name}` requires verification of its acceptances, but may not decide: \
+                 add `decide` to its `work` or remove `require_verification`"
+            ),
+            Vec::new(),
+        ),
+        Problem::IsolationWithoutWrite(name) => (
+            spans.isolation.get(name).cloned(),
+            format!(
+                "role `{name}` has an isolation level, but may not write: add `write` to its \
+                 `work` or use `isolation = \"none\"`"
+            ),
+            Vec::new(),
+        ),
+        Problem::WritersWithoutWork => (
+            spans.max_writers.clone(),
+            "`max_writers` limits leases, and no role of this score has work rules: remove it \
+             or give roles their `work`"
+                .to_owned(),
+            Vec::new(),
+        ),
+        Problem::NoWriterPlaces => (
+            spans.max_writers.clone(),
+            "the team allows no writer: `max_writers` must be 1 or more".to_owned(),
+            Vec::new(),
+        ),
+        Problem::MissingRight(right) => (
+            spans.roles_key.clone(),
+            format!(
+                "the score has work rules, but no role may `{right}`: add it to a role's \
+                 `work`"
+            ),
+            roles.to_vec(),
+        ),
+        Problem::FounderWrites(name) => (
+            spans
+                .right
+                .get(&(name.clone(), Right::Write))
+                .cloned()
+                .or_else(|| spans.role.get(name).cloned()),
+            format!(
+                "role `{name}` is the founder's, which the Human holds, and the Human holds no \
+                 lease: remove `write` from its `work`"
+            ),
+            Vec::new(),
+        ),
+        other => (None, format!("{other:?}"), Vec::new()),
     }
 }
 
@@ -586,6 +770,10 @@ fn bad_name(text: &str) -> String {
         "`{text}` is not a role name: use lowercase letters, digits and `-`, starting with a \
          letter"
     )
+}
+
+fn right_names() -> Vec<&'static str> {
+    Right::ALL.iter().map(|r| r.name()).collect()
 }
 
 fn strings(names: &[&str]) -> Vec<String> {

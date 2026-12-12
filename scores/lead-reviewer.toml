@@ -1,0 +1,28 @@
+# A lead, peers and a reviewer. The Human founds the team as the lead, plans the work and
+# dispatches it; up to four peers write, each in a copy of its own; a reviewer the lead starts
+# verifies each candidate and decides on it, and accepts only what passed verification or an
+# override with its reason.
+descant_score = 1
+description = "A lead, peers and a reviewer"
+founder = "lead"
+
+[limits]
+max_participants = 8
+max_writers = 3
+
+[roles.lead]
+may_message = ["peer", "reviewer"]
+may_start = ["peer", "reviewer"]
+work = ["create", "dispatch", "answer"]
+
+[roles.peer]
+max_instances = 4
+may_message = ["lead", "peer", "reviewer"]
+work = ["write"]
+isolation = "worktree"
+
+[roles.reviewer]
+max_instances = 1
+may_message = ["lead", "peer"]
+work = ["verify", "decide"]
+require_verification = true

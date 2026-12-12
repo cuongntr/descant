@@ -571,7 +571,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
-    use crate::score::Role;
+    use crate::score::{Limits, Role};
 
     fn name(s: &str) -> RoleName {
         RoleName::new(s).unwrap()
@@ -598,7 +598,15 @@ mod tests {
                 },
             ),
         ]);
-        Score::new(name("lead"), 3, roles).unwrap()
+        Score::new(
+            name("lead"),
+            Limits {
+                max_participants: 3,
+                max_writers: None,
+            },
+            roles,
+        )
+        .unwrap()
     }
 
     fn member(id: u64, role: &str, kind: ParticipantKind) -> Member {
@@ -773,7 +781,15 @@ mod tests {
     fn the_team_limit_counts_every_participant() {
         let mut roles = score().roles().clone();
         roles.get_mut(&name("peer")).unwrap().max_instances = 5;
-        let score = Score::new(name("lead"), 3, roles).unwrap();
+        let score = Score::new(
+            name("lead"),
+            Limits {
+                max_participants: 3,
+                max_writers: None,
+            },
+            roles,
+        )
+        .unwrap();
         let start = |members: &[Member]| {
             authorize(
                 &score,

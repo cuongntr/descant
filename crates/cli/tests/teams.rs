@@ -101,7 +101,10 @@ fn founding_starts_the_daemon_and_names_the_team() {
     let said = home.refused(&["team", "found", long.to_str().unwrap()]);
     assert!(said.contains("too long"), "{said}");
     let said = home.refused(&["team", "found", "nowhere.toml"]);
-    assert!(said.contains("slp, lead-peer, council, advisor"), "{said}");
+    assert!(
+        said.contains("slp, lead-reviewer, lead-peer, council, advisor"),
+        "{said}"
+    );
     let status = home.ok(&["daemon", "status"]);
     for team in ["lead-peer", "lead-peer-2", "mine"] {
         assert!(status.contains(team), "{status}");
