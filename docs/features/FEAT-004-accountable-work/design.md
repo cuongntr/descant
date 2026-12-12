@@ -408,21 +408,34 @@ migrates one with mail, turns and deliveries (AC-019).
   - names the Git directory and the working tree from the store, both as `--git-dir` and
     `--work-tree` and as `GIT_DIR` and `GIT_WORK_TREE`, never from the copy;
   - first reads the copy's own configuration (`git config --file <git dir>/config --list -z`)
-    and refuses as `copy_tampered` when it has a key outside an allowlist (`core.*` keys Git
-    writes at clone, `remote.origin.*`, `branch.*.remote`, `branch.*.merge`, `user.name`,
-    `user.email`), or when `info/attributes` exists: no filter, driver, `core.worktree` or
-    `extensions.*` key gets through;
-  - runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`,
-    `GIT_TERMINAL_PROMPT=0`, and `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c
-    core.pager=cat -c diff.external= -c core.sshCommand=false -c core.alternateRefsCommand=
-    -c core.attributesFile=/dev/null`, with `--no-ext-diff --no-textconv` on diffs.
+    and refuses as `copy_tampered` when it has a key outside an allowlist (the `core.*` keys Git
+    writes at clone: `repositoryformatversion`, `filemode`, `bare`, `logallrefupdates`,
+    `symlinks`, `ignorecase`, `precomposeunicode`; `remote.origin.url` and
+    `remote.origin.fetch`; `branch.*.remote`, `branch.*.merge`, `user.name`, `user.email`), or
+    when `info/attributes` exists: no filter, driver, `core.worktree`, `extensions.*` key, and
+    no other `remote.origin.*` key gets through, since `promisor`, `uploadpack`, `vcs` and
+    `proxy` would let a lazy fetch run a program;
+  - runs with no inherited `GIT_*` variable, then `GIT_CONFIG_NOSYSTEM=1`,
+    `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`,
+    `GIT_NO_LAZY_FETCH=1` (Git 2.44 and later), and `-c core.fsmonitor=false -c
+    core.hooksPath=/dev/null -c core.pager=cat -c diff.external= -c core.sshCommand=false -c
+    core.alternateRefsCommand= -c core.attributesFile=/dev/null -c
+    remote.origin.promisor=false`. An empty `diff.external` does not turn the external diff
+    off (Git then fails, running nothing); `--no-ext-diff`, with `--no-textconv`, on every diff
+    is what does, and `repo`'s one diff runs in the team repository, not in a copy.
+
+  A repository whose object format is SHA-256 cannot be a team's repository in this phase:
+  `git clone` writes `extensions.objectformat` in each copy, which the allowlist refuses.
+  `team found` refuses it as `not_a_repository`, naming the object format, rather than letting
+  every writable dispatch fail as `copy_tampered`.
 
   A fetch into the team repository runs in that repository, with its own configuration, the
   Human's, and adds `--no-write-fetch-head --no-tags --no-recurse-submodules -c gc.auto=0 -c
   maintenance.auto=false -c core.alternateRefsCommand=`. A test plants in a copy, one at a time,
   a hook, an fsmonitor, a pager, an external diff, an alias, a clean and a smudge filter with a
-  `.gitattributes` selecting it, an `alternateRefsCommand`, a `core.worktree`, and a rewritten
-  `.git` file, and checks that none runs or redirects any `repo` call. A writer that changes its
+  `.gitattributes` selecting it, an `alternateRefsCommand`, a `core.worktree`, a promisor
+  `remote.origin` with its own `uploadpack` or `vcs` and the copy's alternates removed, and a
+  rewritten `.git` file, and checks that none runs or redirects any `repo` call. A writer that changes its
   configuration between the check and the call is RISK-007.
 - **Trust.** The verification command is the repository's code, run as the Human, as the Human
   runs it by hand; setup's and `team found`'s text say so for a team with work rules. Reading the
@@ -447,7 +460,7 @@ migrates one with mail, turns and deliveries (AC-019).
 | RISK-004 | A verification command never ends or fills the disk. | Its timeout kills its process group and the log is capped; either records the run untrustworthy. |
 | RISK-005 | A model hands back without committing. | `copy_dirty` names the paths; the tool's description says to commit first. The real tests ask for a commit in plain words, as FEAT-003's journeys name the send tool. |
 | RISK-006 | Copies and the verification copy use disk. | Removed when the team closes; `status` shows each copy's path. |
-| RISK-007 | A Codex writer rewrites its copy's configuration between Descant's check and its Git call. | The `-c` overrides and environment above cover every key known to run a program, whatever the file says; the check catches the rest except in that instant. The writer can already run any program as the Human at `none` and `worktree` (Security, the levels), so this widens nothing a level promises; `sandbox` (Phase 4) closes it. |
+| RISK-007 | A Codex writer rewrites its copy's configuration between Descant's check and its Git call. | The `-c` overrides and environment above stop, whatever the file says, a hook, an fsmonitor, a pager, an external diff, an alias, an `alternateRefsCommand`, a `core.worktree` and a lazy fetch; a test runs every call with the check skipped to show it. They cannot stop a clean or smudge filter: its name is the writer's to choose, so no fixed setting turns it off, and only the allowlist check refuses it, which a rewrite in that instant escapes. The writer can already run any program as the Human at `none` and `worktree` (Security, the levels), so this widens nothing a level promises; `sandbox` (Phase 4) closes it. |
 
 ## Verification
 

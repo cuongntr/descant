@@ -13,8 +13,8 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-001 | todo |  |
 | WP-002 | done | done — afd1a25 — full verification pass at tree d371cf60 — check: PASS by Sonnet subagent |
 | WP-003 | done | done — f351a0f, 5c4a3d6 — full verification pass at tree d77484da — check: PASS by Sonnet subagent |
-| WP-004 | doing |  |
-| WP-005 | doing |  |
+| WP-004 | done | 3cc0333 (merge of 40eb949, f3f3396, f29b3f9); cargo xtask verify pass at tree 7e6f7a12; independent check PASS round 2 |
+| WP-005 | done | c732e83, c4abc8a; cargo xtask verify pass at f37bfd4 and at merged tree 7e6f7a12; independent check PASS round 2 |
 | WP-006 | todo |  |
 | WP-007 | todo |  |
 | WP-008 | todo |  |

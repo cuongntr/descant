@@ -74,3 +74,96 @@ FINDINGS:
   3. assignment.rs abandon/reclaim — after a reclaim the assignee stays named, and abandon returns Release for a superseded lease — handed to WP-005: the store clears the assignee on reclaim and releases only a holding lease
   4. assignment.rs Event::notice — the sentence embeds the branch, safe while team names are checked — nit, kept
 ```
+
+```text
+ITEM: FEAT-004/WP-005
+RESULT: ready for check
+COMMIT: c732e83
+TREE: aa8d748fa54514c8f218eebe164c95e26d6c34e8
+VERIFIED: full — cargo xtask verify — pass (offline scenarios PASSED) — about 6 min
+ACCEPTANCE:
+  AC-019 (store) — pass — crates/store/tests/upgrade.rs ac_019_a_file_at_version_5_is_backed_up_then_brought_to_version_6_with_every_row_kept (mail, turns, deliveries, a session; backup equal to version 5; every version-5 row kept; work tables empty)
+           seen failing: before the change (no version 6)
+  AC-003 (store) — pass — crates/store/tests/work.rs ac_003_a_crash_at_each_write_of_a_handback_leaves_all_of_it_or_none (candidate, state, event, notice) and ..._of_an_abandonment_... (state, lease, event, notice): a process aborted inside the transaction leaves none of it; uncrashed, all of it
+  unique indexes — pass — work.rs the_unique_indexes_refuse_a_second_holding_lease_and_a_second_notice (assignment, holder, event+recipient; events append-only)
+  write rule — pass — work.rs a_transition_decided_on_a_stale_state_writes_nothing, a_handback_whose_lease_was_superseded_meanwhile_writes_nothing, the_store_refuses_a_lease_domain_refuses_and_writes_nothing
+  reads and AC-018 (store) — pass — work.rs ac_018_the_work_reads_stay_within_100_ms_over_a_long_history (100,000 mails, 5,000 assignments, one in 25 open; open list, waiting facts, holding leases and pending runs, page of 200)
+  lifecycle — pass — work.rs a_whole_writable_lifecycle_is_written_with_its_events_leases_candidates_runs_and_notices (create, dispatch with lease, ask, answer, handback with candidate, verify queued/running/passed, accept; notices with senders, recipients and client ids)
+OUTSIDE THE PACKAGE: domain gains Event::LeaseReleased and assignment::lease_released, the event of a preparing lease Descant releases (design "Writers' copies and leases", which the domain lacked); store's dev-dependency on itself with test-hooks, as the daemon has
+DECISIONS: verification has a requester column (the result's notice goes to it) and a detail column; lease has a team column for per-team reads; a reclaim clears the assignee; run ids are read before the event that names them (one writer); crash points exist only with the test-hooks feature; StoreError gains Work, UnknownAssignment and Stale
+NOT DONE: none
+RISK ACCEPTED: none
+```
+
+```text
+ITEM: FEAT-004/WP-004
+CHECK: SEND BACK
+ROUND: 1
+BY: Claude Sonnet 5.5, independent subagent without the implementer's context
+TREE: 0175b0bec22cf604e5bc5d824ea7aa1d0936ff16 (recorded verification reused)
+RAN: the diff read whole; the attack reproduced with plain git 2.56.1 on a throwaway shared clone in repo's environment
+DEPARTURES: 1 accept (--no-ext-diff); 2 accept, RISK-007 to be reworded; 3 accept, SHA-256 to be recorded as unsupported; 4 accept; 5 accept as a known gap (reftable not in the comparison test)
+FINDINGS:
+  1. crates/repo/src/allowlist.rs — every remote.origin.* key allowed: promisor + uploadpack planted with the alternates removed made a lazy fetch run the program — fixed in f3f3396 (allowlist url and fetch only; GIT_NO_LAZY_FETCH=1 and -c remote.origin.promisor=false; planted tests for uploadpack, promisor and vcs; the unit test with the check skipped hangs on the planted program without the fix) — breaks: design § Security, RISK-007
+  2. crates/repo/tests/planted.rs — no remote.* key planted — fixed with 1
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-004/WP-005
+CHECK: SEND BACK
+ROUND: 1
+BY: Claude Sonnet 5.5, independent subagent without the implementer's context
+TREE: aa8d748fa54514c8f218eebe164c95e26d6c34e8 (recorded verification reused)
+RAN: cargo test -p descant-store; build without features; cargo tree of descant-cli for test-hooks; raw SQL on a migrated version-5 file (foreign_key_check, integrity_check); throwaway sequences (reclaim then abandon, send back and a second candidate, verified twice, no sender, wrong lease, lease_released, read-only); EXPLAIN QUERY PLAN
+FINDINGS:
+  1. work.rs open reads — the partial index assignment_open was never chosen; the reads walked closed history — fixed in c4abc8a (INDEXED BY assignment_open on the three open reads, a plan test) — breaks: WP-005 acceptance, AC-018
+  2. work.rs Verified — a run's end not tied to its assignment — fixed in c4abc8a (team and candidate's assignment in the update; a test)
+  3. work.rs question_open — sent_back did not close a question — fixed in c4abc8a
+  4. preparing_leases and running_runs scan, pending_runs and holding_leases unlimited — nit, kept: daemon start and small queues, not views
+  5. RunEnd.detail, LeaseReleased.cause, RunEnd.log plain strings — nit, kept: Descant's own words; callers must keep participant text out
+CAUSE: code-error
+```
+
+```text
+ITEM: FEAT-004/WP-004
+RESULT: ready to accept
+COMMIT: 40eb949, f3f3396, f29b3f9 (branch worktree-agent-a20d1f33a3d075d5a), merged into main as 3cc0333
+TREE: 8a5709311e1043c417aaeb5893b26e916df7ca31 (f3f3396; f29b3f9 changes one comment)
+VERIFIED: full — cargo xtask verify — pass at 0175b0be (40eb949), at 8a570931 (f3f3396) and at 7e6f7a12 (merged main 3cc0333); crate tests against the real Git 2.56.1
+ACCEPTANCE:
+  repo calls — pass — crates/repo/tests/calls.rs (version, toplevel, clone, checkouts, status, rev-parse, merge-base, fetch under refs/descant/, diff, show, clean; the team repository's Git directory and working tree compared before and after)
+  planted configuration — pass — crates/repo/tests/planted.rs: a hook, fsmonitor, pager, external diff, alias, clean and smudge filters, alternateRefsCommand, core.worktree, info/attributes, an include, a rewritten .git file, and a promisor origin with uploadpack or vcs and the alternates removed: each refused as copy_tampered naming its key, no program run
+           seen failing: the lazy-fetch unit test (check skipped) hangs on the planted program without GIT_NO_LAZY_FETCH
+  hardened settings alone — pass — crates/repo/src/tests.rs, every call with the check skipped (RISK-007)
+  dependency rules — pass — xtask/src/deps.rs: repo depends on nothing; daemon may depend on repo
+OUTSIDE THE PACKAGE: none
+DECISIONS: make_copy clones from the common Git directory; show_file uses ls-tree and cat-file blob; current_branch added for wrong_branch; fetch adds --no-prune --no-auto-maintenance; every call drops inherited GIT_* variables; refs checked under refs/descant/ with check-ref-format; the allowlist's core keys a closed list; remote.origin.url and .fetch only
+NOT DONE: the before-and-after comparison does not cover a reftable repository
+RISK ACCEPTED: SHA-256 repositories unsupported in this phase (design § Security, team found refuses them, WP-006); reftable not covered by the comparison test; on Git before 2.44 the allowlist alone stops a lazy fetch — recorded for the owner
+```
+
+```text
+ITEM: FEAT-004/WP-004
+CHECK: PASS
+ROUND: 2
+BY: Claude Sonnet 5.5, independent subagent without the implementer's context
+TREE: 8a5709311e1043c417aaeb5893b26e916df7ca31 (recorded verification reused)
+RAN: cargo test -p descant-repo; the round-1 attack with plain git 2.56.1 in repo's environment: no protection (ran), GIT_NO_LAZY_FETCH alone (no), promisor=false alone (ran), both (no), an ext:: url (no), the team repository's fetch from a poisoned copy (no)
+FINDINGS:
+  1. finding 1 of round 1 closed
+  2. lib.rs comment overstated remote.origin.promisor=false — nit, reworded in f29b3f9
+  3. no minimum Git for GIT_NO_LAZY_FETCH — nit, accepted: the allowlist holds on older Git
+```
+
+```text
+ITEM: FEAT-004/WP-005
+CHECK: PASS
+ROUND: 2
+BY: Claude Sonnet 5.5, independent subagent without the implementer's context
+TREE: f37bfd4 (recorded verification reused); store code unchanged in merged main 3cc0333, verified at 7e6f7a12
+FINDINGS:
+  1-3. findings of round 1 closed in c4abc8a (open reads INDEXED BY assignment_open; a run's end tied to its team and assignment; sent_back closes a question)
+  4. no test for the sent_back fix — nit, accepted
+  5. no cost test with many closed and few open assignments — nit, accepted
+```
