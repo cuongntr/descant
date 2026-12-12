@@ -638,3 +638,24 @@ DECISIONS: the owner chose to record, not change, what Codex 0.163.0 does with a
 NOT DONE: none in the package
 RISK ACCEPTED: the real tests depend on the providers' capacity; on 2026-12-10 and 11 OpenAI's models were often at capacity or overloaded, and most runs failed on that, not on Descant
 ```
+
+```text
+ITEM: FEAT-003/WP-014
+RESULT: closed (no independent check required by its risk)
+COMMIT: cbad5f5 (code), b2de30f (record)
+TREE: fb4c3fbb4c43c69d2b4317cbe89c7df4d67f2b05 (cbad5f5)
+VERIFIED: full — cargo xtask verify — pass on this tree; cargo xtask exit at 6b8370a (2026-12-12, about 5 h), recorded in docs/research/exit-suite-2026-12-12.md, then the failed real tests run again one at a time after the fixes
+ACCEPTANCE:
+  the exit suite covers FEAT-003's criteria (all but AC-006, moved by CHG-001) — pass — xtask/src/exit.rs FEAT_003 table; every_criterion_but_those_run_elsewhere_has_targets
+  the release installs on a clean container and setup's text names all three agents (AC-008) — pass — dist build --artifacts=all --target x86_64-unknown-linux-gnu, then sh tools/install-check-container.sh ubuntu:24.04 target/distrib: install check passed
+           seen failing: with the earlier --artifacts=local (dist refuses macOS from Linux)
+  every FEAT-003 criterion passes with the real agents — pass — the record's "After the run": the four attended journeys and AC-009 passed on cbad5f5's tests (the council failed once, Codex answering in text after a capacity wait, then passed)
+           seen failing: at 6b8370a, the four journeys never settled: inbox gives a mail only while it is recorded
+OUTSIDE THE PACKAGE: none
+DECISIONS: the exit suite builds only this machine's target and the installer; the other targets stay with the release workflow. The record names each criterion with its feature (FEAT-003/AC-001) so the two tables do not define one id twice.
+NOT DONE: none in the package
+RISK ACCEPTED: daemon/real_codex a_real_codex_and_claude_code_worker_exchange_mail failed on 2026-12-12 (twice in the suite, once after) while OpenAI's gpt-5.6-luna was at capacity; FEAT-002 AC-003, 005, 006, 019, 024, 025 rest on it; it passed in the suites of 2026-12-09 and 2026-12-10 and nothing it covers changed. Accepted by the implementer for the owner to confirm; re-run when capacity allows.
+CAUSES: code-error x2 (the exit suite's release step; the journeys' reading of mail text, introduced in WP-013's cd89b27 after the journeys had passed, so WP-013's evidence overstated cd89b27), environment x1 (OpenAI capacity)
+
+done — cbad5f5 — full verification pass at tree fb4c3fbb4c43 — check: not required
+```
