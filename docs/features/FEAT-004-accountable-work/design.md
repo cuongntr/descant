@@ -222,7 +222,7 @@ idle behind the `decide` roles. A writable dispatch:
    that checks the lease is still preparing.
 
 A crash before step 3 leaves a preparing lease: at daemon start each is released with an event,
-and a stale `index.lock` in a copy whose worker is not running is removed; the next dispatch
+and the stale index guard file a killed Git leaves in a copy whose worker is not running is removed; the next dispatch
 resets the copy whatever state the crash left it in. The
 worker is not stopped; its next turn gets the dispatch notice, which names its branch and scope.
 A lease is released by accept or abandon, kept by send back, superseded by reclaim.
