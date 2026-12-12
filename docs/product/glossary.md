@@ -23,9 +23,11 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Team | The participants running together under one score | room |
 | Role | A named position in a score with its permissions |  |
 | Founder | The role the participant who founds a team takes, named by the score's `founder` |  |
-| Participant | One seat in a running team: an attended session, a worker, or the Human |  |
+| Participant | One seat in a running team: the Human's, or a worker's; an attended session sits in the Human's |  |
 | Human | The one person who owns the machine and acts in a team as a participant |  |
-| Attended session | A coding-agent session a person is using, joined to a team |  |
+| Attended session | A coding-agent session of the Human's own, with Descant set up, that acts as the Human's participant in the one team it attends |  |
+| Attend | What an attended session does to one team, by founding it or naming it: it takes the Human's seat there, its calls are the Human's, and the Human's mail there comes in its turns; a newer session attending the team takes the place of the older |  |
+| Registration key | The secret in the state directory, written by setup, that Descant's hooks, MCP server and pi extension present so that the daemon accepts a session's calls; the session itself is named by its agent, never by the model |  |
 | Worker | A participant whose coding-agent process Descant started and supervises |  |
 | Coding agent | An agent product Descant supports: pi, Claude Code or Codex |  |
 | Work rules | The part of a score that governs assignments; a score without them is conversation-only |  |
@@ -40,8 +42,9 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Mail | A durable message from one participant to another |  |
 | Turn | One round in which a coding agent takes its input and works until it reports it is done; pi calls this a *run* and uses *turn* for one model response inside it |  |
 | Delivery | Giving mail to a recipient as input to its next turn; it does not acknowledge the mail |  |
+| Wake | Starting a turn of an idle attended session because mail is pending for it; the mail comes in that turn, and a wake never interrupts a turn |  |
 | Acknowledge | Record that the recipient completed a turn on a mail; nothing else acknowledges mail |  |
-| Batch | All the mail pending for one worker, offered together in one turn and settled together by its end |  |
+| Batch | All the mail pending for one worker, or for the Human in a team a session attends, offered together in one turn and settled together by its end |  |
 | Redelivered | The mark on a mail whose turn ended without completing, so it is offered again |  |
 | Waiting view | Every mail, turn or worker not in a final state, with why it waits and who must act |  |
 
