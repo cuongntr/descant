@@ -1,8 +1,8 @@
 ---
 type: design
-status: draft
+status: active
 owner: Repository owner
-review: PASS WITH FIXES by a Claude Sonnet 5.5 sub-agent at 1fa3049 (round 2), fixes applied
+review: PASS WITH FIXES by a Claude Sonnet 5.5 sub-agent at 1fa3049 (round 2), fixes applied; accepted by the owner on 2026-12-12
 summary: Assignments as a pure lifecycle whose transitions are written with their mail in one transaction; writers in clones Descant makes; Git through its own command; verification at the base's definition.
 feature: FEAT-004
 ---
@@ -12,10 +12,10 @@ feature: FEAT-004
 Builds on the [brief](brief.md) and its decisions, the [architecture overview](../../architecture/overview.md)
 and the [spike on writers' working copies](../../research/spike-writers-in-worktrees.md).
 
-## Decisions needed from the owner
+## Decisions
 
-Each has a row under "Proposed" in [the register](../../decisions.md); accepting this design
-moves them to "In force".
+Decided by the owner on 2026-12-12: D-011 to D-014 are in force in [the
+register](../../decisions.md), and decision 5 is (a).
 
 1. **D-011, writers' working copies** (from the spike). A writer works in a clone of the team's
    repository made with `git clone --shared --separate-git-dir`, one per worker of a writing
@@ -52,8 +52,10 @@ moves them to "In force".
    while it attends a team with work rules, and the brief's AC-001 holds as written. If not,
    the owner chooses for that agent: (a) its sessions list the work tools always, and are
    refused `work_not_allowed` in a conversation-only team, which changes AC-001 for attended
-   sessions (recommended: the Human coordinates from the session they work in); or (b) its
-   sessions get no work tools, and the Human coordinates through the CLI. Either way the exit's
+   sessions (recommended, and chosen: the Human coordinates from the session they work in); or
+   (b) its sessions get no work tools, and the Human coordinates through the CLI. When the spike
+   answers no for an agent, a change file in this feature's `changes/` records AC-001's
+   amendment for that agent's sessions. Either way the exit's
    journeys pass: under `lead-reviewer` the Human's lead acts through the session or the CLI.
 
 ## Boundaries
