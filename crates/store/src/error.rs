@@ -2,8 +2,9 @@
 
 use std::fmt;
 
+use descant_domain::assignment::WorkRefusal;
 use descant_domain::batch::Refused;
-use descant_domain::ids::{MailId, ParticipantId, SessionId};
+use descant_domain::ids::{AssignmentId, MailId, ParticipantId, SessionId};
 
 /// Why a store call failed.
 #[derive(Debug)]
@@ -31,6 +32,13 @@ pub enum StoreError {
     Corrupt(String),
     /// The backup before an upgrade could not be made; the file was not changed.
     Backup(String),
+    /// `domain` refused a work act on what the transaction read (FEAT-004); nothing changed.
+    Work(WorkRefusal),
+    /// The team has no such assignment.
+    UnknownAssignment(AssignmentId),
+    /// The store changed since the call read it, so the transition it decided no longer
+    /// applies; nothing changed, and the caller reads again.
+    Stale(String),
     /// SQLite failed.
     Database(DatabaseError),
 }
@@ -64,6 +72,9 @@ impl fmt::Display for StoreError {
             ),
             Self::Corrupt(what) => write!(f, "unreadable value in the database: {what}"),
             Self::Backup(what) => write!(f, "backing up the database before upgrading it: {what}"),
+            Self::Work(refusal) => write!(f, "{}: {refusal}", refusal.code()),
+            Self::UnknownAssignment(a) => write!(f, "the team has no assignment {}", a.get()),
+            Self::Stale(what) => write!(f, "the store changed since the call read it: {what}"),
             Self::Database(e) => write!(f, "database error: {e}"),
         }
     }

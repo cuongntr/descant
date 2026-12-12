@@ -591,6 +591,7 @@ name = "descant-store"
 version = "0.0.2"
 dependencies = [
  "descant-domain",
+ "descant-store",
  "proptest",
  "rusqlite",
  "tempfile",

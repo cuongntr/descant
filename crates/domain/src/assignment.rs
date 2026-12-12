@@ -534,6 +534,14 @@ pub enum Event {
         /// The lease taken back, for a writable one.
         lease: Option<LeaseId>,
     },
+    /// Descant released a preparing lease: its copy could not be prepared, or the daemon
+    /// stopped before the dispatch finished. The assignment stays created.
+    LeaseReleased {
+        /// The lease.
+        lease: LeaseId,
+        /// Why, in words.
+        cause: String,
+    },
 }
 
 impl Event {
@@ -552,6 +560,7 @@ impl Event {
             Self::SentBack(_) => "sent_back",
             Self::Abandoned(_) => "abandoned",
             Self::Reclaimed { .. } => "reclaimed",
+            Self::LeaseReleased { .. } => "lease_released",
         }
     }
 
@@ -647,6 +656,10 @@ impl Event {
                     o.number("superseded_lease", lease.get());
                 }
             }
+            Self::LeaseReleased { lease, cause } => {
+                o.number("lease", lease.get());
+                o.text("cause", cause);
+            }
         }
         o.finish()
     }
@@ -692,6 +705,9 @@ impl Event {
             Self::Abandoned(_) => format!("Assignment {a} was abandoned."),
             Self::Reclaimed { .. } => {
                 format!("Assignment {a} was reclaimed from its stopped holder.")
+            }
+            Self::LeaseReleased { .. } => {
+                format!("Assignment {a} could not be dispatched; it is created again.")
             }
         };
         let mut o = json::Object::new();
@@ -1508,6 +1524,18 @@ pub fn changed_paths(
             }
         })
         .collect()
+}
+
+/// The event of a preparing lease Descant releases, with no notice: the dispatch never reached
+/// its assignee.
+#[must_use]
+pub fn lease_released(a: &Assignment, lease: LeaseId, cause: String) -> Transition {
+    Transition {
+        next: a.state,
+        event: Event::LeaseReleased { lease, cause },
+        notices: BTreeSet::new(),
+        lease: LeaseChange::Release,
+    }
 }
 
 /// The branch a writer works on for an assignment.

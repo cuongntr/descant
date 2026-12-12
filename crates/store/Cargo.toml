@@ -18,6 +18,8 @@ descant-domain = { path = "../domain" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 
 [dev-dependencies]
+# Its own tests use the crash points and long histories of `test-hooks`.
+descant-store = { path = ".", features = ["test-hooks"] }
 proptest = "1"
 tempfile = "3"
 

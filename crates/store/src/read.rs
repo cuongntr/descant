@@ -235,7 +235,7 @@ fn participant_id(value: Option<i64>) -> Result<Option<ParticipantId>, StoreErro
 }
 
 /// Runs a query and decodes every row, stopping at the first error.
-fn all<T>(
+pub(crate) fn all<T>(
     conn: &Connection,
     query: &str,
     params: impl Params,
@@ -247,7 +247,7 @@ fn all<T>(
 }
 
 /// Runs a query and decodes its first row, if any.
-fn first<T>(
+pub(crate) fn first<T>(
     conn: &Connection,
     query: &str,
     params: impl Params,

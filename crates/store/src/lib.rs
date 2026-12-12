@@ -15,6 +15,7 @@ mod error;
 mod read;
 mod schema;
 mod session;
+mod work;
 mod write;
 
 use std::path::Path;
@@ -33,6 +34,7 @@ pub use read::{
 };
 pub use schema::{Schema, Upgrade, VERSION};
 pub use session::{Joined, NewSession, Session};
+pub use work::{ASSIGNMENT_PAGE, AssignmentEntry, EventEntry, NewAssignment, Run, RunEnd, Write};
 
 /// The state database.
 #[derive(Debug)]
@@ -581,7 +583,7 @@ impl Store {
 }
 
 /// An update that should have changed one worker's row.
-fn one_worker(changed: usize, participant: ParticipantId) -> Result<(), StoreError> {
+pub(crate) fn one_worker(changed: usize, participant: ParticipantId) -> Result<(), StoreError> {
     if changed == 1 {
         Ok(())
     } else {
@@ -592,7 +594,7 @@ fn one_worker(changed: usize, participant: ParticipantId) -> Result<(), StoreErr
     }
 }
 
-fn insert_team(
+pub(crate) fn insert_team(
     conn: &Connection,
     name: &str,
     score: &str,
@@ -606,7 +608,7 @@ fn insert_team(
     Ok(TeamId::new(codec::id(conn.last_insert_rowid())?))
 }
 
-fn insert_participant(
+pub(crate) fn insert_participant(
     conn: &Connection,
     team: TeamId,
     role: &str,

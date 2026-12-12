@@ -42,24 +42,61 @@ fn version_1(dir: &Path) -> PathBuf {
 
 /// Every row of every table version 1 has, in the columns version 1 has.
 fn rows(path: &Path) -> BTreeMap<String, Vec<Vec<Value>>> {
-    let conn = Connection::open(path).unwrap();
-    let tables = [
-        ("meta", "key, value"),
-        ("human", "id, credential_hash"),
-        ("team", "id, name, score, score_text, directory"),
-        (
-            "participant",
-            "id, team, role, kind, agent, started_by, credential_hash, pid, pid_start, pid_boot, \
+    rows_of(path, &V1_TABLES)
+}
+
+/// Every row of every table version 5 has, in the columns version 5 has.
+fn rows_5(path: &Path) -> BTreeMap<String, Vec<Vec<Value>>> {
+    rows_of(
+        path,
+        &[
+            ("meta", "key, value"),
+            ("human", "id, credential_hash"),
+            ("team", "id, name, score, score_text, directory, closed_at"),
+            (
+                "participant",
+                "id, team, role, kind, agent, started_by, credential_hash, pid, pid_start, \
+                 pid_boot, isolation, stopped_why, chosen_agent, chosen_model, attended_by",
+            ),
+            (
+                "turn",
+                "id, participant, state, agent_turn, reason, session",
+            ),
+            (
+                "mail",
+                "id, team, sender, recipient, client_id, body, state, turn, redelivered",
+            ),
+            ("delivery", "seq, mail, turn, outcome"),
+            ("record", "id, team, participant, kind, detail, at"),
+            (
+                "session",
+                "id, agent, agent_session, pid, pid_start, pid_boot, directory, codex_home, \
+                 registered_at, ended_at, ended_why, replaced_in",
+            ),
+        ],
+    )
+}
+
+const V1_TABLES: [(&str, &str); 8] = [
+    ("meta", "key, value"),
+    ("human", "id, credential_hash"),
+    ("team", "id, name, score, score_text, directory"),
+    (
+        "participant",
+        "id, team, role, kind, agent, started_by, credential_hash, pid, pid_start, pid_boot, \
              isolation",
-        ),
-        ("turn", "id, participant, state, agent_turn, reason"),
-        (
-            "mail",
-            "id, team, sender, recipient, client_id, body, state, turn, redelivered",
-        ),
-        ("delivery", "seq, mail, turn, outcome"),
-        ("record", "id, team, participant, kind, detail, at"),
-    ];
+    ),
+    ("turn", "id, participant, state, agent_turn, reason"),
+    (
+        "mail",
+        "id, team, sender, recipient, client_id, body, state, turn, redelivered",
+    ),
+    ("delivery", "seq, mail, turn, outcome"),
+    ("record", "id, team, participant, kind, detail, at"),
+];
+
+fn rows_of(path: &Path, tables: &[(&str, &str)]) -> BTreeMap<String, Vec<Vec<Value>>> {
+    let conn = Connection::open(path).unwrap();
     tables
         .iter()
         .map(|(table, columns)| {
@@ -118,13 +155,16 @@ fn version_4(dir: &Path) -> PathBuf {
 }
 
 #[test]
-fn a_file_at_version_4_is_brought_to_version_5_with_no_session() {
+fn a_file_at_version_4_is_brought_to_the_shipped_version_with_no_session() {
     let dir = tempfile::tempdir().unwrap();
     let path = version_4(dir.path());
     let before = rows(&path);
     assert_eq!(
         Store::upgrade(&path, &Schema::shipped()).unwrap(),
-        Some(Upgrade { from: 4, to: 5 })
+        Some(Upgrade {
+            from: 4,
+            to: VERSION
+        })
     );
     let store = Store::open(&path).unwrap();
     let teams = store.teams().unwrap();
@@ -145,6 +185,74 @@ fn a_file_at_version_4_is_brought_to_version_5_with_no_session() {
     let mut after = rows(&path);
     after.get_mut("meta").unwrap()[0][1] = Value::Integer(4);
     assert_eq!(after, before, "every row of version 4 is kept");
+}
+
+/// The fixture brought to version 5 with the migrations v0.0.2 ships, as v0.0.2 leaves it,
+/// with a session that attended a team and the turn it opened.
+fn version_5(dir: &Path) -> PathBuf {
+    let path = version_4(dir);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("../src/migrations/0005.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "INSERT INTO session (agent, agent_session, directory, codex_home, registered_at,
+                              ended_at, ended_why)
+         VALUES ('codex', 's-1', '/w', '/h', 100, 200, 'ended');
+         UPDATE turn SET session = 1 WHERE id = 1;
+         UPDATE meta SET value = 5 WHERE key = 'schema_version';",
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn ac_019_a_file_at_version_5_is_backed_up_then_brought_to_version_6_with_every_row_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = version_5(dir.path());
+    let before = rows_5(&path);
+    for table in ["mail", "delivery", "turn", "session"] {
+        assert_ne!(before[table].len(), 0, "the fixture has {table} rows");
+    }
+    assert_eq!(
+        Store::upgrade(&path, &Schema::shipped()).unwrap(),
+        Some(Upgrade { from: 5, to: 6 })
+    );
+    let backup = dir.path().join("descant.db.v5");
+    Store::back_up(&path, &backup).unwrap();
+    assert_eq!(rows_5(&backup), before, "the backup holds version 5");
+    let store = Store::open(&path).unwrap();
+    let teams = store.teams().unwrap();
+    for team in &teams {
+        assert_eq!(store.team_repository(team.id).unwrap(), None);
+        assert_eq!(store.assignments(team.id, false, 10).unwrap().len(), 0);
+    }
+    drop(store);
+    for table in [
+        "assignment",
+        "scope_path",
+        "lease",
+        "candidate",
+        "candidate_path",
+        "verification",
+        "assignment_event",
+    ] {
+        assert!(has_table(&path, table), "{table}");
+    }
+    for index in ["mail_notice", "lease_holding_holder", "assignment_open"] {
+        assert!(has_index(&path, index), "{index}");
+    }
+    let conn = Connection::open(&path).unwrap();
+    let notices: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM mail WHERE event IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(notices, 0);
+    let mut after = rows_5(&path);
+    after.get_mut("meta").unwrap()[0][1] = Value::Integer(5);
+    assert_eq!(after, before, "every row of version 5 is kept");
 }
 
 #[test]
