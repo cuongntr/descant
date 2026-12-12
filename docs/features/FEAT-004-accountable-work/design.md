@@ -199,8 +199,8 @@ assignment. A writable dispatch:
      holder (brief, decision 4);
    - the team's preparing and live leases number `max_writers`: `writer_limit`, naming the limit.
    Nothing outside the store has changed when any of these refuses (AC-009).
-2. **Prepares the copy**, holding the copy's own lock in the daemon, which every Git call on
-   that copy takes: the copy must be clean (`git status --porcelain=v1 -z
+2. **Prepares the copy**, in the daemon's one queue for that copy, through which every Git call
+   on it goes, one at a time: the copy must be clean (`git status --porcelain=v1 -z
    --untracked-files=all` empty), else the lease is released in a transaction and the dispatch
    refused as `copy_dirty`, naming up to ten paths; then `git checkout -B
    descant/<team>/<assignment> <base>`.
@@ -214,7 +214,7 @@ A lease is released by accept or abandon, kept by send back, superseded by recla
 
 ### Handback and candidates
 
-`hand_back` on a writable assignment, holding the copy's lock:
+`hand_back` on a writable assignment, in the copy's queue:
 
 1. the copy is clean, else `copy_dirty`, naming up to ten paths;
 2. `HEAD` is the branch `descant/<team>/<assignment>`, else `wrong_branch`;
@@ -334,7 +334,7 @@ silent beside the assignment (AC-013).
 | `protocol` | the work methods and tools; `PROTOCOL_VERSION` rises |
 | `agents` | the writer's launch per agent (below) and the tool set per launch |
 | `supervisor` | the verification tag in the sweep |
-| `daemon` | the work calls, copies and their locks, the verification queue and runs, closing |
+| `daemon` | the work calls, copies and their queues, the verification queue and runs, closing |
 | `mcp`, `adapters/pi`, `cli`, `tui` | the tools, commands and views |
 | `xtask` | `repo` in the dependency rules (`xtask/src/deps.rs`: `repo` → nothing; `daemon` → `repo`); FEAT-004's criteria in `exit` |
 
