@@ -1325,7 +1325,7 @@ fn setup_warns_while_codex_runs() {
     let codex = world.home.bin.join("codex");
     std::fs::write(&codex, "#!/bin/sh\nsleep 30\n").unwrap();
     common::chmod(&codex, 0o755);
-    let mut running = Command::new(&codex).spawn().unwrap();
+    let mut running = common::spawn_written(&mut Command::new(&codex));
     std::thread::sleep(Duration::from_millis(200));
     let listed = world.ok(&["setup"]);
     let _ = running.kill();
@@ -1646,7 +1646,7 @@ fn setup_warns_while_pi_runs() {
     let pi = world.home.bin.join("pi");
     std::fs::write(&pi, "#!/bin/sh\nsleep 30\n").unwrap();
     common::chmod(&pi, 0o755);
-    let mut running = Command::new(&pi).spawn().unwrap();
+    let mut running = common::spawn_written(&mut Command::new(&pi));
     std::thread::sleep(Duration::from_millis(200));
     let listed = world.ok(&["setup"]);
     let _ = running.kill();
