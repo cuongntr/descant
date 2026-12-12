@@ -12,9 +12,7 @@ summary: Descant is a standalone local product that coordinates coding agents as
 
 ## Decisions needed from the owner
 
-1. **Role credentials (Q-008).** Whether REQ-030 moves from Phase 4 to Phase 2. It changes the
-   scope of Phase 2.
-2. **The name (Q-002).** It does not block Phase 1.
+1. **The name (Q-002).** It blocks no phase.
 
 ## 1. Context
 
@@ -377,5 +375,5 @@ isolation work on purpose.
 | Q-002 | Is the name *Descant* free as a domain and clear of trademarks in this field? Only npm and GitHub were checked. | Repository owner | open |
 | Q-003 | Is Windows required before a 1.0 release? | Repository owner | deferred to Phase 4 planning |
 | Q-004 | Does the `sandbox` level confine only file writes, or also network access and reads of the Human's credentials? | Repository owner, with the Technical Design | open — must close before Phase 4 planning |
-| Q-006 | Which coding agents follow the first three, and in what order (opencode, omp, dsh)? | Repository owner | deferred to Phase 2 planning |
-| Q-008 | Does REQ-030 (separate role credentials) need to move from Phase 4 to Phase 2, because `slp` teams rely on roles not sharing credentials? | Repository owner | open |
+| Q-006 | Which coding agents follow the first three, and in what order (opencode, omp, dsh)? | Repository owner | deferred to Phase 4 planning: no agent is added before it (owner, 2026-12-12) |
+| Q-008 | Does REQ-030 (separate role credentials) need to move from Phase 4 to Phase 2, because `slp` teams rely on roles not sharing credentials? | Repository owner | closed: REQ-030 stays in Phase 4; until then the workers of one agent share its login (owner, 2026-12-12) |
