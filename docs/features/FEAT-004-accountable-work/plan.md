@@ -2,7 +2,7 @@
 type: plan
 status: active
 owner: Repository owner
-summary: Accountable work in seventeen work packages, ordered so an assignment is created, dispatched and listed end to end with WP-006 and a Claude Code writer's commit is accepted with WP-009, before verification, parallel writers, the other agents and the real journeys.
+summary: Accountable work in twenty-one work packages - CHG-001's mail kinds, role cards and failed turns first, then an assignment end to end (WP-006), a writer's commit accepted (WP-009), and the rest.
 feature: FEAT-004
 review: PASS WITH FIXES by a Claude Sonnet 5.5 sub-agent at 894dc42, fixes applied
 ---
@@ -20,17 +20,19 @@ Then WP-007 completes the read-only lifecycle with its notices; WP-008 and WP-00
 writer whose commit is handed back and accepted at level `none`. Verification (WP-010),
 parallel writers (WP-011), reclaim, closing and the waiting view's data (WP-012), the Codex and
 pi writers (WP-013), attended sessions (WP-014) and the views (WP-015) follow; the real
-journeys (WP-016) and the exit (WP-017) close the feature. The spike on tool lists, WP-001, can
-run at any time before WP-014.
+journeys (WP-016) and the exit (WP-017) close the feature. [CHG-001](changes/CHG-001-role-cards-mail-kinds-failed-turns.md) puts
+four packages before WP-006, in order: WP-020 (mail kinds, protocol 5 and migration 7), WP-018
+and WP-019 (role cards), WP-021 (failed turns). The spike, WP-001, runs before WP-019.
 
-The control channel's protocol version rises to 5 in WP-006; later packages add their methods
+The control channel's protocol version rises to 5 in WP-020; later packages add their methods
 and fields under 5, since no release falls between them, and it holds until the feature ships.
 Every package that changes the channel updates the committed schema and regenerates the pi
 extension's types and bundle in the same change, so `cargo xtask verify` holds at each
 package's end.
 
-Migration 6 is written once, in WP-005, with every table the feature needs, on purpose: a
-database is migrated once per release. Until a release ships it, the way back from any package
+Migration 6 is written once, in WP-005, with every table the feature needs, and migration 7
+once, in WP-020, with every column CHG-001 needs (CHG-001's decision 6: the runner keys on the
+version number alone, so an amended 6 could not be told from the old one). Until a release ships it, the way back from any package
 is reverting its commits, and a development database is rebuilt; after a release, D-003's
 forward-only path with its backup applies, as for every migration.
 
@@ -40,7 +42,7 @@ the decisions it touches are already in force.
 
 ## Scope locked
 
-**Delivers:** AC-001 to AC-019 of the brief; D-011 to D-014 as the design words them; the
+**Delivers:** AC-001 to AC-025 of the brief; D-011 to D-014 as the design words them; the
 design's decision 5 as the spike of WP-001 settles it.
 
 **Does not deliver:** anything in the brief's Out list; stall rules or the Human's list of
@@ -48,11 +50,11 @@ decisions (Phase 3); `sandbox` (Phase 4).
 
 ## Work packages
 
-### WP-001 — Spike: do attended sessions take a changed tool list
+### WP-001 — Spike: tool lists, added instructions, server instructions and provider failures
 
-- outcome: a research note answers Q-104 for each of Claude Code, Codex and pi, from a real session of each that is told of a tool added after it started; where the answer is no, a change file in this feature's `changes/` records AC-001's amendment for that agent's sessions, as the design's decision 5 says, for the owner's approval
-- acceptance: the note records, per agent and version, whether the added tool became callable in the same session without a restart, with the evidence; a change file exists for each agent that answered no, and none otherwise
-- reads: design.md#decisions, design.md#tools-and-commands, brief.md#acceptance
+- outcome: a research note answers, per agent and version, from real sessions and workers of Claude Code, Codex and pi: Q-104; whether added instructions take effect in a worker launched as Descant launches it, from a file where the agent takes one (Claude Code's `--append-system-prompt-file` included); whether that worker loads the repository's `AGENTS.md` or `CLAUDE.md`, and where relative to the added text; whether the MCP server's `instructions` reach a Claude Code and a Codex session's model; whether pi's extension can add to an attended session's system prompt each turn; what each agent reports, at turn start and at turn end, when its provider answers "overloaded" (HTTP 529 or 503) or cannot be reached, from a local stand-in server that spends no quota; whether an agent signals during a turn that it retries its provider, and whether Codex ends such a turn failed; where Q-104's answer is no, a change file records AC-001's amendment, as before; each agent's `TESTED` list names the versions run
+- acceptance: the note records each answer per agent and version with its evidence; the provider failure's fields are recorded per agent, at turn start and turn end, so a parser can classify them, with transcripts committed for the parsers' tests; the owner is told before any step that spends quota
+- reads: design.md#decisions, design.md#tools-and-commands, design.md#role-cards, design.md#failed-turns-reported-upward
 - depends: none
 - risk: integration
 
@@ -88,18 +90,50 @@ decisions (Phase 3); `sandbox` (Phase 4).
 - depends: WP-003
 - risk: schema, data
 
+### WP-020 — Mail kinds and replies; protocol 5 and migration 7
+
+- outcome: `send` takes `kind` and `reply_to`, stored, enforced as CHG-001's decision 3 says from the score the daemon keeps for each team, and shown in the batch, `inbox`, `status` and `view`; `domain` gives each work event its notice kind and reply for WP-006 and WP-007 to write; migration 7 adds every column of CHG-001; the protocol is 5
+- acceptance: AC-022; `domain` tests of each event's notice kind and reply; a version-6 database with mail and work rows migrates to 7 after its backup, every row unchanged; the committed schema at protocol 5 with the pi extension's types and bundle rebuilt
+- reads: design.md#mail-kinds-and-replies, design.md#the-assignment-lifecycle, design.md#data-model-and-migration
+- depends: none
+- risk: schema, contract, auth
+
+### WP-018 — Role cards in scores
+
+- outcome: a score may declare descriptions, prompts and prompt files; `client` reads the files under the design's rules and `score` checks the texts; `team.found` carries the prompts, which the daemon checks again and keeps; the five shipped scores have cards, checked by a unit test against every limit
+- acceptance: AC-021; a Phase 1 score parses to the same model as before
+- reads: design.md#role-cards, design.md#work-rules-in-a-score
+- depends: WP-020
+- risk: contract, auth
+
+### WP-019 — Role cards reach participants
+
+- outcome: Descant's team text is generated; the three workers' launches add the card as the design's table says; `found`, `attend` and `team` return it; the MCP server's instructions and the pi extension carry what WP-001 settles
+- acceptance: AC-020
+- reads: design.md#role-cards, design.md#tools-and-commands, ../../architecture/overview.md#attended-sessions
+- depends: WP-001, WP-018
+- risk: contract, integration
+
+### WP-021 — Failed turns held and alerted
+
+- outcome: the failure class and text reach `domain::turn` for reported ends and refused starts; a worker is held at its second provider failure in a row, in one transaction with its starter's alert; the in-turn alert where WP-001 found a signal; the waiting row of a held worker; `retry` through the control channel, the tools and the CLI under CHG-001's decision 5
+- acceptance: AC-023; AC-024; crash tests at the transaction of a hold with its alerts and at a retry; the parsers' tests on WP-001's recorded failure transcripts
+- reads: design.md#failed-turns-reported-upward, ../../architecture/overview.md#authorization
+- depends: WP-001, WP-019
+- risk: contract, data, auth
+
 ### WP-006 — An assignment created, dispatched and listed
 
-- outcome: protocol 5 with its first work methods; a team whose score has work rules is founded only inside a Git repository and records it; `create_assignment`, read-only `dispatch` and `assignments` work through the control channel, the workers' tools and `descant assignment create|dispatch|list|show`, each transition written with its notice in one transaction and the notice delivered and acknowledged as mail
-- acceptance: founding outside a repository is `not_a_repository`; with stand-in workers, an assignment created by the lead of `slp` is dispatched to a peer, the peer's next turn gets the notice, and `assignments` lists it with its history (AC-002 for these transitions); the daemon killed at each step of create and dispatch (AC-003 for them); the committed schema at protocol 5 with the pi extension's types and bundle rebuilt
-- reads: design.md#the-teams-repository, design.md#the-assignment-lifecycle, design.md#tools-and-commands, design.md#contracts, ../../architecture/overview.md#authorization
-- depends: WP-003, WP-004, WP-005
+- outcome: its first work methods under protocol 5 (raised by WP-020); a team whose score has work rules is founded only inside a Git repository and records it; `create_assignment`, read-only `dispatch` and `assignments` work through the control channel, the workers' tools and `descant assignment create|dispatch|list|show`, each transition written with its notice in one transaction and the notice delivered and acknowledged as mail
+- acceptance: founding outside a repository is `not_a_repository`; with stand-in workers, an assignment created by the lead of `slp` is dispatched to a peer, the peer's next turn gets the notice, and `assignments` lists it with its history (AC-002 for these transitions); the daemon killed at each step of create and dispatch (AC-003 for them); AC-025 for create and dispatch; an alert about a held assignee also goes to the assignment's dispatcher and names it; the committed schema regenerated with the pi extension's types and bundle rebuilt
+- reads: design.md#the-teams-repository, design.md#failed-turns-reported-upward, design.md#the-assignment-lifecycle, design.md#tools-and-commands, design.md#contracts, ../../architecture/overview.md#authorization
+- depends: WP-003, WP-004, WP-005, WP-021
 - risk: contract, auth
 
 ### WP-007 — The read-only lifecycle and the workers' tool sets
 
 - outcome: `ask`, `answer`, `hand_back` with a text, `decide` and `abandon` work for read-only assignments through the control channel, the workers' tools and the CLI, with their notices; a worker's tool set is chosen at its launch from its role
-- acceptance: AC-001 for workers and teams (a conversation-only score's workers list no work tool, and its team creates no repository, copy, assignment or lease state); AC-002 for every read-only transition through the control channel and the record; AC-003 for ask, answer, hand back, decide and abandon; AC-014 through the control channel under `slp` and `lead-reviewer`; notices folded per recipient, none to the actor, one per event and recipient when a transaction is repeated
+- acceptance: AC-001 for workers and teams (a conversation-only score's workers list no work tool, and its team creates no repository, copy, assignment or lease state); AC-002 for every read-only transition through the control channel and the record; AC-003 for ask, answer, hand back, decide and abandon; AC-014 through the control channel under `slp` and `lead-reviewer`; notices folded per recipient, none to the actor, one per event and recipient when a transaction is repeated; AC-025 for these transitions
 - reads: design.md#the-assignment-lifecycle, design.md#tools-and-commands, design.md#work-rules-in-a-score
 - depends: WP-006
 - risk: contract, auth
@@ -162,7 +196,7 @@ decisions (Phase 3); `sandbox` (Phase 4).
 
 ### WP-015 — Work in `status`, `view` and `health`
 
-- outcome: `status` and `descant view` render assignments, leases, candidates, verification results with their commits, waiting work items and each worker's level; `health` names a missing or too old Git and a team whose repository is gone
+- outcome: `status` and `descant view` render assignments, leases, candidates, verification results with their commits, waiting work items, each worker's level, mail kinds and replies, alerts as Descant's, and held workers with their retries; `health` names a missing or too old Git and a team whose repository is gone
 - acceptance: AC-018 end to end (the waiting view and a team's status within 500 ms with 100,000 mails and 5,000 assignments); AC-010 for `status` and `view`; the view's drawing tests cover each work state; a conversation-only team shows no work concept (G-008)
 - reads: design.md#the-waiting-view, design.md#data-model-and-migration, ../../product/prd.md
 - depends: WP-012
@@ -178,7 +212,7 @@ decisions (Phase 3); `sandbox` (Phase 4).
 
 ### WP-017 — The exit suite covers FEAT-004
 
-- outcome: `cargo xtask exit` maps FEAT-004's criteria to their targets, and state written by the Phase 1 release migrates on first start
+- outcome: `cargo xtask exit` maps FEAT-004's criteria to their targets, AC-020 to AC-025 included, and state written by the Phase 1 release migrates on first start
 - acceptance: the exit suite run and recorded under `docs/research/`; AC-019 with a database written by release v0.0.2's binary
 - reads: brief.md#acceptance, ../../architecture/overview.md#how-to-verify-a-change
 - depends: WP-016
@@ -189,4 +223,4 @@ decisions (Phase 3); `sandbox` (Phase 4).
 | ID | Risk | Response |
 |---|---|---|
 | RISK-101 | OpenAI's models are at capacity for hours, as on 2026-12-12, and the real Codex and pi tests fail on that. | The real tests run one at a time and are run again; a failure whose Codex log shows capacity errors is recorded as such, not as passed, and the owner decides. |
-| RISK-102 | WP-001 answers no for an agent, and its change file is not approved before WP-014. | WP-014 waits on it; nothing else does. |
+| RISK-102 | WP-001 answers no for an agent, and its change file is not approved before WP-014; or WP-001 is late and holds up WP-019 and WP-021. | WP-014 waits on the change file; WP-020 and WP-018 do not depend on WP-001 and go ahead meanwhile. |

@@ -94,6 +94,10 @@ claim: typed work riding an acknowledged mailbox under a team shape that is data
   peers at `worktree`.
 - The agent tools and CLI commands those need, the same on the three coding agents (REQ-006).
 - The state's migration (REQ-042).
+- From [CHG-001](changes/CHG-001-role-cards-mail-kinds-failed-turns.md): role cards for every
+  participant (REQ-045), mail kinds and replies with the work notices using them (REQ-046), and a
+  worker whose turns fail on its provider held and reported to whoever started it, with a retry
+  (REQ-047), Phase 2's fixed defaults until Phase 3's stall rules (REQ-025) supersede them.
 - The journeys "Delegate, verify and accept one assignment" and "Run independent work in
   parallel".
 
@@ -137,6 +141,12 @@ Each check that involves an agent runs on the three coding agents.
 | AC-017 | REQ-002, REQ-037 | After the daemon is killed without warning and restarted, assignments, leases and verification results are reported as before the kill, a verification that was running is recorded as without a trustworthy result, and no mail is newly acknowledged. |
 | AC-018 | REQ-036 | The waiting view and a team's status render within 500 ms with 100,000 recorded mails and 5,000 assignments. |
 | AC-019 | REQ-042 | State written by the Phase 1 release is migrated on first start, after a backup, with the downgrade notice shown first. |
+| AC-020 | REQ-045 | Launch tests: a worker of each agent gets its card from a 0600 file (Claude Code and pi) or on its input (Codex), never in its arguments. A unit test shows that the routes and rights in each shipped role's team text equal what `domain::authorize` allows that role. A real worker of each agent, whose role's prompt says to begin every mail with a given token, sends a mail that begins with it. The test passes when one of two runs does, and a run whose agent log shows the provider failing is recorded as such, not as passed. An attended session receives its card in the results of `found`, `attend` and `team`. |
+| AC-021 | REQ-045 | Each shipped score checks clean. Each of its role prompts has the three headings, and *Briefs* where the role gives work, in at most 40 lines. A score with each finding of part 1 gets that finding with its line. A prompt file that is a symbolic link, a directory or outside the score's directory is refused. The daemon refuses a `team.found` whose prompts break a limit. |
+| AC-022 | REQ-046 | A mail's kind and reply are shown in the recipient's batch, `inbox`, `status` and `view`. In a team with work rules, a `send` of kind `task`, `handback` or `rework` is refused `kind_reserved`, and a `send` of kind `alert` is refused everywhere. A `reply_to` naming another team's mail, a missing mail, or a mail the sender neither sent nor received is refused `unknown_mail`, the same in each case. A repeated send with another kind is refused. Whether a team has work rules is read from the score the daemon keeps for it. |
+| AC-023 | REQ-047 | A stand-in worker whose provider fails twice in a row is held: there is no third offer, its mail stays unacknowledged, and its starter gets one alert. The hold is kept across a daemon restart and a `stop` and `start`. A token-limit failure holds nothing. The waiting view names the starter and the count of retries. `retry` offers the batch again marked redelivered. A retry by a participant that did not start the worker, or a fourth retry without a completed turn by one that did, is refused. With each real agent whose provider failure WP-001 recorded, a provider stand-in that cannot be reached gives the alert. |
+| AC-024 | REQ-047 | For each agent where WP-001's note records an in-turn signal of waiting on the provider, a stand-in agent that emits it gives one alert per turn and no hold. For each agent where it records none, the note says so and nothing is sent. |
+| AC-025 | REQ-046, D-014 | Each work notice carries its kind, and the reply that part 2 gives it. |
 
 ## What must keep working
 

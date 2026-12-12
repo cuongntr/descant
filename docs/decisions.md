@@ -31,11 +31,10 @@ decision changes; git keeps the old one.
 | D-012 | Git through its own `git` command, version 2.32 or later, called with fixed arguments in a crate `repo` that depends on no workspace crate and is used by `daemon` alone | REQ-017 asks for Git's own comparison; no library makes shared clones with a separate Git directory; no C or large dependency | [FEAT-004 design](features/FEAT-004-accountable-work/design.md#decisions) |
 | D-013 | A repository names its verification in `.descant/verification.toml` (`command`, `timeout_minutes`), read at the assignment's base and run by Descant in a verification copy of its own per team | the verification belongs to the repository, and a candidate cannot change what verifies it | [FEAT-004 design](features/FEAT-004-accountable-work/design.md#verification) |
 | D-014 | Every assignment transition is an `assignment_event` row, and the mail announcing it an ordinary `mail` row naming that event, sent by the participant that acted, written in the same transaction and delivered and acknowledged as any mail | one delivery path: the ledger and the conversation cannot disagree (principle 4, REQ-016) | [FEAT-004 design](features/FEAT-004-accountable-work/design.md#the-assignment-lifecycle) |
+| D-015 | A participant's role card is added to its coding agent's own instructions, never replacing them: Claude Code's and pi's `--append-system-prompt` and Codex's `developerInstructions` for workers; for attended sessions, Descant's tool results and, where the agent shows them to its model, the MCP server's instructions | the agent keeps its own guidance on its tools; a card in the instructions stays in force for the whole conversation, unlike a first mail | [FEAT-004 design](features/FEAT-004-accountable-work/design.md#role-cards) |
 
 ## Proposed
 
 Awaiting the owner. Work must not rely on these.
 
-| ID | Decision | Reason | Detail |
-|---|---|---|---|
-| D-015 | A participant's role card is added to its coding agent's own instructions, never replacing them: Claude Code's and pi's `--append-system-prompt` and Codex's `developerInstructions` for workers; for attended sessions, Descant's tool results and, where the agent shows them to its model, the MCP server's instructions | the agent keeps its own guidance on its tools; a card in the instructions stays in force for the whole conversation, unlike a first mail | [FEAT-004/CHG-001](features/FEAT-004-accountable-work/changes/CHG-001-role-cards-mail-kinds-failed-turns.md) |
+None.

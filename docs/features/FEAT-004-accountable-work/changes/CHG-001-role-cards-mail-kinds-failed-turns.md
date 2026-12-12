@@ -1,6 +1,6 @@
 ---
 type: change
-status: draft
+status: active
 owner: Repository owner
 summary: Before WP-006, under protocol 5 - role cards given to every participant, kinds and replies on mail, and a worker whose turns fail reported upward and held until retried.
 feature: FEAT-004
@@ -432,5 +432,5 @@ added to it as written here.
 
 ## Approval
 
-- Approved by:
-- Decision:
+- Approved by: the repository owner, on 2026-12-12, with its seven decisions as recommended
+- Decision: approved

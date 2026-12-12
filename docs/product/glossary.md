@@ -29,6 +29,8 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Attend | What an attended session does to one team, by founding it or naming it: it takes the Human's seat there, its calls are the Human's, and the Human's mail there comes in its turns; a newer session attending the team takes the place of the older |  |
 | Registration key | The secret in the state directory, written by setup, that Descant's hooks, MCP server and pi extension present so that the daemon accepts a session's calls; the session itself is named by its agent, never by the model |  |
 | Worker | A participant whose coding-agent process Descant started and supervises |  |
+| Held worker | A worker whose turns failed twice in a row on its provider or network: Descant offers it no mail until a retry |  |
+| Role card | A role's description and prompt, with Descant's text about its team, given to each participant of the role and added to its coding agent's own instructions; advice, never enforcement. The *role text* of the PRD is its prompt |  |
 | Coding agent | An agent product Descant supports: pi, Claude Code or Codex |  |
 | Work rules | The part of a score that governs assignments; a score without them is conversation-only |  |
 | Stall rule | What a score says happens, per role, when an item stops moving: whom to tell, how often to re-wake, when to escalate to the Human |  |
@@ -44,6 +46,8 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Delivery | Giving mail to a recipient as input to its next turn; it does not acknowledge the mail |  |
 | Wake | Starting a turn of an idle attended session because mail is pending for it; the mail comes in that turn, and a wake never interrupts a turn |  |
 | Acknowledge | Record that the recipient completed a turn on a mail; nothing else acknowledges mail |  |
+| Mail kind | The optional label on a mail: `task`, `handback`, `rework`, `ask`, `note`, or `alert`; in a team with work rules the first three come only from work transitions |  |
+| Alert | Mail of kind `alert`, written only by Descant, such as the report that a worker is held |  |
 | Batch | All the mail pending for one worker, or for the Human in a team a session attends, offered together in one turn and settled together by its end |  |
 | Redelivered | The mark on a mail whose turn ended without completing, so it is offered again |  |
 | Waiting view | Every mail, turn or worker not in a final state, with why it waits and who must act |  |
