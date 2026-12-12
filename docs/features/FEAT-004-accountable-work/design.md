@@ -2,6 +2,7 @@
 type: design
 status: draft
 owner: Repository owner
+review: PASS WITH FIXES by a Claude Sonnet 5.5 sub-agent at 1fa3049 (round 2), fixes applied
 summary: Assignments as a pure lifecycle whose transitions are written with their mail in one transaction; writers in clones Descant makes; Git through its own command; verification at the base's definition.
 feature: FEAT-004
 ---
@@ -27,8 +28,8 @@ moves them to "In force".
    crate that depends on no workspace crate and is used by `daemon` alone. Rejected: `libgit2`
    (`git2`) and `gitoxide` (`gix`). Reasons: the product's REQ-017 asks for "Git's own
    comparison", which is the `git` the Human has; neither library makes shared clones with a
-   separate Git directory as `git` does; no C dependency or large crate is added. Git 2.30 or
-   later is required, checked like an agent's version.
+   separate Git directory as `git` does; no C dependency or large crate is added. Git 2.32 or
+   later is required (the first with `GIT_CONFIG_GLOBAL`), checked like an agent's version.
 3. **D-013, the verification file.** A repository names its verification in
    `.descant/verification.toml`, read at the assignment's base commit: `command`, an argument
    list run without a shell; `timeout_minutes`, default 60; `keep_ignored`, default false.
@@ -40,12 +41,20 @@ moves them to "In force".
 4. **D-014, work notices are mail.** Every assignment transition is a row of `assignment_event`,
    and each mail announcing it is a `mail` row that names that event, written in the same
    transaction and offered, delivered and acknowledged as any mail (principle 4, REQ-016). A
-   notice's sender is the participant that acted, or none when Descant did (a verification's
-   result). Rejected: a separate notice queue, which would need its own delivery and
+   notice's sender is the participant that acted; a verification's result, which Descant
+   produces, is sent from the participant that asked for the run to itself, its text saying it
+   is Descant's. Rejected: a separate notice queue, which would need its own delivery and
    acknowledgement and could disagree with mail.
 
-The design also needs the answer to Q-103 before the work tools reach attended sessions; until
-then the plan builds everything else.
+5. **Work tools in attended sessions, if their agents cannot change a tool list (Q-104).** A
+   session's tools are listed when its agent starts it, before it attends any team. If a spike
+   shows an agent takes a later change to its tool list, a session lists the work tools only
+   while it attends a team with work rules, and the brief's AC-001 holds as written. If not,
+   the owner chooses for that agent: (a) its sessions list the work tools always, and are
+   refused `work_not_allowed` in a conversation-only team, which changes AC-001 for attended
+   sessions (recommended: the Human coordinates from the session they work in); or (b) its
+   sessions get no work tools, and the Human coordinates through the CLI. Either way the exit's
+   journeys pass: under `lead-reviewer` the Human's lead acts through the session or the CLI.
 
 ## Boundaries
 
@@ -168,9 +177,10 @@ created --dispatch--> dispatched --hand_back--> handed_back --decide(accept)--> 
 Every transition is one store transaction in the writer task: the assignment's state, checked
 there against what the call read (the store's write rule, as for mail), an `assignment_event` row
 (actor, time, kind, details), the lease change, and the notices. Each notice is a `mail` row with
-`event` set; its recipients are folded so that a participant gets one notice per event, and the
-actor none; a unique index on (`event`, `recipient`) makes a repeated transaction unable to write
-a second. Notices go to: dispatch → assignee; ask → dispatcher and the live participants whose
+`event` set, sent by the actor, its client identifier `notice:<event>:<recipient>`; its
+recipients are folded so that a participant gets one notice per event, and the actor none but
+for a verification's result (D-014); a unique index on (`event`, `recipient`) makes a repeated
+transaction unable to write a second. Notices go to: dispatch → assignee; ask → dispatcher and the live participants whose
 role may `answer`; answer → assignee; hand_back → dispatcher and the live participants whose
 role may `decide`; verification result → requester; decide → assignee and dispatcher;
 abandon and reclaim → assignee and dispatcher. A notice's body is built in `domain` from the
@@ -189,7 +199,9 @@ team's objects through Git's alternates, so the base needs no fetch.
 
 A **lease** is (assignment, holder, scope, level, state: preparing, live, released, superseded).
 A participant holds at most one lease that is preparing or live, so a copy carries at most one
-assignment. A writable dispatch:
+assignment. A writer whose candidate waits for a decision keeps its lease (send back would
+return to it), so it takes no other writable assignment meanwhile; the waiting view shows it
+idle behind the `decide` roles. A writable dispatch:
 
 1. **Takes the lease as preparing**, in one transaction that checks and refuses when:
    - the assignee already holds a preparing or live lease: `writer_busy`;
@@ -200,15 +212,18 @@ assignment. A writable dispatch:
    - the team's preparing and live leases number `max_writers`: `writer_limit`, naming the limit.
    Nothing outside the store has changed when any of these refuses (AC-009).
 2. **Prepares the copy**, in the daemon's one queue for that copy, through which every Git call
-   on it goes, one at a time: the copy must be clean (`git status --porcelain=v1 -z
-   --untracked-files=all` empty), else the lease is released in a transaction and the dispatch
-   refused as `copy_dirty`, naming up to ten paths; then `git checkout -B
-   descant/<team>/<assignment> <base>`.
+   on it goes, one at a time. A copy whose worker holds no lease is Descant's: whatever is
+   uncommitted in it (`git status --porcelain=v1 -z --untracked-files=all`) is discarded with
+   `git reset --hard` and `git clean -ffdx`, and the discarded paths are recorded in the
+   dispatch's event; then `git checkout -B descant/<team>/<assignment> <base>`. Any failure of
+   this step releases the lease in a transaction with an event naming the cause, and the
+   dispatch is refused as `copy_unusable` with it.
 3. **Makes the lease live** and the assignment dispatched, with the notice, in one transaction
    that checks the lease is still preparing.
 
 A crash before step 3 leaves a preparing lease: at daemon start each is released with an event,
-and the copy, if moved, is clean at the base, which the next dispatch checks out again. The
+and a stale `index.lock` in a copy whose worker is not running is removed; the next dispatch
+resets the copy whatever state the crash left it in. The
 worker is not stopped; its next turn gets the dispatch notice, which names its branch and scope.
 A lease is released by accept or abandon, kept by send back, superseded by reclaim.
 
@@ -299,7 +314,7 @@ The work tools, in `protocol` (D-005), the same for the three agents: `create_as
   takes the set as an argument and the pi extension as configuration, both written by the
   daemon at launch.
 - **Attended sessions.** A session's tools are listed when its agent starts it, before it
-  attends any team, so they cannot depend on the team (Q-103). The CLI gains `descant assignment
+  attends any team, so they depend on the team only as decision 5 settles (Q-104). The CLI gains `descant assignment
   create|dispatch|answer|decide|abandon|reclaim|verify|show|list` and `descant verification
   log`, for the Human's participant; with them the Human coordinates from a terminal whatever
   the session can list.
@@ -352,7 +367,7 @@ silent beside the assignment (AC-013).
 | Score file (D-006) | `work`, `require_verification`, `isolation = "worktree"`, `max_writers` | score authors | `descant_score` stays 1: a Phase 1 score is valid and means what it meant; the keys were findings before | `score/findings` cases per key; every shipped score checks clean |
 | Control channel | the work methods and their results; new refusal codes | `client`, the pi extension | `PROTOCOL_VERSION` rises and an exact match is required, as now | `protocol/wire`, `protocol/schema` (the committed schema regenerated) |
 | Agent tools (D-005) | the work tools; a worker's set chosen at launch | the three agents; `descant mcp`'s arguments; the pi extension's configuration; the schema's `x-tools` | added, none changed; identical across agents (REQ-006) | `protocol/tools`; launch tests per agent; the real tests |
-| Refusal codes | `not_a_repository`, `work_not_allowed`, `unknown_assignment`, `wrong_state`, `writer_busy`, `scope_conflict`, `writer_limit`, `copy_dirty`, `wrong_branch`, `not_head`, `not_descendant`, `no_change`, `not_latest`, `override_needed`, `holder_running`, `lease_superseded` | every client | added, none renamed | `domain` tests per code |
+| Refusal codes | `not_a_repository`, `work_not_allowed`, `unknown_assignment`, `wrong_state`, `writer_busy`, `scope_conflict`, `writer_limit`, `copy_unusable`, `copy_tampered`, `copy_dirty`, `wrong_branch`, `not_head`, `not_descendant`, `no_change`, `not_latest`, `override_needed`, `holder_running`, `lease_superseded` | every client | added, none renamed | `domain` tests per code |
 | The team's repository | refs under `refs/descant/<team>/` | the Human, the accepting role | Descant writes nothing else there and deletes nothing | the AC-006 and AC-008 tests compare the repository's Git directory, apart from `objects/`, `refs/descant/` and `logs/refs/descant/`, and its working tree, before and after |
 | `.descant/verification.toml` (D-013) | new | repository owners | new file; a file that does not parse makes the run `undefined` with the reason | daemon tests |
 | State database | migration 6 | the daemon | forward-only, with the backup and notice as now | `store/upgrade` from a version-5 database |
@@ -373,27 +388,40 @@ Migration 6, one transaction:
 - `verification` (id, team, candidate, commit, state, exit_code, keep_ignored, log, queued_at,
   started_at, ended_at), with a partial index on queued and running runs.
 - `assignment_event` (id, assignment, actor NULL for Descant, at, kind, details as JSON text).
-- `mail` is rebuilt (SQLite cannot drop a NOT NULL) with `sender` nullable, `event` referencing
-  `assignment_event`, and the checks: `sender` NULL only with `event` set; `client_id` NULL
-  exactly when `event` is set; `UNIQUE (sender, client_id)` as before; a unique index on
-  (`event`, `recipient`). Every existing row is copied unchanged.
+- `mail` gains `event` (`ALTER TABLE … ADD COLUMN`, NULL, referencing `assignment_event`) and a
+  partial unique index on (`event`, `recipient`) where `event` is set. Its other columns and
+  constraints are unchanged: a notice has a sender and a client identifier like any mail, so no
+  table is rebuilt and no consumer of mail's shape changes.
 
 Every read for `status`, `view` and the waiting view is per team, from partial indexes, with a
-limit (AC-018). A version-5 database gains the columns as NULL and empty tables, its mail copied
-row for row (AC-019).
+limit (AC-018). A version-5 database gains the columns as NULL and empty tables; `store/upgrade`
+migrates one with mail, turns and deliveries (AC-019).
 
 ## Security
 
 - **Git on writer-controlled directories.** A writer can change its copy's Git directory (Codex
-  through its writable root, the others through their shell), so its configuration, hooks and
-  even the `.git` file in its tree are the writer's. Every `repo` call therefore names
-  `--git-dir` and `--work-tree` from the store, never from the copy, and runs with
-  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`, and `-c
-  core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat -c diff.external= -c
-  core.sshCommand=false`, with `--no-ext-diff --no-textconv` on diffs; a fetch into the team
-  repository adds `--no-write-fetch-head --no-tags --no-recurse-submodules -c gc.auto=0 -c
-  maintenance.auto=false`. A test plants a hook, an fsmonitor, a pager, an external diff and an
-  alias in a copy and checks that none runs through any `repo` call.
+  through its writable root, the others through their shell), so its configuration, hooks,
+  attributes and even the `.git` file in its tree are the writer's. Every `repo` call on a copy
+  therefore:
+  - names the Git directory and the working tree from the store, both as `--git-dir` and
+    `--work-tree` and as `GIT_DIR` and `GIT_WORK_TREE`, never from the copy;
+  - first reads the copy's own configuration (`git config --file <git dir>/config --list -z`)
+    and refuses as `copy_tampered` when it has a key outside an allowlist (`core.*` keys Git
+    writes at clone, `remote.origin.*`, `branch.*.remote`, `branch.*.merge`, `user.name`,
+    `user.email`), or when `info/attributes` exists: no filter, driver, `core.worktree` or
+    `extensions.*` key gets through;
+  - runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`,
+    `GIT_TERMINAL_PROMPT=0`, and `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c
+    core.pager=cat -c diff.external= -c core.sshCommand=false -c core.alternateRefsCommand=
+    -c core.attributesFile=/dev/null`, with `--no-ext-diff --no-textconv` on diffs.
+
+  A fetch into the team repository runs in that repository, with its own configuration, the
+  Human's, and adds `--no-write-fetch-head --no-tags --no-recurse-submodules -c gc.auto=0 -c
+  maintenance.auto=false -c core.alternateRefsCommand=`. A test plants in a copy, one at a time,
+  a hook, an fsmonitor, a pager, an external diff, an alias, a clean and a smudge filter with a
+  `.gitattributes` selecting it, an `alternateRefsCommand`, a `core.worktree`, and a rewritten
+  `.git` file, and checks that none runs or redirects any `repo` call. A writer that changes its
+  configuration between the check and the call is RISK-007.
 - **Trust.** The verification command is the repository's code, run as the Human, as the Human
   runs it by hand; setup's and `team found`'s text say so for a team with work rules. Reading the
   definition at the base keeps a writer from choosing it; it does not make the command safe
@@ -417,6 +445,7 @@ row for row (AC-019).
 | RISK-004 | A verification command never ends or fills the disk. | Its timeout kills its process group and the log is capped; either records the run untrustworthy. |
 | RISK-005 | A model hands back without committing. | `copy_dirty` names the paths; the tool's description says to commit first. The real tests ask for a commit in plain words, as FEAT-003's journeys name the send tool. |
 | RISK-006 | Copies and the verification copy use disk. | Removed when the team closes; `status` shows each copy's path. |
+| RISK-007 | A Codex writer rewrites its copy's configuration between Descant's check and its Git call. | The `-c` overrides and environment above cover every key known to run a program, whatever the file says; the check catches the rest except in that instant. The writer can already run any program as the Human at `none` and `worktree` (Security, the levels), so this widens nothing a level promises; `sandbox` (Phase 4) closes it. |
 
 ## Verification
 
@@ -453,4 +482,4 @@ row for row (AC-019).
 
 | ID | Question | Who answers | Blocks |
 |---|---|---|---|
-| Q-103 | Does each coding agent's attended session take a change to its tool list after it started (MCP `notifications/tools/list_changed` for Claude Code and Codex, registering a tool later for pi's extension)? If yes, a session lists the work tools only while it attends a team with work rules. If not, the brief's AC-001 cannot hold for attended sessions, which would list the work tools and be refused `work_not_allowed` in a conversation-only team; that needs the owner's change to AC-001. | a spike, first in the plan | the package that gives attended sessions the work tools |
+| Q-104 | Does each coding agent's attended session take a change to its tool list after it started (MCP `notifications/tools/list_changed` for Claude Code and Codex, registering a tool later for pi's extension)? The owner's decision 5 says what follows from each answer. | a spike, first in the plan | the package that gives attended sessions the work tools |
