@@ -236,3 +236,19 @@ FINDINGS:
   3. rustix twice in client's Cargo.toml — nit, fixed in d467caa
   4. the slp supervisor card claimed a power Descant does not define — nit, reworded in d467caa
 ```
+
+```text
+ITEM: FEAT-004/WP-001
+RESULT: ready for check
+COMMIT: c881151 (TESTED lists in e9f8dc9)
+TREE: 169f0b287cd6dde0b41db9694a5d5478f4bd45f6
+VERIFIED: the TESTED change within WP-020's full verify (f6030b4 pass); real worker tests: Claude Code 6/6 on 2.1.341, pi 6/6 on 1.9.0 (refusal test on a second run, the first lost to the provider's overload)
+ACCEPTANCE:
+  research note — pass — docs/research/spike-role-cards-and-provider-failures.md answers, per agent and version: added instructions, repository instructions, MCP instructions, Q-104, pi's per-turn system prompt, provider failures (stand-in 529/503 and unreachable, and real capacity), in-turn retry signals, Codex's failed end
+  Q-104 no for Codex — change file written: changes/CHG-002-codex-sessions-list-work-tools.md, a draft awaiting the owner before WP-014
+  TESTED lists — pass — crates/agents/src/claude_code.rs, pi.rs; Codex stays 0.163.0
+OUTSIDE THE PACKAGE: none
+DECISIONS: Codex's attended answer taken from its workers (three attended runs ended at capacity on two models); WP-014 repeats the attended check
+NOT DONE: Codex attended observation of Q-104 and of MCP instructions (capacity)
+RISK ACCEPTED: Codex's answer from its workers only, until WP-014 repeats it
+```
