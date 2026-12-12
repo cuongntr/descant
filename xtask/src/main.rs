@@ -6,7 +6,7 @@
 //! - `offline`: the brief's offline scenarios with no network (`offline.rs`), skipped where the
 //!   system forbids an unprivileged network namespace. `offline-inside` is its second half, which
 //!   it runs inside the namespace.
-//! - `exit`: FEAT-002's exit suite with the real agents (`exit.rs`), recorded under
+//! - `exit`: the exit suite of FEAT-002 and FEAT-003 with the real agents (`exit.rs`), recorded under
 //!   `docs/research/`.
 
 mod deps;

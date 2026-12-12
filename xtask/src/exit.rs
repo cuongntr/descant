@@ -1,11 +1,13 @@
-//! `cargo xtask exit`: FEAT-002's exit suite (WP-016). Every acceptance criterion of the brief a
-//! script can drive, the real agents included, run together on one tree, with what each showed
-//! written to `docs/research/exit-suite-feat-002-<date>.md`.
+//! `cargo xtask exit`: the exit suite of FEAT-002 (WP-016) and FEAT-003 (WP-014). Every
+//! acceptance criterion of both briefs a script can drive, the real agents included, run
+//! together on one tree, with what each showed written to `docs/research/exit-suite-<date>.md`.
 //!
 //! It runs `verify` first, with the real agents' settings removed so no real test runs twice,
 //! then every test target of the workspace once more with them set, one result per target, and
-//! maps each criterion to the targets that prove it. AC-020, installing a release on clean
-//! machines, is run by the release workflow on a tag and recorded beside this run.
+//! maps each criterion to the targets that prove it. Then it builds the release archives with
+//! `dist build` and installs them on a clean Linux container, which checks setup's text from the
+//! installed binary (FEAT-003 AC-008). FEAT-002's AC-020, installing a release on clean machines
+//! of each platform, is run by the release workflow on a tag and recorded beside this run.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,9 +21,12 @@ const REAL: [&str; 3] = [
     "DESCANT_REAL_PI_AGENT_DIR",
 ];
 
-/// Each criterion and the test targets that prove it: `<package>/<target>`, as in the lines
-/// `cargo test` prints (`tests/<target>.rs`, or `src/lib.rs` for unit tests).
-const CRITERIA: &[(&str, &[&str])] = &[
+/// The clean container the release is installed on.
+const CLEAN_IMAGE: &str = "ubuntu:24.04";
+
+/// Each criterion of FEAT-002's brief and the test targets that prove it: `<package>/<target>`,
+/// as in the lines `cargo test` prints (`tests/<target>.rs`, or `src/lib.rs` for unit tests).
+const FEAT_002: &[(&str, &[&str])] = &[
     (
         "AC-001",
         &["daemon/workers", "daemon/restart", "store/crash"],
@@ -98,6 +103,37 @@ const CRITERIA: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Each criterion of FEAT-003's brief but AC-006, which CHG-001 moved to Phase 3, and the test
+/// targets that prove it, as for [`FEAT_002`]; `release` is the install check on a clean
+/// container. The pi extension's own tests run in `verify`.
+const FEAT_003: &[(&str, &[&str])] = &[
+    ("AC-001", &["cli/real_attended_claude_code"]),
+    ("AC-002", &["cli/real_attended"]),
+    ("AC-003", &["cli/setup"]),
+    (
+        "AC-004",
+        &[
+            "cli/hooks",
+            "cli/real_attended_claude_code",
+            "cli/real_attended",
+        ],
+    ),
+    (
+        "AC-005",
+        &[
+            "cli/hooks",
+            "cli/real_attended_claude_code",
+            "cli/real_attended",
+        ],
+    ),
+    ("AC-007", &["daemon/sessions", "cli/attended_mcp"]),
+    ("AC-008", &["cli/setup", "release"]),
+    ("AC-009", &["cli/hooks", "cli/real_attended"]),
+    ("AC-010", &["cli/real_attended"]),
+    ("AC-011", &["cli/health"]),
+    ("AC-012", &["cli/setup"]),
+];
+
 /// What one test target showed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Outcome {
@@ -154,9 +190,11 @@ pub fn exit(root: &Path) -> Result<(), String> {
         tests.1.push_str(&text);
         outcomes.extend(read);
     }
+    eprintln!("xtask exit: the release built with dist, installed on a clean {CLEAN_IMAGE}");
+    let release = release(root)?;
     let log = root.join("target/exit-suite.log");
-    let _ = std::fs::write(&log, format!("{}\n{}", verify.1, tests.1));
-    let record = record(root, &verify, &tests, &outcomes, &reruns);
+    let _ = std::fs::write(&log, format!("{}\n{}\n{}", verify.1, tests.1, release.1));
+    let record = record(root, &verify, &tests, &outcomes, &reruns, &release);
     let date = output(Command::new("date").arg("+%F"), root)?;
     // A record already written that day is kept: the run after it gets the next number.
     let file = (1..100)
@@ -167,7 +205,7 @@ pub fn exit(root: &Path) -> Result<(), String> {
                 format!("-{n}")
             };
             root.join(format!(
-                "docs/research/exit-suite-feat-002-{}{suffix}.md",
+                "docs/research/exit-suite-{}{suffix}.md",
                 date.trim()
             ))
         })
@@ -175,11 +213,38 @@ pub fn exit(root: &Path) -> Result<(), String> {
         .expect("a free name");
     std::fs::write(&file, record).map_err(|e| format!("writing {}: {e}", file.display()))?;
     eprintln!("xtask exit: recorded in {}", file.display());
-    let failed = !verify.0 || !tests.0 || outcomes.values().any(|o| o.failed > 0);
+    let failed = !verify.0 || !tests.0 || !release.0 || outcomes.values().any(|o| o.failed > 0);
     if failed {
         return Err("the exit suite failed; the record says where".into());
     }
     Ok(())
+}
+
+/// Builds the release archives and installer with `dist build`, as the release workflow does,
+/// and installs them on a clean container with `tools/install-check-container.sh`, which checks
+/// setup's text from the installed binary; whether both passed, and what they printed.
+fn release(root: &Path) -> Result<(bool, String), String> {
+    let mut dist = Command::new("dist");
+    dist.args(["build", "--artifacts=local"]);
+    let (built, mut text) = match run_merged(dist, root) {
+        Ok(ran) => ran,
+        Err(e) => (
+            false,
+            format!("`dist build` could not run ({e}): install cargo-dist 0.34.0\n"),
+        ),
+    };
+    if built {
+        let mut check = Command::new("sh");
+        check.args([
+            "tools/install-check-container.sh",
+            CLEAN_IMAGE,
+            "target/distrib",
+        ]);
+        let (installed, said) = run_merged(check, root)?;
+        text.push_str(&said);
+        return Ok((installed, text));
+    }
+    Ok((false, text))
 }
 
 /// A test against a real agent that failed: its target, its name and why, as it said.
@@ -357,6 +422,7 @@ fn record(
     tests: &(bool, String),
     outcomes: &BTreeMap<String, Outcome>,
     reruns: &[Rerun],
+    release: &(bool, String),
 ) -> String {
     let git = |args: &[&str]| output(Command::new("git").args(args), root).unwrap_or_default();
     let commit = git(&["rev-parse", "--short", "HEAD"]);
@@ -370,14 +436,14 @@ fn record(
     };
     let date = output(Command::new("date").arg("+%F"), root).unwrap_or_default();
     let mut text = String::new();
-    let all_passed = verify.0 && tests.0 && outcomes.values().all(|o| o.failed == 0);
+    let all_passed = verify.0 && tests.0 && release.0 && outcomes.values().all(|o| o.failed == 0);
     let _ = write!(
         text,
-        "---\ntype: research\nstatus: active\nowner: Repository owner\nsummary: FEAT-002's exit \
-         suite on {date}: every criterion a script drives, with the real agents, {verdict}.\n\
-         ---\n\n# Exit suite — FEAT-002\n\n\
-         Written by `cargo xtask exit` (FEAT-002/WP-016). Run on {date} at commit `{commit}`, tree \
-         `{tree}`{dirty}.\n\n\
+        "---\ntype: research\nstatus: active\nowner: Repository owner\nsummary: The exit suite \
+         of FEAT-002 and FEAT-003 on {date}: every criterion a script drives, with the real \
+         agents, {verdict}.\n---\n\n# Exit suite — FEAT-002 and FEAT-003\n\n\
+         Written by `cargo xtask exit` (FEAT-002/WP-016, FEAT-003/WP-014). Run on {date} at \
+         commit `{commit}`, tree `{tree}`{dirty}.\n\n\
          Agents: Claude Code `{claude}`, Codex `{codex}`, pi `{pi}`.\n\n\
          `cargo xtask verify`, without the real agents: **{verify_result}**.\n",
         date = date.trim(),
@@ -401,29 +467,8 @@ fn record(
     for line in verify.1.lines().filter(|l| l.starts_with("xtask offline:")) {
         let _ = writeln!(text, "\n> {line}");
     }
-    text.push_str("\n## Criteria\n\n| Criterion | Proved by | Result |\n|---|---|---|\n");
-    for (criterion, targets) in CRITERIA {
-        let result = targets
-            .iter()
-            .map(|target| match outcomes.get(*target) {
-                Some(o) if o.failed == 0 && o.passed > 0 => "passed",
-                Some(o) if o.failed > 0 => "FAILED",
-                Some(_) => "ran nothing",
-                None if target.starts_with("xtask offline") => {
-                    if verify.0 {
-                        "passed"
-                    } else {
-                        "FAILED"
-                    }
-                }
-                None => "not run",
-            })
-            .fold("passed", |all, one| if one == "passed" { all } else { one });
-        let _ = writeln!(text, "| {criterion} | {} | {result} |", targets.join(", "));
-    }
-    text.push_str(
-        "| AC-020 | the release workflow's install check, on a tag | recorded below, when run |\n",
-    );
+    criteria_section(&mut text, verify, outcomes, release);
+    release_section(&mut text, release);
     text.push_str(
         "\n## Test targets\n\nWith the real agents' settings, all at once.\n\n\
          | Target | Passed | Failed | Ignored |\n|---|---|---|---|\n",
@@ -449,6 +494,74 @@ fn record(
         text.push_str("```\n");
     }
     text
+}
+
+/// Each feature's criteria, each with the targets that prove it and their result.
+fn criteria_section(
+    text: &mut String,
+    verify: &(bool, String),
+    outcomes: &BTreeMap<String, Outcome>,
+    release: &(bool, String),
+) {
+    let result_of = |target: &str| match outcomes.get(target) {
+        Some(o) if o.failed == 0 && o.passed > 0 => "passed",
+        Some(o) if o.failed > 0 => "FAILED",
+        Some(_) => "ran nothing",
+        None if target.starts_with("xtask offline") => {
+            if verify.0 {
+                "passed"
+            } else {
+                "FAILED"
+            }
+        }
+        None if target == "release" => {
+            if release.0 {
+                "passed"
+            } else {
+                "FAILED"
+            }
+        }
+        None => "not run",
+    };
+    for (feature, criteria) in [("FEAT-002", FEAT_002), ("FEAT-003", FEAT_003)] {
+        let _ = write!(
+            *text,
+            "\n## Criteria of {feature}\n\n| Criterion | Proved by | Result |\n|---|---|---|\n"
+        );
+        for (criterion, targets) in criteria {
+            let result = targets
+                .iter()
+                .map(|target| result_of(target))
+                .fold("passed", |all, one| if one == "passed" { all } else { one });
+            let _ = writeln!(*text, "| {criterion} | {} | {result} |", targets.join(", "));
+        }
+        if feature == "FEAT-002" {
+            text.push_str(
+                "| AC-020 | the release workflow's install check, on a tag | recorded beside, \
+                 when run |\n",
+            );
+        }
+    }
+}
+
+/// What the install on a clean container said, its last lines.
+fn release_section(text: &mut String, release: &(bool, String)) {
+    let _ = write!(
+        *text,
+        "\n## The release on a clean container\n\n`dist build`, then \
+         `tools/install-check-container.sh {CLEAN_IMAGE} target/distrib`: **{}**.\n\n```\n{}\n```\n",
+        if release.0 { "passed" } else { "failed" },
+        release
+            .1
+            .lines()
+            .rev()
+            .take(15)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 
 /// The tests against the real agents that ran twice, with why each failed first.
@@ -508,14 +621,19 @@ mod tests {
     }
 
     #[test]
-    fn every_criterion_but_ac_020_has_targets() {
-        let named: Vec<&str> = CRITERIA.iter().map(|(c, _)| *c).collect();
-        let expected: Vec<String> = (1..=25)
-            .filter(|n| *n != 20)
-            .map(|n| format!("AC-{n:03}"))
-            .collect();
-        assert_eq!(named, expected);
-        for (criterion, targets) in CRITERIA {
+    fn every_criterion_but_those_run_elsewhere_has_targets() {
+        let named = |criteria: &[(&str, &[&str])]| -> Vec<String> {
+            criteria.iter().map(|(c, _)| (*c).to_owned()).collect()
+        };
+        let expected = |last: u32, but: u32| -> Vec<String> {
+            (1..=last)
+                .filter(|n| *n != but)
+                .map(|n| format!("AC-{n:03}"))
+                .collect()
+        };
+        assert_eq!(named(FEAT_002), expected(25, 20));
+        assert_eq!(named(FEAT_003), expected(12, 6));
+        for (criterion, targets) in FEAT_002.iter().chain(FEAT_003) {
             for target in *targets {
                 if let Some((package, file)) = target.split_once('/') {
                     let path = format!(

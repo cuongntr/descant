@@ -53,19 +53,24 @@ for hook in DESCANT_TEST_ DESCANT_CRASH_AFTER DESCANT_AGENT_WRITES DESCANT_LISTI
     fi
 done
 
-# Setup's text for Claude Code (FEAT-003 AC-008), from the installed binary, for a Claude Code
-# home of its own; without --yes it changes nothing. A stand-in `claude` is on PATH, which a
-# listing never runs.
+# Setup's text for each agent (FEAT-003 AC-008), from the installed binary, for homes of its
+# own of Claude Code, Codex and pi; without --yes it changes nothing. Stand-ins `claude`,
+# `codex` and `pi` are on PATH, which a listing never runs.
 home=$(mktemp -d)
-mkdir -p "$home/.claude" "$home/bin"
-printf '#!/bin/sh\nexit 1\n' > "$home/bin/claude"
-chmod 755 "$home/bin/claude"
+mkdir -p "$home/.claude" "$home/.codex" "$home/.pi/agent" "$home/bin"
+for agent in claude codex pi; do
+    printf '#!/bin/sh\nexit 1\n' > "$home/bin/$agent"
+    chmod 755 "$home/bin/$agent"
+done
 said=$(HOME="$home" PATH="$home/bin:$PATH" DESCANT_STATE_DIR="$home/state" \
-    env -u CLAUDE_CONFIG_DIR "$installed" setup)
+    env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u PI_CODING_AGENT_DIR "$installed" setup)
 for statement in \
     "Descant runs as your user" \
     "Isolation level \`none\` prevents nothing" \
     "Setup installs code into Claude Code" \
+    "Setup installs code into Codex" \
+    "Setup installs code into pi" \
+    "Codex runs these hooks only once trusted" \
     "protect nothing from your own processes" \
     "Mail to your session is read by it as input" \
     "also in turns a wake starts with no one present" \
@@ -77,7 +82,9 @@ for statement in \
         exit 1
     fi
 done
-if [ -e "$home/state" ] || [ -e "$home/.claude/settings.json" ] || [ -e "$home/.claude.json" ]; then
+if [ -e "$home/state" ] || [ -e "$home/.claude/settings.json" ] || [ -e "$home/.claude.json" ] ||
+    [ -e "$home/.codex/hooks.json" ] || [ -e "$home/.codex/config.toml" ] ||
+    [ -e "$home/.pi/agent/extensions" ]; then
     echo "setup without --yes changed a file" >&2
     exit 1
 fi
