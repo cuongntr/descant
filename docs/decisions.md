@@ -32,4 +32,6 @@ decision changes; git keeps the old one.
 
 Awaiting the owner. Work must not rely on these.
 
-None.
+| ID | Decision | Reason | Detail |
+|---|---|---|---|
+| D-011 | A writer works in a clone of the team's repository made with `git clone --shared --separate-git-dir`, its Git directory in Descant's state directory, one per worker of a writing role, started in it; each candidate is fetched into the team's repository under `refs/descant/` | Codex's sandbox keeps every `.git` directory read-only, so it cannot commit in a `git worktree`; a worker kept in its own copy keeps its conversation across dispatches | [spike](research/spike-writers-in-worktrees.md#what-follows) |
