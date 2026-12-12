@@ -20,6 +20,7 @@ const RULES: &[(&str, &[&str])] = &[
     ("protocol", &["domain"]),
     ("agents", &["domain"]),
     ("supervisor", &[]),
+    ("repo", &[]),
     ("client", &["protocol"]),
     ("mcp", &["client", "protocol"]),
     ("attended", &["client", "protocol", "agents"]),
@@ -33,6 +34,7 @@ const RULES: &[(&str, &[&str])] = &[
             "protocol",
             "agents",
             "supervisor",
+            "repo",
         ],
     ),
     (
