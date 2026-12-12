@@ -15,7 +15,7 @@ Order and dependencies only. What each phase must achieve is in the product PRD'
 | 1 | Phase 0: FEAT-001 Qualification (closed) | D-001 | — |
 | 2 | Phase 1: FEAT-002 Conversation (closed: the daemon, workers of the three agents, scores, the CLI and the view) | G-001, G-002, G-003, G-008 | FEAT-001 |
 | 3 | Phase 1: FEAT-003 Attended sessions (closed: the Human's own pi, Claude Code and Codex sessions attend teams, are woken by mail, and are set up and removed by `descant setup`) | G-001 | FEAT-002 |
-| 4 | Phase 2: FEAT-004 Accountable work (shaping: brief accepted; spike, design and plan next) | G-004, G-005 | Phase 1's exit |
+| 4 | Phase 2: FEAT-004 Accountable work (in progress: brief, design and plan accepted) | G-004, G-005 | Phase 1's exit |
 | 5 | Phase 3: Attention, including permission prompts of attended sessions in the waiting view | G-006 | Phase 2's exit |
 | 6 | Phase 4: Isolation and surfaces | G-007 | Phase 3's exit; Q-003, Q-004 and Q-006 in the product PRD |
 
