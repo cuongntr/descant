@@ -31,7 +31,9 @@ pub(crate) fn allowed(key: &str) -> bool {
     };
     match (section, subsection) {
         ("core", None) => CORE_AT_CLONE.contains(&variable),
-        ("remote", Some("origin")) => true,
+        // What clone writes; `promisor`, `uploadpack`, `vcs`, `proxy` and the rest of
+        // `remote.origin.*` could make a lazy fetch run a program.
+        ("remote", Some("origin")) => matches!(variable, "url" | "fetch"),
         ("branch", Some(name)) => !name.is_empty() && matches!(variable, "remote" | "merge"),
         ("user", None) => matches!(variable, "name" | "email"),
         _ => false,
@@ -95,6 +97,13 @@ mod tests {
             "include.path",
             "includeif.gitdir:/x.path",
             "remote.other.url",
+            "remote.origin.promisor",
+            "remote.origin.partialclonefilter",
+            "remote.origin.uploadpack",
+            "remote.origin.receivepack",
+            "remote.origin.vcs",
+            "remote.origin.proxy",
+            "remote.origin.pushurl",
             "remote.origin.x.url",
             "branch.main.rebase",
             "user.signingkey",

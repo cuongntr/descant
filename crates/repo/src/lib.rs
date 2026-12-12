@@ -47,6 +47,7 @@ const COPY_SETTINGS: &[&str] = &[
     "core.sshCommand=false",
     "core.alternateRefsCommand=",
     "core.attributesFile=/dev/null",
+    "remote.origin.promisor=false",
 ];
 
 /// The `-c` settings of a fetch into the team's repository: no garbage collection or maintenance
@@ -793,7 +794,10 @@ fn hardened(command: &mut Command) {
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_ATTR_NOSYSTEM", "1");
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        // A missing object is an error, never a fetch that could run a remote's program (Git
+        // 2.44 and later; older ones are covered by the allowlist and `promisor=false`).
+        .env("GIT_NO_LAZY_FETCH", "1");
     for setting in COPY_SETTINGS {
         command.arg("-c").arg(setting);
     }

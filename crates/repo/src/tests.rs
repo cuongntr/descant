@@ -259,3 +259,27 @@ fn an_inherited_git_dir_redirects_no_call() {
         assert!(names.contains(&name), "{name:?} is passed to git");
     }
 }
+
+/// With the check skipped, a copy made a partial clone whose origin runs a program as its
+/// upload-pack, with its alternates removed so objects are missing: no call fetches lazily, so
+/// the program never runs, whatever each call's result.
+#[test]
+fn a_lazy_fetch_never_runs_a_planted_upload_pack() {
+    let fx = Fixture::new();
+    let (program, marker) = fx.program("upload-pack");
+    let origin = fx.root.join("origin");
+    std::fs::create_dir(&origin).unwrap();
+    run(&origin, &["init", "--quiet", "--bare"]);
+    fx.plant("remote.origin.url", origin.to_str().unwrap());
+    fx.plant("remote.origin.promisor", "true");
+    fx.plant("remote.origin.uploadpack", program.to_str().unwrap());
+    fx.plant("extensions.partialclone", "origin");
+    std::fs::remove_file(fx.copy.git_dir().join("objects/info/alternates")).unwrap();
+    let (git, copy) = (&fx.git, &fx.copy);
+    let _ = git.checkout_detached(copy, &fx.base);
+    let _ = git.status(copy);
+    let _ = git.reset_hard(copy);
+    let _ = git.resolve_in_copy(copy, "HEAD");
+    let _ = git.is_ancestor(copy, &fx.base, &fx.base);
+    assert!(!marker.exists(), "a lazy fetch ran the planted upload-pack");
+}

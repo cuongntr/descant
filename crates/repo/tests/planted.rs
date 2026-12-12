@@ -271,3 +271,45 @@ fn a_rewritten_dot_git_file_redirects_no_call() {
     );
     assert!(!decoy.join("a.txt").exists());
 }
+
+/// A writer that turns its copy into a partial clone whose origin runs a program as its
+/// upload-pack, and removes the alternates so that objects are missing: a lazy fetch would run
+/// the program. Each key is refused, and no call runs it.
+#[test]
+fn a_lazy_fetch_from_a_planted_remote_never_runs() {
+    for key in [
+        "remote.origin.uploadpack",
+        "remote.origin.promisor",
+        "remote.origin.vcs",
+    ] {
+        let fx = Fixture::new();
+        let (program, marker) = planted_program(&fx.root(), "upload-pack");
+        let origin = fx.root().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        run(&origin, &["init", "--quiet", "--bare"]);
+        fx.plant("remote.origin.url", origin.to_str().unwrap());
+        let value = match key {
+            "remote.origin.uploadpack" => {
+                fx.plant("remote.origin.promisor", "true");
+                program.to_str().unwrap().to_owned()
+            }
+            "remote.origin.promisor" => {
+                fx.plant("remote.origin.uploadpack", program.to_str().unwrap());
+                "true".to_owned()
+            }
+            _ => program.to_str().unwrap().to_owned(),
+        };
+        let _ = std::fs::remove_file(fx.copy.git_dir().join("objects/info/alternates"));
+        fx.plant(key, &value);
+        for (call, result) in every_call(&fx) {
+            assert!(
+                matches!(result, Err(Error::CopyTampered(Tampering::Key(_)))),
+                "{call} with {key} planted: {result:?}"
+            );
+        }
+        assert!(
+            !marker.exists(),
+            "a call ran the program planted with {key}"
+        );
+    }
+}
