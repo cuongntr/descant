@@ -1,6 +1,6 @@
 ---
 type: plan
-status: active
+status: archived
 owner: Repository owner
 summary: Attended sessions in fourteen work packages, ordered so a Claude Code session founds a team, gets a worker's reply and is woken by it end to end with WP-007 and is released with WP-015, before Codex and pi follow.
 feature: FEAT-003

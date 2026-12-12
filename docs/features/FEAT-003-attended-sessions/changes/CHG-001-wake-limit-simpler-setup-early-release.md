@@ -1,6 +1,6 @@
 ---
 type: change
-status: active
+status: archived
 owner: Repository owner
 summary: After an architect's review of the accepted brief and design - a limit on wakes without the person, mail's reach stated in setup, a simpler setup, permission prompts moved to Phase 3, and a release after the Claude Code slice.
 feature: FEAT-003

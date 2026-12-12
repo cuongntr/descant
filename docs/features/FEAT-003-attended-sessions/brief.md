@@ -1,6 +1,6 @@
 ---
 type: brief
-status: active
+status: archived
 owner: Repository owner
 summary: Phase 1 completion - the Human's own pi, Claude Code and Codex sessions join a team, receive and send mail, and are woken by replies; setup and removal install what that needs.
 feature: FEAT-003

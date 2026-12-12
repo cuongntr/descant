@@ -1,6 +1,6 @@
 ---
 type: work-items
-status: active
+status: archived
 owner: <owner>
 summary: Evidence, check and blocking blocks for the work packages in plan.md, oldest first. Appended only through `work_items.py log`.
 feature: FEAT-003

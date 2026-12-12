@@ -1,6 +1,6 @@
 ---
 type: design
-status: active
+status: archived
 owner: Repository owner
 summary: An attended session takes the Human's seat in one team, gets mail only at the start of its own turns through hooks or the pi extension, and is woken while idle; setup installs it.
 feature: FEAT-003
