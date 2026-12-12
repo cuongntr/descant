@@ -8,9 +8,13 @@ founder = "principal"
 max_participants = 8
 
 [roles.principal]
+description = "Owns the decision and asks the advisor for a view"
+prompt_file = "cards/advisor/principal.md"
 may_message = ["advisor"]
 may_start = ["advisor"]
 
 [roles.advisor]
+description = "Gives the principal a frank, reasoned view"
+prompt_file = "cards/advisor/advisor.md"
 max_instances = 1
 may_message = ["principal"]

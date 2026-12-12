@@ -28,6 +28,11 @@
 //! `require_verification` to a role and `max_writers` to the limits; a score with no `work`
 //! in any role is conversation-only. [`notes`] says where work notices travel beyond the
 //! score's `may_message` routes.
+//!
+//! Role cards (FEAT-004 design, "Role cards"; D-015) add `prompt` or `prompt_file` at the top,
+//! for every role, and `description` and `prompt` or `prompt_file` to a role. This crate does no
+//! I/O: [`prompt_files`] names the files a score refers to, the founding client reads them, and
+//! [`check_with`] checks the score with their texts, or why each could not be read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -44,7 +49,15 @@ pub const FORMAT: i64 = 1;
 /// The most participants a team has when the score does not say.
 pub const DEFAULT_MAX_PARTICIPANTS: u32 = 8;
 
-const TOP_KEYS: &[&str] = &["descant_score", "description", "founder", "limits", "roles"];
+const TOP_KEYS: &[&str] = &[
+    "descant_score",
+    "description",
+    "founder",
+    "limits",
+    "roles",
+    "prompt",
+    "prompt_file",
+];
 const LIMIT_KEYS: &[&str] = &["max_participants", "max_writers"];
 const ROLE_KEYS: &[&str] = &[
     "may_message",
@@ -54,7 +67,47 @@ const ROLE_KEYS: &[&str] = &[
     "isolation",
     "work",
     "require_verification",
+    "description",
+    "prompt",
+    "prompt_file",
 ];
+
+/// The most a card may hold, the common text and the role's together, in bytes.
+pub const MAX_CARD: usize = 16 * 1024;
+
+/// The most characters a role's description may have, on one line.
+pub const MAX_DESCRIPTION: usize = 120;
+
+/// The texts of a score's prompt files, by the path the score gives, as the founding client read
+/// them; or why one could not be read, in words.
+pub type PromptFiles = BTreeMap<String, Result<String, String>>;
+
+/// What a role's participants are told of it, beside the rules (D-015).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Card {
+    /// One line saying what the role is for.
+    pub description: Option<String>,
+    /// The role's own text.
+    pub prompt: Option<String>,
+}
+
+/// A score's cards: the text for every role, and each role's own.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Cards {
+    /// The text put before each role's own.
+    pub common: Option<String>,
+    /// Each role that has a description or a text of its own.
+    pub roles: BTreeMap<RoleName, Card>,
+}
+
+/// A score that checks, with its cards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    /// The rules.
+    pub score: Score,
+    /// The cards.
+    pub cards: Cards,
+}
 /// Keys of Phase 3's stall rules: findings that say so, rather than unknown keys.
 const STALL_RULE_KEYS: &[&str] = &["stall"];
 
@@ -102,14 +155,136 @@ pub const SHIPPED: [(&str, &str); 5] = [
     ("advisor", include_str!("../../../scores/advisor.toml")),
 ];
 
-/// Reads a score file.
+/// Reads a score file that names no prompt file: one that does is a finding for each, since
+/// their texts are not given.
 ///
 /// # Errors
 ///
 /// Every [`Finding`], in the order of the file.
 pub fn check(text: &str) -> Result<Score, Vec<Finding>> {
-    Reader::new(text).read()
+    check_with(text, &PromptFiles::new()).map(|checked| checked.score)
 }
+
+/// Reads a score file with the texts of the prompt files it names.
+///
+/// # Errors
+///
+/// Every [`Finding`], in the order of the file: those of the rules, and those of the cards,
+/// a prompt file's at the line of its `prompt_file` key.
+pub fn check_with(text: &str, files: &PromptFiles) -> Result<Checked, Vec<Finding>> {
+    Reader::new(text, files).read()
+}
+
+/// The paths a score's `prompt_file` keys give, in the order of the file, each once: what the
+/// founding client reads, relative to the score's directory. A score that is not valid TOML
+/// names none; a path that could not be inside the score's directory is left out, and
+/// [`check_with`] says why.
+#[must_use]
+pub fn prompt_files(text: &str) -> Vec<String> {
+    let Ok(document) = Document::parse(text) else {
+        return Vec::new();
+    };
+    let top = document.as_table();
+    let mut tables: Vec<&dyn TableLike> = vec![top];
+    if let Some(roles) = top.get("roles").and_then(Item::as_table_like) {
+        tables.extend(roles.iter().filter_map(|(_, item)| item.as_table_like()));
+    }
+    let mut paths: Vec<String> = Vec::new();
+    for table in tables {
+        if let Some(path) = table.get("prompt_file").and_then(Item::as_str)
+            && inside(path)
+            && !paths.iter().any(|p| p == path)
+        {
+            paths.push(path.to_owned());
+        }
+    }
+    paths
+}
+
+/// Whether `path` can only name something inside the score's directory: relative, not empty,
+/// and with no `..`, `.` or empty component.
+fn inside(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The prompt files of the shipped score `name`, as embedded in the binary.
+#[must_use]
+pub fn shipped_prompts(name: &str) -> PromptFiles {
+    SHIPPED_PROMPTS
+        .iter()
+        .filter(|(score, _, _)| *score == name)
+        .map(|(_, path, text)| ((*path).to_owned(), Ok((*text).to_owned())))
+        .collect()
+}
+
+/// The prompt files of the shipped scores: the score, the path its `prompt_file` gives, the
+/// text.
+pub const SHIPPED_PROMPTS: [(&str, &str, &str); 12] = [
+    (
+        "slp",
+        "cards/slp/supervisor.md",
+        include_str!("../../../scores/cards/slp/supervisor.md"),
+    ),
+    (
+        "slp",
+        "cards/slp/lead.md",
+        include_str!("../../../scores/cards/slp/lead.md"),
+    ),
+    (
+        "slp",
+        "cards/slp/peer.md",
+        include_str!("../../../scores/cards/slp/peer.md"),
+    ),
+    (
+        "lead-reviewer",
+        "cards/lead-reviewer/lead.md",
+        include_str!("../../../scores/cards/lead-reviewer/lead.md"),
+    ),
+    (
+        "lead-reviewer",
+        "cards/lead-reviewer/peer.md",
+        include_str!("../../../scores/cards/lead-reviewer/peer.md"),
+    ),
+    (
+        "lead-reviewer",
+        "cards/lead-reviewer/reviewer.md",
+        include_str!("../../../scores/cards/lead-reviewer/reviewer.md"),
+    ),
+    (
+        "lead-peer",
+        "cards/lead-peer/lead.md",
+        include_str!("../../../scores/cards/lead-peer/lead.md"),
+    ),
+    (
+        "lead-peer",
+        "cards/lead-peer/peer.md",
+        include_str!("../../../scores/cards/lead-peer/peer.md"),
+    ),
+    (
+        "council",
+        "cards/council/chair.md",
+        include_str!("../../../scores/cards/council/chair.md"),
+    ),
+    (
+        "council",
+        "cards/council/member.md",
+        include_str!("../../../scores/cards/council/member.md"),
+    ),
+    (
+        "advisor",
+        "cards/advisor/principal.md",
+        include_str!("../../../scores/cards/advisor/principal.md"),
+    ),
+    (
+        "advisor",
+        "cards/advisor/advisor.md",
+        include_str!("../../../scores/cards/advisor/advisor.md"),
+    ),
+];
 
 /// What a valid score does that its author may not expect: one line for each pair of roles
 /// between which work notices travel but `may_message` lets no mail travel.
@@ -148,6 +323,10 @@ struct Spans {
 
 struct Reader<'t> {
     text: &'t str,
+    files: &'t PromptFiles,
+    cards: Cards,
+    /// Where each text of the cards was given, for a card over the limit.
+    card_spans: BTreeMap<Option<RoleName>, Option<Range<usize>>>,
     findings: Vec<(usize, Finding)>,
     spans: Spans,
     /// Entry spans of the role being read when its name is not valid.
@@ -155,16 +334,19 @@ struct Reader<'t> {
 }
 
 impl<'t> Reader<'t> {
-    fn new(text: &'t str) -> Self {
+    fn new(text: &'t str, files: &'t PromptFiles) -> Self {
         Self {
             text,
+            files,
+            cards: Cards::default(),
+            card_spans: BTreeMap::new(),
             findings: Vec::new(),
             spans: Spans::default(),
             last_entry_span: BTreeMap::new(),
         }
     }
 
-    fn read(mut self) -> Result<Score, Vec<Finding>> {
+    fn read(mut self) -> Result<Checked, Vec<Finding>> {
         let document = match Document::parse(self.text) {
             Ok(document) => document,
             Err(e) => {
@@ -187,6 +369,7 @@ impl<'t> Reader<'t> {
                 Vec::new(),
             );
         }
+        self.cards.common = self.prompt(top, None, "the score");
         let founder = self.founder(top);
         let limits = self.limits(top);
         let max_participants = limits.max_participants;
@@ -226,8 +409,14 @@ impl<'t> Reader<'t> {
             })
             .collect();
         self.orphan_routes(&roles, &role_names);
+        self.card_sizes();
         match Score::new(founder, limits, roles) {
-            Ok(score) if self.findings.is_empty() => return Ok(score),
+            Ok(score) if self.findings.is_empty() => {
+                return Ok(Checked {
+                    score,
+                    cards: self.cards,
+                });
+            }
             Ok(_) => {}
             Err(problems) => {
                 for problem in problems {
@@ -526,7 +715,166 @@ impl<'t> Reader<'t> {
         if let Some((key, item)) = table.get_key_value("work") {
             role.work = self.work(label, name, key, item);
         }
+        let description = self.description(table, label);
+        let prompt = self.prompt(table, name, &format!("role `{label}`"));
+        if let Some(name) = name
+            && (description.is_some() || prompt.is_some())
+        {
+            self.cards.roles.insert(
+                name.clone(),
+                Card {
+                    description,
+                    prompt,
+                },
+            );
+        }
         role
+    }
+
+    /// A role's `description`: one line of at most [`MAX_DESCRIPTION`] characters.
+    fn description(&mut self, table: &dyn TableLike, label: &str) -> Option<String> {
+        let item = table.get("description")?;
+        let Some(text) = item.as_str() else {
+            self.find(
+                item.span(),
+                format!("the `description` of role `{label}` is text, in quotes"),
+                Vec::new(),
+            );
+            return None;
+        };
+        if text.contains(['\n', '\r']) {
+            self.find(
+                item.span(),
+                format!("the `description` of role `{label}` is one line"),
+                Vec::new(),
+            );
+            return None;
+        }
+        let length = text.chars().count();
+        if length > MAX_DESCRIPTION {
+            self.find(
+                item.span(),
+                format!(
+                    "the `description` of role `{label}` has {length} characters, more than \
+                     {MAX_DESCRIPTION}"
+                ),
+                Vec::new(),
+            );
+            return None;
+        }
+        Some(text.to_owned())
+    }
+
+    /// The text `prompt` or `prompt_file` gives in `table`: the score's own when `role` is
+    /// `None`. A prompt file's text is the one given in `files`.
+    fn prompt(
+        &mut self,
+        table: &dyn TableLike,
+        role: Option<&RoleName>,
+        within: &str,
+    ) -> Option<String> {
+        let inline = table.get("prompt");
+        let file = table.get("prompt_file");
+        if let (Some(_), Some(file)) = (inline, file) {
+            self.find(
+                file.span(),
+                format!("{within} has both `prompt` and `prompt_file`: keep one"),
+                Vec::new(),
+            );
+            return None;
+        }
+        let (text, span) = if let Some(item) = inline {
+            let Some(text) = item.as_str() else {
+                self.find(
+                    item.span(),
+                    format!("the `prompt` of {within} is text, in quotes"),
+                    Vec::new(),
+                );
+                return None;
+            };
+            (text.to_owned(), item.span())
+        } else {
+            let item = file?;
+            let Some(path) = item.as_str() else {
+                self.find(
+                    item.span(),
+                    format!("the `prompt_file` of {within} is a path, in quotes"),
+                    Vec::new(),
+                );
+                return None;
+            };
+            if !inside(path) {
+                self.find(
+                    item.span(),
+                    format!(
+                        "prompt file `{path}` of {within} is not inside the score's directory: \
+                         give a relative path with no `.` or `..`"
+                    ),
+                    Vec::new(),
+                );
+                return None;
+            }
+            match self.files.get(path) {
+                Some(Ok(text)) => (text.clone(), item.span()),
+                Some(Err(why)) => {
+                    self.find(
+                        item.span(),
+                        format!("prompt file `{path}` of {within}: {why}"),
+                        Vec::new(),
+                    );
+                    return None;
+                }
+                None => {
+                    self.find(
+                        item.span(),
+                        format!("prompt file `{path}` of {within} was not read with the score"),
+                        Vec::new(),
+                    );
+                    return None;
+                }
+            }
+        };
+        if role.is_some() || within == "the score" {
+            self.card_spans.insert(role.cloned(), span);
+        }
+        Some(text)
+    }
+
+    /// A finding for each card over [`MAX_CARD`]: the common text alone, at its key; or the
+    /// common text and a role's own together, at the role's.
+    fn card_sizes(&mut self) {
+        let common = self.cards.common.as_ref().map_or(0, String::len);
+        if common > MAX_CARD {
+            let span = self.card_spans.get(&None).cloned().flatten();
+            self.find(
+                span,
+                format!(
+                    "the score's common prompt is {common} bytes, more than a card's {MAX_CARD}"
+                ),
+                Vec::new(),
+            );
+            return;
+        }
+        let over: Vec<(RoleName, usize)> = self
+            .cards
+            .roles
+            .iter()
+            .filter_map(|(name, card)| {
+                let size = common + card.prompt.as_ref().map_or(0, String::len);
+                (size > MAX_CARD).then(|| (name.clone(), size))
+            })
+            .collect();
+        for (name, size) in over {
+            let span = self.card_spans.get(&Some(name.clone())).cloned().flatten();
+            self.find(
+                span,
+                format!(
+                    "the card of role `{name}`, the common prompt and its own, is {size} bytes, \
+                     more than {MAX_CARD}"
+                ),
+                Vec::new(),
+            );
+        }
     }
 
     /// A role's rights, from its `work` list.

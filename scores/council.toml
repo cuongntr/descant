@@ -8,9 +8,13 @@ founder = "chair"
 max_participants = 8
 
 [roles.chair]
+description = "Puts a question to the council and brings the views to one answer"
+prompt_file = "cards/council/chair.md"
 may_message = ["member"]
 may_start = ["member"]
 
 [roles.member]
+description = "Gives the chair a considered view of its own"
+prompt_file = "cards/council/member.md"
 max_instances = 5
 may_message = ["chair", "member"]

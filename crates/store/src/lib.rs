@@ -196,10 +196,32 @@ impl Store {
         founder: &str,
         directory: &str,
     ) -> Result<(TeamId, ParticipantId), StoreError> {
+        self.found_team_with_prompts(name, score, score_text, None, founder, directory)
+    }
+
+    /// [`Store::found_team`], keeping with the score the texts of its prompt files, as JSON
+    /// text (migration 7's `team.prompts`), in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`], including when the name is taken; then nothing is written.
+    pub fn found_team_with_prompts(
+        &mut self,
+        name: &str,
+        score: &str,
+        score_text: &str,
+        prompts: Option<&str>,
+        founder: &str,
+        directory: &str,
+    ) -> Result<(TeamId, ParticipantId), StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let team = insert_team(&tx, name, score, score_text, directory)?;
+        tx.execute(
+            "UPDATE team SET prompts = ?2 WHERE id = ?1",
+            (codec::sql(team.get())?, prompts),
+        )?;
         let human = insert_participant(&tx, team, founder, ParticipantKind::Human)?;
         tx.commit()?;
         Ok((team, human))

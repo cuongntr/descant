@@ -437,7 +437,8 @@ fn score_check(files: &[std::path::PathBuf]) -> Result<(), String> {
                 continue;
             }
         };
-        match descant_score::check(&text) {
+        let files = team::prompt_files_beside(file, &text);
+        match descant_score::check_with(&text, &files).map(|checked| checked.score) {
             Ok(score) => {
                 let work = if score.has_work_rules() {
                     format!("; work rules, up to {} writers", score.max_writers())

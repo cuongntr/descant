@@ -22,7 +22,8 @@ use std::path::PathBuf;
 use descant_client::{Client, ClientError, read_credential};
 use descant_protocol::tools::{By, Tool, ToolError};
 use descant_protocol::{
-    Call, Credential, NoArgs, Refusal, SessionAgent, SessionCaller, SessionState, StateDir,
+    Call, Credential, NoArgs, ReadScore, Refusal, SessionAgent, SessionCaller, SessionState,
+    StateDir,
 };
 use serde_json::{Value, json};
 
@@ -89,13 +90,13 @@ impl Daemon for Connected {
 /// What the server of an attended session needs of the `descant` binary for `found`: reading a
 /// score as `descant team found` does, and starting the daemon, which only `found` does.
 pub trait Founding {
-    /// The score `score` names, a shipped score's name or a score file's path: its name and
-    /// text, once checked.
+    /// The score `score` names, a shipped score's name or a score file's path: its name, text
+    /// and prompt files' texts, once checked.
     ///
     /// # Errors
     ///
     /// What is wrong, in words.
-    fn read_score(&self, score: &str) -> Result<(String, String), String>;
+    fn read_score(&self, score: &str) -> Result<ReadScore, String>;
 
     /// Starts the daemon of `state`, writing nothing to stdout, which is MCP's.
     ///

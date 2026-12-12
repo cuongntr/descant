@@ -1,7 +1,8 @@
 //! What `score check` reports: every finding at once, each at its line, with the valid
 //! alternatives (AC-008).
 
-use descant_score::{Finding, check};
+use descant_domain::score::RoleName;
+use descant_score::{Finding, MAX_CARD, PromptFiles, check, check_with, prompt_files};
 
 fn fixture(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +31,15 @@ fn ac_008_three_findings_each_with_its_line_and_alternatives() {
     );
     assert_eq!(
         found[0].alternatives,
-        ["descant_score", "description", "founder", "limits", "roles"]
+        [
+            "descant_score",
+            "description",
+            "founder",
+            "limits",
+            "roles",
+            "prompt",
+            "prompt_file"
+        ]
     );
 
     assert!(found[1].message.contains("`reviewer`"), "{}", found[1]);
@@ -334,4 +343,85 @@ fn advice_names_the_founders_own_count_when_that_is_also_needed() {
         found[1].alternatives,
         ["may_start of `a` with `max_participants = 2` or more once `a` allows an instance"]
     );
+}
+
+/// A score with cards, each line numbered in the comment beside it.
+const CARDS: &str = r#"descant_score = 1
+founder = "lead"
+prompt = "common"
+prompt_file = "team.md"
+
+[roles.lead]
+may_start = ["peer"]
+description = "two\nlines"
+prompt_file = "../lead.md"
+
+[roles.peer]
+description = "DESCRIPTION"
+prompt_file = "peer.md"
+
+[roles.other]
+max_instances = 0
+prompt_file = "gone.md"
+"#;
+
+#[test]
+fn ac_021_each_card_finding_is_at_its_line() {
+    let text = CARDS.replace("DESCRIPTION", &"d".repeat(121));
+    let mut files = PromptFiles::new();
+    files.insert(
+        "peer.md".into(),
+        Err("it is a symbolic link, which is not followed".into()),
+    );
+    let found = check_with(&text, &files).expect_err("findings");
+    let said: Vec<String> = found
+        .iter()
+        .filter(|f| !f.message.contains("no participant") && !f.message.contains("instance"))
+        .map(|f| format!("{}: {}", f.line, f.message))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "4: the score has both `prompt` and `prompt_file`: keep one",
+            "8: the `description` of role `lead` is one line",
+            "9: prompt file `../lead.md` of role `lead` is not inside the score's directory: \
+             give a relative path with no `.` or `..`",
+            "12: the `description` of role `peer` has 121 characters, more than 120",
+            "13: prompt file `peer.md` of role `peer`: it is a symbolic link, which is not \
+             followed",
+            "17: prompt file `gone.md` of role `other` was not read with the score",
+        ],
+        "{found:#?}"
+    );
+    assert_eq!(prompt_files(&text), ["team.md", "peer.md", "gone.md"]);
+}
+
+#[test]
+fn ac_021_a_card_over_16_kib_is_a_finding_at_its_role() {
+    let text = "descant_score = 1\nfounder = \"lead\"\nprompt_file = \"common.md\"\n\n\
+                [roles.lead]\nmay_start = [\"peer\"]\nprompt_file = \"lead.md\"\n\n\
+                [roles.peer]\nprompt = \"short\"\n";
+    let mut files = PromptFiles::new();
+    files.insert("common.md".into(), Ok("c".repeat(MAX_CARD - 5)));
+    files.insert("lead.md".into(), Ok("l".repeat(6)));
+    let found = check_with(text, &files).expect_err("findings");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].line, 7);
+    assert!(found[0].message.contains("role `lead`"), "{}", found[0]);
+    // At the limit exactly, it checks, with its texts.
+    files.insert("lead.md".into(), Ok("l".repeat(5)));
+    let checked = check_with(text, &files).unwrap();
+    assert_eq!(
+        checked.cards.common.as_deref().map(str::len),
+        Some(MAX_CARD - 5)
+    );
+    let lead = &checked.cards.roles[&RoleName::new("lead").unwrap()];
+    assert_eq!(
+        (lead.description.as_deref(), lead.prompt.as_deref()),
+        (None, Some("lllll"))
+    );
+    // A common text alone over the limit is a finding at its own key.
+    files.insert("common.md".into(), Ok("c".repeat(MAX_CARD + 1)));
+    let found = check_with(text, &files).expect_err("findings");
+    assert_eq!(lines(&found), [3], "{found:#?}");
 }

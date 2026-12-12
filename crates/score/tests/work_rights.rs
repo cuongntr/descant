@@ -9,7 +9,10 @@ use descant_domain::ids::{AssignmentId, ParticipantId, ParticipantKind, RunId};
 use descant_domain::score::{Right, RoleName, Score};
 
 fn shipped(which: &str) -> Score {
-    descant_score::check(descant_score::shipped(which).unwrap()).unwrap()
+    let text = descant_score::shipped(which).unwrap();
+    descant_score::check_with(text, &descant_score::shipped_prompts(which))
+        .unwrap()
+        .score
 }
 
 fn member(id: u64, role: &str, kind: ParticipantKind) -> Member {

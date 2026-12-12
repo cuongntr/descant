@@ -10,8 +10,83 @@ fn name(text: &str) -> RoleName {
 }
 
 fn shipped(which: &str) -> Score {
+    checked(which).score
+}
+
+fn checked(which: &str) -> descant_score::Checked {
     let text = descant_score::shipped(which).unwrap();
-    descant_score::check(text).unwrap_or_else(|f| panic!("{which}: {f:?}"))
+    descant_score::check_with(text, &descant_score::shipped_prompts(which))
+        .unwrap_or_else(|f| panic!("{which}: {f:?}"))
+}
+
+/// The score's text without the keys of its cards, which only roles have here: what it was
+/// before them.
+fn without_cards(text: &str) -> String {
+    let mut in_roles = false;
+    let mut out = String::new();
+    for line in text.lines() {
+        in_roles |= line.starts_with("[roles.");
+        let card =
+            line.starts_with("prompt_file = ") || (in_roles && line.starts_with("description = "));
+        if !card {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn ac_021_every_shipped_role_has_a_card_within_every_limit() {
+    for (which, _) in descant_score::SHIPPED {
+        let checked = checked(which);
+        assert!(checked.cards.common.is_none(), "{which}");
+        for (role, rules) in checked.score.roles() {
+            let card = checked.cards.roles.get(role).unwrap_or_else(|| {
+                panic!("{which}: role `{role}` has no card");
+            });
+            let description = card.description.as_deref().unwrap();
+            assert!(
+                description.chars().count() <= descant_score::MAX_DESCRIPTION,
+                "{which}/{role}"
+            );
+            let prompt = card.prompt.as_deref().unwrap();
+            assert!(prompt.len() <= descant_score::MAX_CARD, "{which}/{role}");
+            assert!(
+                prompt.lines().count() <= 40,
+                "{which}/{role}: over 40 lines"
+            );
+            for heading in [
+                "## Responsibility",
+                "## Authority",
+                "## When to report upward",
+            ] {
+                assert!(prompt.contains(heading), "{which}/{role}: {heading}");
+            }
+            let gives_work = !rules.may_start.is_empty() || rules.work.contains(&Right::Dispatch);
+            assert_eq!(
+                prompt.contains("## Briefs"),
+                gives_work,
+                "{which}/{role}: a role that gives work has Briefs, and only such a role"
+            );
+        }
+        // The embedded files are exactly those the score names.
+        let named = descant_score::prompt_files(descant_score::shipped(which).unwrap());
+        let embedded: Vec<String> = descant_score::shipped_prompts(which).into_keys().collect();
+        let mut sorted = named.clone();
+        sorted.sort();
+        assert_eq!(sorted, embedded, "{which}");
+    }
+}
+
+#[test]
+fn ac_021_a_shipped_score_without_its_cards_is_the_same_score() {
+    for (which, text) in descant_score::SHIPPED {
+        let stripped = without_cards(text);
+        assert!(!stripped.contains("prompt_file"), "{which}");
+        let before = descant_score::check(&stripped).unwrap_or_else(|f| panic!("{which}: {f:?}"));
+        assert_eq!(before, shipped(which), "{which}");
+    }
 }
 
 /// Every ordered pair (from, to) the score allows on a route.
@@ -140,8 +215,28 @@ fn the_shipped_files_are_the_files_under_scores() {
         .iter()
         .map(|(n, _)| format!("{n}.toml"))
         .collect();
+    shipped.push("cards".into());
     shipped.sort();
     assert_eq!(on_disk, shipped);
+    // Every card file under `scores/cards` is one a shipped score embeds.
+    let mut cards: Vec<String> = Vec::new();
+    for score in std::fs::read_dir(dir.join("cards")).unwrap() {
+        let score = score.unwrap();
+        for file in std::fs::read_dir(score.path()).unwrap() {
+            let file = file.unwrap().file_name().into_string().unwrap();
+            cards.push(format!(
+                "cards/{}/{file}",
+                score.file_name().into_string().unwrap()
+            ));
+        }
+    }
+    cards.sort();
+    let mut embedded: Vec<String> = descant_score::SHIPPED_PROMPTS
+        .iter()
+        .map(|(_, path, _)| (*path).to_owned())
+        .collect();
+    embedded.sort();
+    assert_eq!(cards, embedded);
 }
 
 /// `(score, role, rights, isolation, require_verification)` for every role of every score.

@@ -70,6 +70,7 @@ fn state_at_version_1_is_backed_up_and_told_of_before_it_is_brought_to_version_2
         "team.found",
         &json!({"credential": daemon.human_credential(), "score": "lead-peer",
                 "score_text": include_str!("../../../scores/lead-peer.toml"),
+                "prompts": common::shipped_prompts("lead-peer"),
                 "directory": dir.path(), "name": "crew"}),
     );
     assert_eq!(found["result"]["team"], "crew", "{found}");

@@ -21,6 +21,8 @@ pub mod schema;
 mod secret;
 pub mod tools;
 
+use std::collections::BTreeMap;
+
 use descant_domain::authorize::{self, Action, DaemonAction, SessionAction, TeamAction};
 use descant_domain::mail;
 use schemars::JsonSchema;
@@ -609,6 +611,21 @@ pub struct FoundArgs {
     /// The team's name; the score's name when left out, with `-2`, `-3`... if that is taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The texts of the prompt files the score names, by the path its `prompt_file` keys give,
+    /// as the founding client read them (CHG-001, "Role cards"); the daemon checks them again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prompts: BTreeMap<String, String>,
+}
+
+/// A score as a founding client read it: its name, its text, and its prompt files' texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadScore {
+    /// The score's name, such as `slp` or a file's name without `.toml`.
+    pub name: String,
+    /// The score itself, as TOML.
+    pub text: String,
+    /// The texts of the prompt files it names, by the path its `prompt_file` keys give.
+    pub prompts: BTreeMap<String, String>,
 }
 
 /// The params of `team.close`.

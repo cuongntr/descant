@@ -10,16 +10,22 @@ max_participants = 8
 max_writers = 3
 
 [roles.supervisor]
+description = "Holds the team's goal and judges what the lead reports"
+prompt_file = "cards/slp/supervisor.md"
 may_message = ["lead"]
 may_start = ["lead"]
 
 [roles.lead]
+description = "Plans the work, dispatches it to peers and decides on what comes back"
+prompt_file = "cards/slp/lead.md"
 max_instances = 1
 may_message = ["supervisor", "peer"]
 may_start = ["peer"]
 work = ["create", "dispatch", "answer", "decide", "verify"]
 
 [roles.peer]
+description = "Does one assignment at a time in a copy of its own"
+prompt_file = "cards/slp/peer.md"
 max_instances = 4
 may_message = ["lead", "peer"]
 work = ["write"]

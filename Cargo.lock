@@ -525,8 +525,10 @@ name = "descant-client"
 version = "0.0.2"
 dependencies = [
  "descant-protocol",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

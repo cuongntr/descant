@@ -18,6 +18,10 @@ use descant_protocol::{
 };
 use serde::de::DeserializeOwned;
 
+mod prompts;
+
+pub use prompts::read_prompt_files;
+
 /// How long a call may wait for its answer.
 /// How long a call waits for the daemon's answer, unless the client says otherwise.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);

@@ -21,6 +21,32 @@ use descant_protocol::StateDir;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+/// Founds team `name` from the shipped score `score` straight in the store, with the cards a
+/// founding client sends, as the daemon would keep them.
+pub fn found_shipped(
+    db: &mut descant_store::Store,
+    name: &str,
+    score: &str,
+    founder: &str,
+) -> (
+    descant_domain::ids::TeamId,
+    descant_domain::ids::ParticipantId,
+) {
+    let text = descant_score::shipped(score).unwrap();
+    let prompts = shipped_prompts(score).to_string();
+    db.found_team_with_prompts(name, score, text, Some(&prompts), founder, "/")
+        .unwrap()
+}
+
+/// The prompts of the shipped score `score`, as `team.found` carries them.
+pub fn shipped_prompts(score: &str) -> Value {
+    let prompts: serde_json::Map<String, Value> = descant_score::shipped_prompts(score)
+        .into_iter()
+        .map(|(path, text)| (path, Value::String(text.unwrap())))
+        .collect();
+    Value::Object(prompts)
+}
+
 /// What the daemon keeps of `credential`.
 pub fn hash(credential: &str) -> [u8; 32] {
     Sha256::digest(credential.as_bytes()).into()

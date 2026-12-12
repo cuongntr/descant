@@ -4,7 +4,7 @@
 //! has the refusal appended to the team's record before the reply is sent, so the reply never
 //! tells of a refusal the record does not hold.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use descant_agents::Agent;
 
@@ -517,10 +517,35 @@ fn team_rules(
     store: &Store,
     team: TeamId,
 ) -> Result<Result<descant_domain::score::Score, TeamFault>, StoreError> {
-    Ok(match store.score_text(team)? {
-        None => Err(TeamFault::ScoreMissing),
-        Some(text) => descant_score::check(&text).map_err(TeamFault::ScoreFails),
-    })
+    let Some(text) = store.score_text(team)? else {
+        return Ok(Err(TeamFault::ScoreMissing));
+    };
+    // The prompts it keeps are what it was founded with.
+    let prompts: BTreeMap<String, String> = match store.team_prompts(team)? {
+        None => BTreeMap::new(),
+        Some(json) => match serde_json::from_str(&json) {
+            Ok(prompts) => prompts,
+            Err(e) => {
+                return Ok(Err(TeamFault::ScoreFails(vec![descant_score::Finding {
+                    line: 1,
+                    column: 1,
+                    message: format!("the prompt files kept with the team are not readable: {e}"),
+                    alternatives: Vec::new(),
+                }])));
+            }
+        },
+    };
+    Ok(descant_score::check_with(&text, &given(&prompts))
+        .map(|checked| checked.score)
+        .map_err(TeamFault::ScoreFails))
+}
+
+/// Prompt texts as [`descant_score::check_with`] takes them.
+fn given(prompts: &BTreeMap<String, String>) -> descant_score::PromptFiles {
+    prompts
+        .iter()
+        .map(|(path, text)| (path.clone(), Ok(text.clone())))
+        .collect()
 }
 
 /// A call within `membership`'s team; `by_human` when the Human made it.
@@ -780,8 +805,17 @@ fn found_team(
     session: Option<SessionId>,
 ) -> Result<Response, StoreError> {
     let invalid = |message: String| Response::fault(Some(id), rpc_error::INVALID_PARAMS, message);
-    let rules = match descant_score::check(&args.score_text) {
-        Ok(rules) => rules,
+    // Only the files the score names are kept; each is checked again here, sizes and lines
+    // included, since a client can send anything.
+    let named = descant_score::prompt_files(&args.score_text);
+    let prompts: BTreeMap<String, String> = args
+        .prompts
+        .iter()
+        .filter(|(path, _)| named.contains(path))
+        .map(|(path, text)| (path.clone(), text.clone()))
+        .collect();
+    let rules = match descant_score::check_with(&args.score_text, &given(&prompts)) {
+        Ok(checked) => checked.score,
         Err(findings) => {
             let listed: Vec<String> = findings.iter().map(ToString::to_string).collect();
             return Ok(invalid(format!(
@@ -803,10 +837,16 @@ fn found_team(
         )));
     }
     let founder = rules.founder();
-    let (_, participant) = store.found_team(
+    let kept = if prompts.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&prompts).expect("a map of strings serializes"))
+    };
+    let (_, participant) = store.found_team_with_prompts(
         &name,
         &args.score,
         &args.score_text,
+        kept.as_deref(),
         founder.as_str(),
         &args.directory,
     )?;

@@ -2,7 +2,7 @@
 //! each makes.
 
 use descant_protocol::tools::{By, FoundParams, Tool, ToolError};
-use descant_protocol::{Call, Credential, Refusal, SessionAgent, SessionCaller};
+use descant_protocol::{Call, Credential, ReadScore, Refusal, SessionAgent, SessionCaller};
 use serde_json::{Value, json};
 
 #[test]
@@ -152,16 +152,25 @@ fn a_sessions_tools_make_their_calls_as_the_session() {
             name: None
         }
     );
-    let found = Tool::found(
-        &by,
-        params,
-        ("lead-peer".into(), "text".into()),
-        "/p".into(),
-    );
+    let read = ReadScore {
+        name: "lead-peer".into(),
+        text: "text".into(),
+        prompts: std::collections::BTreeMap::new(),
+    };
+    let found = Tool::found(&by, params.clone(), read.clone(), "/p".into());
     assert_eq!(
         wire(found),
         json!({"method": "team.found", "params": {"session": session, "score": "lead-peer",
             "score_text": "text", "directory": "/p"}})
+    );
+    let with_prompts = ReadScore {
+        prompts: [("lead.md".to_owned(), "Plan.".to_owned())].into(),
+        ..read
+    };
+    let found = Tool::found(&by, params, with_prompts, "/p".into());
+    assert_eq!(
+        wire(found)["params"]["prompts"],
+        json!({"lead.md": "Plan."})
     );
     assert!(Tool::found_params(json!({"score": "x", "session_id": "other"})).is_err());
     for tool in Tool::ATTENDED {

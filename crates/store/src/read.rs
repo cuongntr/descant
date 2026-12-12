@@ -744,6 +744,17 @@ impl Store {
         first(&self.conn, query, [sql(team.get())?], |row| Ok(row.get(0)?))
     }
 
+    /// The texts of the prompt files a team was founded with, as the JSON text kept with its
+    /// score; `None` for a team founded without any, or no such team.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn team_prompts(&self, team: TeamId) -> Result<Option<String>, StoreError> {
+        let query = "SELECT prompts FROM team WHERE id = ?1";
+        Ok(first(&self.conn, query, [sql(team.get())?], |row| Ok(row.get(0)?))?.flatten())
+    }
+
     /// Every participant of a team, in the order they joined.
     ///
     /// # Errors

@@ -211,6 +211,13 @@
             "null"
           ]
         },
+        "prompts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The texts of the prompt files the score names, by the path its `prompt_file` keys give,\nas the founding client read them (CHG-001, \"Role cards\"); the daemon checks them again.",
+          "type": "object"
+        },
         "score": {
           "description": "The score's name, such as `slp` or a file's name without `.toml`.",
           "type": "string"

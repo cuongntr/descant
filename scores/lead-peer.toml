@@ -7,9 +7,13 @@ founder = "lead"
 max_participants = 8
 
 [roles.lead]
+description = "Splits the request among peers and brings their answers together"
+prompt_file = "cards/lead-peer/lead.md"
 may_message = ["peer"]
 may_start = ["peer"]
 
 [roles.peer]
+description = "Does the part the lead asks for"
+prompt_file = "cards/lead-peer/peer.md"
 max_instances = 4
 may_message = ["lead", "peer"]

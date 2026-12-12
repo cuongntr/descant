@@ -31,8 +31,7 @@ fn a_team_whose_score_no_longer_checks_is_named_with_its_fix() {
             "/",
         )
         .unwrap();
-    let sound = descant_score::shipped("lead-peer").unwrap();
-    store.create_team("sound", "lead-peer", sound, "/").unwrap();
+    common::found_shipped(&mut store, "sound", "lead-peer", "lead");
     drop(store);
 
     let daemon = Daemon::start(&state);
@@ -82,10 +81,7 @@ fn only_the_human_may_ask() {
     // daemon runs, since one that starts takes every worker's credential away.
     let daemon = Daemon::start(&state);
     let mut store = descant_store::Store::open(&state.database()).unwrap();
-    let text = descant_score::shipped("lead-peer").unwrap();
-    let (team, _) = store
-        .found_team("lead-peer", "lead-peer", text, "lead", "/")
-        .unwrap();
+    let (team, _) = common::found_shipped(&mut store, "lead-peer", "lead-peer", "lead");
     let worker = store
         .add_participant(team, "peer", ParticipantKind::Worker)
         .unwrap();
@@ -108,4 +104,21 @@ fn only_the_human_may_ask() {
             "{answer}"
         );
     }
+}
+
+#[test]
+fn a_team_whose_kept_prompts_are_unreadable_is_named_with_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = StateDir::at(dir.path().join("state"));
+    drop(Daemon::start(&state));
+    let mut store = descant_store::Store::open(&state.database()).unwrap();
+    let text = descant_score::shipped("lead-peer").unwrap();
+    store
+        .found_team_with_prompts("bent", "lead-peer", text, Some("{not json"), "lead", "/")
+        .unwrap();
+    drop(store);
+    let daemon = Daemon::start(&state);
+    let mut c = daemon.connect();
+    let health = c.call("health", &json!({"credential": daemon.human_credential()}));
+    assert!(health.to_string().contains("not readable"), "{health}");
 }

@@ -154,8 +154,7 @@ fn seed(
     founder: &'static str,
     workers: &[(&'static str, u32)],
 ) -> Seeded {
-    let text = descant_score::shipped(score).unwrap();
-    let (team, human_id) = db.found_team(name, score, text, founder, "/").unwrap();
+    let (team, human_id) = common::found_shipped(db, name, score, founder);
     let mut callers: BTreeMap<&'static str, Vec<Caller>> = BTreeMap::new();
     callers.entry(founder).or_default().push(Caller {
         id: human_id,
@@ -682,4 +681,64 @@ fn ac_022_kinds_and_replies_are_enforced_from_the_teams_score_and_shown() {
         4,
         "{codes:?}"
     );
+}
+
+#[test]
+fn ac_021_the_daemon_checks_the_cards_again_and_keeps_those_the_score_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = StateDir::at(dir.path().join("state"));
+    let daemon = Daemon::start(&state);
+    let human = daemon.human_credential();
+    let mut c = daemon.connect();
+    let text = descant_score::shipped("lead-peer").unwrap();
+    let found = |prompts: Value, name: &str| {
+        json!({"credential": human, "score": "lead-peer", "score_text": text,
+               "prompts": prompts, "directory": "/", "name": name})
+    };
+    // A card over the limit, which a client could send whatever it checked: refused.
+    let mut big = common::shipped_prompts("lead-peer");
+    big["cards/lead-peer/lead.md"] = json!("x".repeat(descant_score::MAX_CARD + 1));
+    let refused = c.call("team.found", &found(big, "big"));
+    let message = refused["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{refused}"));
+    assert!(message.contains("role `lead`"), "{message}");
+    // A missing one: refused too.
+    let mut missing = common::shipped_prompts("lead-peer");
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("cards/lead-peer/peer.md");
+    let refused = c.call("team.found", &found(missing, "missing"));
+    assert!(refused.get("error").is_some(), "{refused}");
+    // The shipped cards and a file the score does not name: founded, that file not kept.
+    let mut extra = common::shipped_prompts("lead-peer");
+    extra["other.md"] = json!("not named");
+    let founded = c.call("team.found", &found(extra, "crew"));
+    assert_eq!(founded["result"]["team"], "crew", "{founded}");
+    drop(c);
+    drop(daemon);
+
+    let store = Store::open(&state.database()).unwrap();
+    let crew = store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "crew")
+        .unwrap();
+    let kept: Value = serde_json::from_str(&store.team_prompts(crew.id).unwrap().unwrap()).unwrap();
+    assert_eq!(kept, common::shipped_prompts("lead-peer"));
+    assert_eq!(
+        store.teams().unwrap().len(),
+        1,
+        "nothing of the refused teams is kept"
+    );
+    drop(store);
+    // A daemon started again decides the team's calls from its score and its cards.
+    let daemon = Daemon::start(&state);
+    let mut c = daemon.connect();
+    let status = c.call("status", &json!({"credential": daemon.human_credential()}));
+    assert!(status.get("result").is_some(), "{status}");
+    let health = c.call("health", &json!({"credential": daemon.human_credential()}));
+    assert!(!health.to_string().contains("no longer checks"), "{health}");
 }

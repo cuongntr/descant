@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use descant_client::Client;
-use descant_protocol::{FoundArgs, Refusal, StateDir};
+use descant_protocol::{FoundArgs, ReadScore, Refusal, StateDir};
+use descant_score::PromptFiles;
 
 use crate::daemon;
 
@@ -13,8 +14,8 @@ use crate::daemon;
 /// checked here first, so its findings show with the file's name; the daemon checks it again.
 /// Starts the daemon when none runs.
 pub(crate) fn found(state: &StateDir, score: &str, name: Option<String>) -> Result<(), String> {
-    let (score_name, text) = read(score)?;
-    if let Err(findings) = descant_score::check(&text) {
+    let (read, files) = read(score)?;
+    if let Err(findings) = descant_score::check_with(&read.text, &files) {
         crate::print_findings(score, &findings);
         return Err(format!("score `{score}` has {} finding(s)", findings.len()));
     }
@@ -27,10 +28,11 @@ pub(crate) fn found(state: &StateDir, score: &str, name: Option<String>) -> Resu
     // The team's workers run where it is founded.
     let here = std::env::current_dir().map_err(|e| format!("reading this directory: {e}"))?;
     let args = FoundArgs {
-        score: score_name,
-        score_text: text,
+        score: read.name,
+        score_text: read.text,
         directory: here.to_string_lossy().into_owned(),
         name,
+        prompts: read.prompts,
     };
     let founded = client.found(&credential, args).map_err(|e| e.to_string())?;
     println!(
@@ -55,13 +57,16 @@ pub(crate) fn close(state: &StateDir, team: &str) -> Result<(), String> {
 }
 
 /// A shipped score by name, unless a file of that name exists; otherwise a score file, named
-/// by its file name without `.toml`.
-pub(crate) fn read(score: &str) -> Result<(String, String), String> {
+/// by its file name without `.toml`. With it, its prompt files: embedded for a shipped score,
+/// read beside the file otherwise; and each file's text or why it could not be read, for
+/// [`descant_score::check_with`].
+pub(crate) fn read(score: &str) -> Result<(ReadScore, PromptFiles), String> {
     let path = Path::new(score);
     if !path.exists()
         && let Some(text) = descant_score::shipped(score)
     {
-        return Ok((score.to_owned(), text.to_owned()));
+        let files = descant_score::shipped_prompts(score);
+        return Ok((read_score(score.to_owned(), text.to_owned(), &files), files));
     }
     let text = std::fs::read_to_string(path).map_err(|e| {
         let shipped: Vec<&str> = descant_score::SHIPPED.iter().map(|(n, _)| *n).collect();
@@ -75,7 +80,28 @@ pub(crate) fn read(score: &str) -> Result<(String, String), String> {
         .and_then(|stem| stem.to_str())
         .unwrap_or(score)
         .to_owned();
-    Ok((name, text))
+    let files = prompt_files_beside(path, &text);
+    Ok((read_score(name, text, &files), files))
+}
+
+/// The prompt files `text` names, read from the directory of the score file at `path`.
+pub(crate) fn prompt_files_beside(path: &Path, text: &str) -> PromptFiles {
+    let directory = path.parent().unwrap_or(Path::new("."));
+    let names = descant_score::prompt_files(text);
+    descant_client::read_prompt_files(directory, &names, descant_score::MAX_CARD)
+}
+
+/// The score as `team.found` carries it: the texts of the files that could be read.
+fn read_score(name: String, text: String, files: &PromptFiles) -> ReadScore {
+    let prompts = files
+        .iter()
+        .filter_map(|(path, read)| read.as_ref().ok().map(|t| (path.clone(), t.clone())))
+        .collect();
+    ReadScore {
+        name,
+        text,
+        prompts,
+    }
 }
 
 /// What `descant mcp --attended` needs of this binary for the tool `found`: the score read as
@@ -83,11 +109,11 @@ pub(crate) fn read(score: &str) -> Result<(String, String), String> {
 pub(crate) struct Founding;
 
 impl descant_mcp::Founding for Founding {
-    fn read_score(&self, score: &str) -> Result<(String, String), String> {
-        let (name, text) = read(score)?;
+    fn read_score(&self, score: &str) -> Result<ReadScore, String> {
+        let (read, files) = read(score)?;
         // Checked here first, as `descant team found` checks it: a score with findings founds
         // nothing and starts no daemon.
-        if let Err(findings) = descant_score::check(&text) {
+        if let Err(findings) = descant_score::check_with(&read.text, &files) {
             let said: Vec<String> = findings.iter().map(|f| format!("{score}:{f}")).collect();
             return Err(format!(
                 "score `{score}` has {} finding(s):\n{}",
@@ -95,7 +121,7 @@ impl descant_mcp::Founding for Founding {
                 said.join("\n")
             ));
         }
-        Ok((name, text))
+        Ok(read)
     }
 
     fn start_daemon(&self, state: &StateDir) -> Result<(), String> {

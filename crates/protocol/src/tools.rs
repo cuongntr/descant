@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AttendArgs, Authenticated, Call, Credential, FoundArgs, MailKind, MailText, Refusal, SendArgs,
-    SessionCaller, StartArgs, TeamArgs,
+    AttendArgs, Authenticated, Call, Credential, FoundArgs, MailKind, MailText, ReadScore, Refusal,
+    SendArgs, SessionCaller, StartArgs, TeamArgs,
 };
 
 /// The params of the `team` tool: none.
@@ -294,20 +294,16 @@ impl Tool {
         serde_json::from_value(arguments).map_err(|e| format!("the arguments of `found`: {e}"))
     }
 
-    /// The `team.found` call of `found`, as `by`: `score`, read as `score_text`, founded in
+    /// The `team.found` call of `found`, as `by`: `score` as the client read it, founded in
     /// `directory`.
     #[must_use]
-    pub fn found(
-        by: &By,
-        params: FoundParams,
-        (score, score_text): (String, String),
-        directory: String,
-    ) -> Call {
+    pub fn found(by: &By, params: FoundParams, score: ReadScore, directory: String) -> Call {
         Call::TeamFound(by.authenticated(FoundArgs {
-            score,
-            score_text,
+            score: score.name,
+            score_text: score.text,
             directory,
             name: params.name,
+            prompts: score.prompts,
         }))
     }
 }

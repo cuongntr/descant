@@ -11,17 +11,23 @@ max_participants = 8
 max_writers = 3
 
 [roles.lead]
+description = "Plans the work and dispatches it to peers"
+prompt_file = "cards/lead-reviewer/lead.md"
 may_message = ["peer", "reviewer"]
 may_start = ["peer", "reviewer"]
 work = ["create", "dispatch", "answer"]
 
 [roles.peer]
+description = "Does one assignment at a time in a copy of its own"
+prompt_file = "cards/lead-reviewer/peer.md"
 max_instances = 4
 may_message = ["lead", "peer", "reviewer"]
 work = ["write"]
 isolation = "worktree"
 
 [roles.reviewer]
+description = "Verifies each candidate and accepts, sends back or abandons it"
+prompt_file = "cards/lead-reviewer/reviewer.md"
 max_instances = 1
 may_message = ["lead", "peer"]
 work = ["verify", "decide"]
