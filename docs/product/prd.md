@@ -294,6 +294,17 @@ Priority: **P1** is required for the phase that owns the requirement; **P2** may
 | REQ-033 | A Paseo surface shows the teams and offers the Human's actions. Paseo is not required for anything else. | P2 | "Observe from another surface" passes; stopping Paseo leaves the team running and its state unchanged. |
 | REQ-034 | A team's assignment history can be exported for review, with verification output excluded unless asked for and known secret forms masked. | P2 | The export of a finished team contains every transition and decision and no credential in a recognised form. |
 
+### Proposed
+
+Draft, from [FEAT-004/CHG-001](../features/FEAT-004-accountable-work/changes/CHG-001-role-cards-mail-kinds-failed-turns.md):
+not in force and not a basis for work until the owner moves each row into its table above.
+
+| ID | Requirement | Priority | Acceptance Criteria |
+|---|---|---|---|
+| REQ-045 | A score may give each role a one-line description and a prompt, and every role a common prompt. Each participant receives its role's card, with Descant's text about its team, added to its coding agent's own instructions and never replacing them. A card is advice: it grants nothing and Descant enforces the score whatever it says. | P1 | A worker of each coding agent follows a distinctive instruction of its role's prompt; an attended session receives its card; a card telling a role to message a role its routes forbid changes no refusal. |
+| REQ-046 | A mail may carry a kind (`task`, `handback`, `rework`, `ask`, `note`) and the mail it replies to; both are recorded and shown wherever the mail is shown. In a team with work rules, the kinds that announce work come only from work transitions. | P1 | A mail's kind and reply are shown in the recipient's batch and every view of it; a plain send of kind `handback` in a team with work rules is refused with a reason code; a reply naming a mail its sender neither sent nor received is refused. |
+| REQ-047 | When a worker's turns fail twice in a row, as its coding agent reports them, Descant stops offering it mail and tells the participant that started it, and the dispatcher of any assignment it holds, which worker, which work and what error. Mail is offered again only when someone with the right asks for a retry; nothing is acknowledged meanwhile. | P1 | A worker whose provider cannot be reached is held after its second failed turn, its starter gets one report, and its mail stays unacknowledged until a retry offers it again. |
+
 ### Fault matrix
 
 The faults that G-003, G-006, REQ-024 and REQ-037 are proved against. This list is the one

@@ -36,4 +36,6 @@ decision changes; git keeps the old one.
 
 Awaiting the owner. Work must not rely on these.
 
-None.
+| ID | Decision | Reason | Detail |
+|---|---|---|---|
+| D-015 | A participant's role card is added to its coding agent's own instructions, never replacing them: Claude Code's and pi's `--append-system-prompt` and Codex's `developerInstructions` for workers; for attended sessions, Descant's tool results and, where the agent shows them to its model, the MCP server's instructions | the agent keeps its own guidance on its tools; a card in the instructions stays in force for the whole conversation, unlike a first mail | [FEAT-004/CHG-001](features/FEAT-004-accountable-work/changes/CHG-001-role-cards-mail-kinds-failed-turns.md) |
