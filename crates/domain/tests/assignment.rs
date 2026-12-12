@@ -636,6 +636,13 @@ fn acceptance_names_the_latest_and_needs_an_override_for_what_the_design_lists()
         passed: true,
     };
     let t = assignment::decide(team, &actor(REVIEWER), &a, accept(Some(1), None), &passed).unwrap();
+    let needless = accept(Some(1), Some(reason()));
+    let t2 = assignment::decide(team, &actor(LEAD), &a, needless, &passed).unwrap();
+    assert!(
+        !t2.event.details().contains("override"),
+        "{}",
+        t2.event.details()
+    );
     assert!(t.event.details().contains(r#""verified":true"#));
 }
 

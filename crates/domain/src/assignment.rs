@@ -1349,9 +1349,10 @@ pub fn decide(
                 causes.push(OverrideCause::Unverified);
             }
             let overridden = match (causes.is_empty(), override_reason) {
-                (true, None) => None,
+                // An override where nothing needs one overrides nothing, and is not recorded.
+                (true, _) => None,
                 (false, None) => return Err(WorkRefusal::OverrideNeeded(causes)),
-                (_, Some(reason)) => Some((causes, reason)),
+                (false, Some(reason)) => Some((causes, reason)),
             };
             let event = Event::Accepted {
                 candidate,
