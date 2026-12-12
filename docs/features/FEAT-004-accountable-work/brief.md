@@ -1,15 +1,17 @@
 ---
 type: brief
-status: draft
+status: active
 owner: Repository owner
 summary: Phase 2 - a score's work rules let a coordinator delegate typed assignments that are handed back as commits, verified by Descant and accepted, with writers in parallel under scoped leases.
 feature: FEAT-004
-review: PASS WITH FIXES by a Claude Opus 5.5 sub-agent at 26596ad (round 2), fixes applied
+review: PASS WITH FIXES by a Claude Opus 5.5 sub-agent at 26596ad (round 2), fixes applied; accepted by the owner on 2026-12-12
 ---
 
 # FEAT-004 — Accountable work
 
-## Decisions needed from the owner
+## Decisions
+
+Decided by the owner on 2026-12-12, each as recommended below.
 
 1. **Where the repository's verification is named.** REQ-018 has Descant run "the repository's
    named verification" against a candidate. The definition can come from:

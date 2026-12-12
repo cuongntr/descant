@@ -57,7 +57,7 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Candidate | The immutable commit a writer hands back |  |
 | Verification | The repository's own named check, run by Descant against a candidate | gate, check gate |
 | Acceptance | The explicit, recorded decision that a candidate is accepted; it changes nothing in the repository |  |
-| Override | A reasoned, recorded permission to accept a candidate that changed a path another writer holds or changed |  |
+| Override | A reasoned, recorded permission to accept a candidate despite a contested path, one another writer holds or changed, or a missing verification the score requires |  |
 | Lease | The right to write within a declared scope of one repository | lock |
 | Scope | The paths a lease allows its holder to change |  |
 | Isolation level | What separates a worker from the rest of the machine: `none`, `worktree`, `sandbox` | containment (for `none` and `worktree`) |
