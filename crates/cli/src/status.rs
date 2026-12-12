@@ -102,6 +102,12 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
                 who(m.from),
                 who(m.to)
             );
+            if let Some(kind) = m.kind {
+                let _ = write!(out, ", {}", kind.name());
+            }
+            if let Some(reply_to) = m.reply_to {
+                let _ = write!(out, ", reply to mail {reply_to}");
+            }
             if m.redelivered {
                 out.push_str(", redelivered");
             }
@@ -144,7 +150,7 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
 
 #[cfg(test)]
 mod tests {
-    use descant_protocol::{MailStatus, ParticipantStatus, RefusalEntry, WaitingEntry};
+    use descant_protocol::{MailKind, MailStatus, ParticipantStatus, RefusalEntry, WaitingEntry};
 
     use super::*;
 
@@ -179,6 +185,8 @@ mod tests {
                 to: 2,
                 state: MailState::Recorded,
                 redelivered: true,
+                kind: Some(MailKind::Note),
+                reply_to: Some(5),
             }],
             refusals: vec![RefusalEntry {
                 participant: Some(2),
@@ -215,7 +223,7 @@ mod tests {
             "team council (score council)",
             "    1 chair: the Human",
             "    2 member: pi, stopped, isolation none, started by 1 (the Human)",
-            "    mail 7: 1 (the Human) -> 2 (member), recorded, redelivered",
+            "    mail 7: 1 (the Human) -> 2 (member), recorded, note, reply to mail 5, redelivered",
             "    mail 7: its recipient is stopped; acting: 1 (the Human)",
             "    10s ago 2 (member): route_not_allowed: send:",
             "team old (score slp): closed",

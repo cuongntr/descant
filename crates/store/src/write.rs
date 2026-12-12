@@ -23,7 +23,7 @@
 
 use descant_domain::batch::{Batch, MailChange, MailRow, Refused, TurnChange, TurnRow};
 use descant_domain::ids::{MailId, ParticipantId, ParticipantKind};
-use descant_domain::mail::MailState;
+use descant_domain::mail::{MailKind, MailState};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::codec::{self, sql};
@@ -198,6 +198,9 @@ fn write_mail(conn: &Connection, change: &MailChange) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// The id, recipient, body, kind and reply of a mail sent before with the same client id.
+type Earlier = (i64, i64, String, Option<String>, Option<i64>);
+
 pub(crate) fn send(conn: &Connection, new: &NewMail) -> Result<Sent, StoreError> {
     for p in [new.sender, new.recipient] {
         match read::participant_of(conn, p)? {
@@ -206,27 +209,57 @@ pub(crate) fn send(conn: &Connection, new: &NewMail) -> Result<Sent, StoreError>
         }
     }
     let sender = sql(new.sender.get())?;
-    let earlier: Option<(i64, i64, String)> = conn
+    let kind = new.label.kind.map(MailKind::name);
+    // An id no row can have is a missing mail, refused like any other (CHG-001, decision 3).
+    let reply_to = match new.label.reply_to {
+        Some(m) => Some(i64::try_from(m.get()).map_err(|_| StoreError::UnknownMail(m))?),
+        None => None,
+    };
+    let earlier: Option<Earlier> = conn
         .prepare_cached(
-            "SELECT id, recipient, body FROM mail WHERE sender = ?1 AND client_id = ?2",
+            "SELECT id, recipient, body, kind, reply_to FROM mail
+             WHERE sender = ?1 AND client_id = ?2",
         )?
         .query_row((sender, new.client_id.as_str()), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })
         .optional()?;
-    if let Some((id, recipient, body)) = earlier {
+    if let Some((id, recipient, body, was_kind, was_reply)) = earlier {
         let id = MailId::new(codec::id(id)?);
-        let same = recipient == sql(new.recipient.get())? && body == new.body.as_str();
+        let same = recipient == sql(new.recipient.get())?
+            && body == new.body.as_str()
+            && was_kind.as_deref() == kind
+            && was_reply == reply_to;
         return if same {
             Ok(Sent::Repeated(id))
         } else {
             Err(StoreError::ClientIdReused(id))
         };
     }
+    if let Some(replied) = new.label.reply_to {
+        // Only a mail of this team that the sender sent or received; a missing one and one it
+        // may not see are refused alike, so the refusal tells nothing of other mail.
+        let visible: Option<i64> = conn
+            .prepare_cached(
+                "SELECT id FROM mail WHERE id = ?1 AND team = ?2 AND (sender = ?3 OR recipient = ?3)",
+            )?
+            .query_row((sql(replied.get())?, sql(new.team.get())?, sender), |row| row.get(0))
+            .optional()?;
+        if visible.is_none() {
+            return Err(StoreError::UnknownMail(replied));
+        }
+    }
     let (state, turn, redelivered) = codec::mail_to_sql(MailRow::recorded(new.recipient))?;
     conn.prepare_cached(
-        "INSERT INTO mail (team, sender, recipient, client_id, body, state, turn, redelivered)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO mail (team, sender, recipient, client_id, body, state, turn, redelivered,
+                           kind, reply_to)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
     .execute((
         sql(new.team.get())?,
@@ -237,6 +270,8 @@ pub(crate) fn send(conn: &Connection, new: &NewMail) -> Result<Sent, StoreError>
         state,
         turn,
         redelivered,
+        kind,
+        reply_to,
     ))?;
     Ok(Sent::Recorded(MailId::new(codec::id(
         conn.last_insert_rowid(),

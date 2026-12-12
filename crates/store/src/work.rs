@@ -898,11 +898,13 @@ fn notices(
             .or(w.actor)
             .ok_or_else(|| StoreError::Stale("a notice is sent by a participant".into()))?;
         let body = t.event.notice(assignment, event, w.actor);
+        let kind = t.event.notice_kind().name();
+        let reply_to = replied_notice(tx, assignment, t.replies_to, w.actor)?;
         for recipient in &t.notices {
             tx.prepare_cached(
                 "INSERT INTO mail (team, sender, recipient, client_id, body, state, turn,
-                                   redelivered, event)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'recorded', NULL, 0, ?6)",
+                                   redelivered, event, kind, reply_to)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'recorded', NULL, 0, ?6, ?7, ?8)",
             )?
             .execute((
                 sql(w.team.get())?,
@@ -911,11 +913,36 @@ fn notices(
                 descant_domain::assignment::notice_client_id(event, *recipient),
                 body.as_str(),
                 sql(event.get())?,
+                kind,
+                reply_to,
             ))?;
             crash_point("notice");
         }
     }
     Ok(())
+}
+
+/// The notice a transition's notices reply to (CHG-001): the latest notice of the assignment's
+/// last event of kind `replies_to` that the actor received; none without one.
+fn replied_notice(
+    tx: &Connection,
+    assignment: AssignmentId,
+    replies_to: Option<&str>,
+    actor: Option<ParticipantId>,
+) -> Result<Option<i64>, StoreError> {
+    let (Some(kind), Some(actor)) = (replies_to, actor) else {
+        return Ok(None);
+    };
+    Ok(tx
+        .prepare_cached(
+            "SELECT m.id FROM mail m JOIN assignment_event e ON e.id = m.event
+             WHERE e.assignment = ?1 AND e.kind = ?2 AND m.recipient = ?3
+             ORDER BY e.id DESC LIMIT 1",
+        )?
+        .query_row((sql(assignment.get())?, kind, sql(actor.get())?), |row| {
+            row.get(0)
+        })
+        .optional()?)
 }
 
 /// Kills the process at a named point of a transaction, for the crash tests (AC-003); only in a

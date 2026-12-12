@@ -501,3 +501,185 @@ fn the_team_limit_counts_every_participant() {
         "{answer}"
     );
 }
+
+/// A score with work rules, shipped in no release: a lead that coordinates, peers that write.
+const WORK_SCORE: &str = r#"descant_score = 1
+founder = "lead"
+
+[roles.lead]
+may_message = ["peer"]
+may_start = ["peer"]
+work = ["create", "dispatch", "answer", "decide"]
+
+[roles.peer]
+may_message = ["lead", "peer"]
+work = ["write"]
+isolation = "worktree"
+"#;
+
+#[test]
+fn ac_022_kinds_and_replies_are_enforced_from_the_teams_score_and_shown() {
+    assert!(descant_score::check(WORK_SCORE).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    let state = StateDir::at(dir.path().join("state"));
+    let daemon = Daemon::start(&state);
+    let human = daemon.human_credential();
+    let mut store = Store::open(&state.database()).unwrap();
+    let talk = seed(
+        &mut store,
+        &human,
+        "talk",
+        "lead-peer",
+        "lead",
+        &[("peer", 2)],
+    );
+    let (work, work_human) = store
+        .found_team("work", "work", WORK_SCORE, "lead", "/")
+        .unwrap();
+    let work_peer = store
+        .add_participant(work, "peer", ParticipantKind::Worker)
+        .unwrap();
+    store
+        .set_credential_hash(work_peer, &hash("work-peer"))
+        .unwrap();
+    drop(store);
+    let worker = Caller {
+        id: work_peer,
+        credential: "work-peer".into(),
+        team: None,
+    };
+    let _ = work_human;
+    let mut c = daemon.connect();
+    let lead = &talk.callers["lead"][0];
+    let peer = &talk.callers["peer"][0];
+    let other_peer = &talk.callers["peer"][1];
+    let mail = |to: &str, client: &str, kind: Option<&str>, reply_to: Option<u64>| {
+        let mut args = json!({"to": to, "client_id": client, "body": "x"});
+        if let Some(kind) = kind {
+            args["kind"] = json!(kind);
+        }
+        if let Some(reply_to) = reply_to {
+            args["reply_to"] = json!(reply_to);
+        }
+        args
+    };
+
+    // Kinds: in a conversation-only team every kind but `alert` is a label; with work rules,
+    // the kinds of work notices are reserved too.
+    for (kind, in_talk, in_work) in [
+        ("task", "ok", "kind_reserved"),
+        ("handback", "ok", "kind_reserved"),
+        ("rework", "ok", "kind_reserved"),
+        ("ask", "ok", "ok"),
+        ("note", "ok", "ok"),
+        ("alert", "kind_reserved", "kind_reserved"),
+    ] {
+        let client = format!("k-{kind}");
+        let talked = c.call(
+            "send",
+            &peer.params(mail("lead", &client, Some(kind), None)),
+        );
+        assert_eq!(outcome(&talked), in_talk, "{kind}: {talked}");
+        let with_rules = c.call(
+            "send",
+            &worker.params(mail("lead", &client, Some(kind), None)),
+        );
+        assert_eq!(outcome(&with_rules), in_work, "{kind}: {with_rules}");
+    }
+    let unknown = c.call(
+        "send",
+        &peer.params(mail("lead", "k-x", Some("memo"), None)),
+    );
+    assert!(unknown.get("error").is_some(), "{unknown}");
+
+    // Replies: to a mail the sender received, yes; to a missing one, another team's, or one
+    // between others, `unknown_mail` alike.
+    let given = c.call(
+        "send",
+        &lead.params(mail(&peer.id.get().to_string(), "g", None, None)),
+    );
+    let given = given["result"]["mail"].as_u64().unwrap();
+    let between = c.call(
+        "send",
+        &other_peer.params(mail("lead", "b", Some("note"), None)),
+    );
+    let between = between["result"]["mail"].as_u64().unwrap();
+    let elsewhere = c.call("send", &worker.params(mail("lead", "e", None, None)));
+    let elsewhere = elsewhere["result"]["mail"].as_u64().unwrap();
+    for (named, expected) in [
+        (given, "ok"),
+        (between, "unknown_mail"),
+        (elsewhere, "unknown_mail"),
+        (elsewhere + 1000, "unknown_mail"),
+    ] {
+        let client = format!("r-{named}");
+        let answer = c.call(
+            "send",
+            &peer.params(mail("lead", &client, Some("ask"), Some(named))),
+        );
+        assert_eq!(outcome(&answer), expected, "reply to {named}: {answer}");
+        if expected != "ok" {
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("mail {named} is not one")),
+                "{message}"
+            );
+        }
+    }
+    // The same client id with another kind is another mail.
+    let changed = c.call(
+        "send",
+        &peer.params(mail(
+            "lead",
+            &format!("r-{given}"),
+            Some("note"),
+            Some(given),
+        )),
+    );
+    assert_eq!(outcome(&changed), "client_id_reused");
+
+    // Shown in `inbox` and `status`, left out when unset.
+    let inbox = c.call("inbox", &json!({"credential": human}));
+    let mails = inbox["result"]["mails"].as_array().unwrap();
+    let replied = mails
+        .iter()
+        .find(|m| m.get("reply_to").is_some())
+        .unwrap_or_else(|| panic!("{inbox}"));
+    assert_eq!(replied["kind"], "ask");
+    assert_eq!(replied["reply_to"], given);
+    let plain = mails
+        .iter()
+        .find(|m| m["team"] == "work" && m.get("kind").is_none())
+        .unwrap_or_else(|| panic!("{inbox}"));
+    assert!(plain.get("reply_to").is_none(), "{plain}");
+    let status = c.call("status", &json!({"credential": human}));
+    let shown = status["result"]["teams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "talk")
+        .unwrap()["mail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m.get("reply_to").is_some())
+        .unwrap_or_else(|| panic!("{status}"))
+        .clone();
+    assert_eq!(
+        (&shown["kind"], &shown["reply_to"]),
+        (&json!("ask"), &json!(given))
+    );
+    drop(c);
+    drop(daemon);
+
+    let store = Store::open(&state.database()).unwrap();
+    let codes: Vec<String> = refusals(&store, work)
+        .iter()
+        .map(|d| d.split(':').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        codes.iter().filter(|c| *c == "kind_reserved").count(),
+        4,
+        "{codes:?}"
+    );
+}

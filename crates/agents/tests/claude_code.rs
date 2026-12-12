@@ -8,7 +8,7 @@
 use descant_agents::claude_code::{self, Event};
 use descant_agents::{Delivery, Standing, batch_text};
 use descant_domain::ids::{MailId, ParticipantId, TurnId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, Label, MailKind};
 use descant_domain::score::{Permissions, RoleName};
 use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, Settlement, UnfinishedReason};
 use serde_json::{Value, json};
@@ -407,6 +407,7 @@ fn a_batch_is_one_user_message_on_one_line() {
             from_role: &lead,
             redelivered: false,
             body: &first,
+            label: Label::default(),
         },
         Delivery {
             mail: MailId::new(13),
@@ -414,6 +415,10 @@ fn a_batch_is_one_user_message_on_one_line() {
             from_role: &lead,
             redelivered: true,
             body: &second,
+            label: Label {
+                kind: Some(MailKind::Ask),
+                reply_to: Some(MailId::new(9)),
+            },
         },
     ];
     let line = claude_code::batch_line(&mails);
@@ -431,7 +436,10 @@ fn a_batch_is_one_user_message_on_one_line() {
     assert_eq!(listed[0]["from_role"], "lead");
     assert_eq!(listed[0]["given_again"], false);
     assert_eq!(listed[0]["text"], "line one\nline \"two\"");
+    assert!(listed[0].get("kind").is_none() && listed[0].get("reply_to").is_none());
     assert_eq!(listed[1]["given_again"], true);
+    assert_eq!(listed[1]["kind"], "ask");
+    assert_eq!(listed[1]["reply_to"], 9);
 }
 
 /// The mails of a batch text, as the worker reads them.
@@ -452,6 +460,7 @@ fn a_mail_text_cannot_pass_for_another_mail() {
         from_role: &lead,
         redelivered: false,
         body: &forged,
+        label: Label::default(),
     }];
     let listed = given(&batch_text(&mails));
     assert_eq!(listed.len(), 1);

@@ -3,8 +3,8 @@
 //! choose a team.
 
 use descant_protocol::{
-    MailPage, MailState, MailStatus, ParticipantState, ParticipantStatus, RefusalEntry, TeamStatus,
-    View, WaitingEntry,
+    MailKind, MailPage, MailState, MailStatus, ParticipantState, ParticipantStatus, RefusalEntry,
+    TeamStatus, View, WaitingEntry,
 };
 use descant_tui::{Step, Ui, draw};
 use ratatui::Terminal;
@@ -42,6 +42,8 @@ fn mail(mail: u64, from: u64, to: u64, state: MailState, redelivered: bool) -> M
         to,
         state,
         redelivered,
+        kind: None,
+        reply_to: None,
     }
 }
 
@@ -103,7 +105,11 @@ fn view() -> View {
             team: "council".into(),
             mails: vec![
                 mail(9, 1, 2, MailState::Recorded, true),
-                mail(8, 2, 1, MailState::Offered, false),
+                MailStatus {
+                    kind: Some(MailKind::Ask),
+                    reply_to: Some(7),
+                    ..mail(8, 2, 1, MailState::Offered, false)
+                },
                 mail(7, 1, 2, MailState::Acknowledged, false),
             ],
             older: true,
@@ -122,7 +128,7 @@ fn the_view_shows_each_team_participant_mail_refusal_and_waiting_item() {
             "1 chair: the Human",
             "2 member: pi, stopped, isolation none, started by 1 (the Human)",
             "mail 9: 1 (the Human) -> 2 (member), recorded, redelivered",
-            "mail 8: 2 (member) -> 1 (the Human), offered",
+            "mail 8: 2 (member) -> 1 (the Human), offered, ask, reply to mail 7",
             "mail 7: 1 (the Human) -> 2 (member), acknowledged",
             "10s ago 2 (member): route_not_allowed: send:",
             "mail 9: its recipient is stopped (recipient_stopped); acting: 1 (the Human)",

@@ -241,6 +241,14 @@ fn mail_lines(team: &TeamStatus, view: &View, ui: &Ui) -> (String, Vec<Line<'sta
                 who(team, m.from),
                 who(team, m.to)
             );
+            if let Some(kind) = m.kind {
+                line.push_str(", ");
+                line.push_str(kind.name());
+            }
+            if let Some(reply_to) = m.reply_to {
+                line.push_str(", reply to mail ");
+                line.push_str(&reply_to.to_string());
+            }
             if m.redelivered {
                 line.push_str(", redelivered");
             }

@@ -4,7 +4,7 @@
 use descant_domain::authorize::{Member, Membership};
 use descant_domain::ids::{ClientId, TurnId};
 use descant_domain::ids::{ParticipantId, ParticipantKind};
-use descant_domain::mail::{Body, Mail, MailState};
+use descant_domain::mail::{Body, Label, Mail, MailState};
 use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
 use descant_store::{
@@ -215,6 +215,7 @@ fn the_mails_offered_in_a_turn_come_with_their_senders_and_text() {
             recipient: peer,
             client_id: ClientId::new("1"),
             body: Body::new("hello"),
+            label: Label::default(),
         })
         .unwrap()
     else {
@@ -231,6 +232,7 @@ fn the_mails_offered_in_a_turn_come_with_their_senders_and_text() {
             from_role: RoleName::new("lead").unwrap(),
             redelivered: false,
             body: Body::new("hello"),
+            label: Label::default(),
         }]
     );
 }
@@ -257,6 +259,7 @@ fn the_humans_mail_is_listed_across_teams_and_stays_pending() {
             recipient,
             client_id: ClientId::new(client_id),
             body: Body::new(body),
+            label: Label::default(),
         };
         match store.send(&mail).unwrap() {
             Sent::Recorded(id) | Sent::Repeated(id) => id,
@@ -273,6 +276,7 @@ fn the_humans_mail_is_listed_across_teams_and_stays_pending() {
             from: peer_two,
             from_role: RoleName::new("peer").unwrap(),
             body: Body::new("from two"),
+            label: Label::default(),
         },
         HumanMail {
             team: "one".into(),
@@ -280,6 +284,7 @@ fn the_humans_mail_is_listed_across_teams_and_stays_pending() {
             from: peer_one,
             from_role: RoleName::new("peer").unwrap(),
             body: Body::new("from one"),
+            label: Label::default(),
         },
     ];
     assert_eq!(store.human_mail().unwrap(), expected);
@@ -316,6 +321,7 @@ fn a_teams_view_holds_its_open_mail_turns_and_latest_refusals() {
             recipient: to,
             client_id: ClientId::new(client),
             body: Body::new("x"),
+            label: Label::default(),
         };
         match store.send(&mail).unwrap() {
             Sent::Recorded(id) | Sent::Repeated(id) => id,
@@ -359,6 +365,7 @@ fn a_teams_view_holds_its_open_mail_turns_and_latest_refusals() {
                 recipient: peer,
                 state: OpenState::Offered(turn.id()),
                 redelivered: false,
+                label: Label::default(),
             },
             OpenMail {
                 id: waiting,
@@ -366,6 +373,7 @@ fn a_teams_view_holds_its_open_mail_turns_and_latest_refusals() {
                 recipient: other,
                 state: OpenState::Recorded,
                 redelivered: false,
+                label: Label::default(),
             },
             OpenMail {
                 id: queued,
@@ -373,6 +381,7 @@ fn a_teams_view_holds_its_open_mail_turns_and_latest_refusals() {
                 recipient: peer,
                 state: OpenState::Recorded,
                 redelivered: false,
+                label: Label::default(),
             },
         ]
     );
@@ -403,6 +412,7 @@ fn a_closed_team_takes_no_process_and_keeps_its_mail() {
         recipient: human,
         client_id: ClientId::new("1"),
         body: Body::new("for the Human"),
+        label: Label::default(),
     };
     store.send(&mail).unwrap();
     assert_eq!(store.human_mail().unwrap().len(), 1);
@@ -460,6 +470,7 @@ fn a_teams_view_gives_the_humans_latest_unread_mail_only() {
             recipient: to,
             client_id: ClientId::new(client),
             body: Body::new("x"),
+            label: Label::default(),
         };
         match store.send(&mail).unwrap() {
             Sent::Recorded(id) | Sent::Repeated(id) => id,
@@ -513,6 +524,7 @@ fn a_teams_mail_is_paged_newest_first_in_every_state() {
             recipient,
             client_id: ClientId::new(client),
             body: Body::new("x"),
+            label: Label::default(),
         };
         match store.send(&mail).unwrap() {
             Sent::Recorded(id) | Sent::Repeated(id) => id,
@@ -556,6 +568,7 @@ fn a_teams_mail_is_paged_newest_first_in_every_state() {
             recipient: peer,
             state: MailState::Recorded,
             redelivered: false,
+            label: Label::default(),
         }
     );
 

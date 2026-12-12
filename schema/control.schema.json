@@ -288,6 +288,26 @@
           ],
           "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
         },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the mail is; a mail without one is shown without one."
+        },
+        "reply_to": {
+          "description": "The mail this one answers: one the sender sent or received in the team.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "session": {
           "anyOf": [
             {
@@ -913,11 +933,31 @@
           "description": "The sender's role.",
           "type": "string"
         },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the mail is, if it says."
+        },
         "mail": {
           "description": "The mail's id.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "reply_to": {
+          "description": "The mail it answers, if any.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "team": {
           "description": "The team it was sent in.",
@@ -969,6 +1009,41 @@
         {
           "const": "2.0",
           "description": "JSON-RPC 2.0.",
+          "type": "string"
+        }
+      ]
+    },
+    "MailKind": {
+      "description": "What a mail is (CHG-001, decision 3). In a team with work rules, `task`, `handback` and\n`rework` come only from the work tools; `alert` only from Descant.",
+      "oneOf": [
+        {
+          "const": "task",
+          "description": "Work given to the recipient.",
+          "type": "string"
+        },
+        {
+          "const": "handback",
+          "description": "Work handed back.",
+          "type": "string"
+        },
+        {
+          "const": "rework",
+          "description": "Work sent back to be done again.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "A question.",
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "Anything else.",
+          "type": "string"
+        },
+        {
+          "const": "alert",
+          "description": "Descant's own report, such as a held worker's.",
           "type": "string"
         }
       ]
@@ -1028,6 +1103,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the mail is, if it says."
+        },
         "mail": {
           "description": "The mail's id.",
           "format": "uint64",
@@ -1037,6 +1123,15 @@
         "redelivered": {
           "description": "It was offered before in a turn that did not complete.",
           "type": "boolean"
+        },
+        "reply_to": {
+          "description": "The mail it answers, if any.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "state": {
           "$ref": "#/$defs/MailState",
@@ -1229,6 +1324,16 @@
         {
           "const": "client_id_reused",
           "description": "The client identifier was used before for another mail.",
+          "type": "string"
+        },
+        {
+          "const": "kind_reserved",
+          "description": "The mail's kind is not one the sender may give it.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_mail",
+          "description": "The mail named is not one the caller sent or received in the team.",
           "type": "string"
         }
       ]
@@ -1680,6 +1785,26 @@
         "client_id": {
           "description": "A new identifier of your own for this mail, such as a few random words. Give the same\none again only to retry this mail, which is then recorded once.",
           "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the mail is: `ask` for a question, `note` for anything else. In a team with work\nrules, `task`, `handback` and `rework` come only from the work tools; `alert` is\nDescant's own and always refused."
+        },
+        "reply_to": {
+          "description": "The id of the mail this one answers: one you sent or were given in this team.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "to": {
           "description": "The recipient: a participant id, such as the `from` of a mail you were given, or a role\nname that one participant holds.",
@@ -2248,7 +2373,7 @@
       }
     },
     "send": {
-      "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id. The team's score decides whom you may message; a refusal says why, with a stable code.",
+      "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id; name its `mail` id in `reply_to`. The team's score decides whom you may message; a refusal says why, with a stable code.",
       "method": "send",
       "params": {
         "$ref": "#/$defs/SendParams"
@@ -2269,7 +2394,7 @@
       }
     }
   },
-  "x-protocol": 4,
+  "x-protocol": 5,
   "x-results": {
     "daemon.status": {
       "$ref": "#/$defs/DaemonStatus"
@@ -2337,7 +2462,7 @@
   },
   "x-tools": {
     "send": {
-      "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id. The team's score decides whom you may message; a refusal says why, with a stable code.",
+      "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id; name its `mail` id in `reply_to`. The team's score decides whom you may message; a refusal says why, with a stable code.",
       "method": "send",
       "params": {
         "$ref": "#/$defs/SendParams"

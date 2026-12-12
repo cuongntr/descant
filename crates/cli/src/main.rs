@@ -10,8 +10,8 @@ mod team;
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use descant_protocol::{MailText, SendArgs, StartArgs, StateDir, StopArgs};
+use clap::{Parser, Subcommand, ValueEnum};
+use descant_protocol::{MailKind, MailText, SendArgs, StartArgs, StateDir, StopArgs};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -139,9 +139,38 @@ enum Command {
         /// Your identifier for this mail, so that sending it again records it once.
         #[arg(long)]
         client_id: String,
+        /// What the mail is; in a team with work rules, `task`, `handback` and `rework` come
+        /// only from the work commands.
+        #[arg(long, value_enum)]
+        kind: Option<KindArg>,
+        /// The id of the mail this one answers: one you sent or received in the team.
+        #[arg(long)]
+        reply_to: Option<u64>,
         /// The mail's text.
         body: String,
     },
+}
+
+/// A mail kind as `send --kind` takes it; `alert` is Descant's own and not offered.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum KindArg {
+    Task,
+    Handback,
+    Rework,
+    Ask,
+    Note,
+}
+
+impl From<KindArg> for MailKind {
+    fn from(kind: KindArg) -> Self {
+        match kind {
+            KindArg::Task => Self::Task,
+            KindArg::Handback => Self::Handback,
+            KindArg::Rework => Self::Rework,
+            KindArg::Ask => Self::Ask,
+            KindArg::Note => Self::Note,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -296,23 +325,7 @@ fn run(command: Command) -> Result<(), String> {
         Command::Mcp { .. } => {
             descant_mcp::run_attended(state, &team::Founding).map_err(|e| e.to_string())
         }
-        Command::Inbox => {
-            let (mut client, credential) = daemon::as_human(&state)?;
-            let inbox = client.inbox(&credential).map_err(|e| e.to_string())?;
-            if inbox.mails.is_empty() {
-                println!("no mail");
-            }
-            for mail in inbox.mails {
-                println!(
-                    "mail {} in team {}, from participant {} ({}):",
-                    mail.mail, mail.team, mail.from, mail.from_role
-                );
-                for line in mail.body.as_str().lines() {
-                    println!("  {line}");
-                }
-            }
-            Ok(())
-        }
+        Command::Inbox => inbox(&state),
         Command::Team {
             action: TeamAction::Found { score, name },
         } => team::found(&state, &score, name),
@@ -349,6 +362,8 @@ fn run(command: Command) -> Result<(), String> {
             team,
             to,
             client_id,
+            kind,
+            reply_to,
             body,
         } => {
             let (mut client, credential) = daemon::as_human(&state)?;
@@ -357,6 +372,8 @@ fn run(command: Command) -> Result<(), String> {
                 to,
                 client_id,
                 body: MailText::new(body),
+                kind: kind.map(Into::into),
+                reply_to,
             };
             let sent = client.send(&credential, args).map_err(|e| e.to_string())?;
             if sent.repeated {
@@ -367,6 +384,32 @@ fn run(command: Command) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// `descant inbox`: the Human's mail, oldest first, each with its kind and reply when it has them.
+fn inbox(state: &StateDir) -> Result<(), String> {
+    let (mut client, credential) = daemon::as_human(state)?;
+    let inbox = client.inbox(&credential).map_err(|e| e.to_string())?;
+    if inbox.mails.is_empty() {
+        println!("no mail");
+    }
+    for mail in inbox.mails {
+        let kind = mail.kind.map(|k| format!(", {}", k.name()));
+        let reply = mail.reply_to.map(|r| format!(", reply to mail {r}"));
+        println!(
+            "mail {} in team {}, from participant {} ({}){}{}:",
+            mail.mail,
+            mail.team,
+            mail.from,
+            mail.from_role,
+            kind.unwrap_or_default(),
+            reply.unwrap_or_default()
+        );
+        for line in mail.body.as_str().lines() {
+            println!("  {line}");
+        }
+    }
+    Ok(())
 }
 
 /// Runs the terminal view. Its output must be a terminal, checked before the daemon is asked

@@ -12,7 +12,7 @@ use descant_domain::authorize::{
     self, Action, Allowed, Membership, Principal, Refusal, SessionAction, TeamAction,
 };
 use descant_domain::ids::{ClientId, MailId, ParticipantId, SessionId, TeamId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, Label};
 use descant_domain::score::{Isolation, Permissions, RoleName, Score};
 use descant_domain::team;
 use descant_domain::waiting::Attending;
@@ -324,6 +324,8 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
                     mail: mail.mail.get(),
                     from: mail.from.get(),
                     from_role: mail.from_role.to_string(),
+                    kind: mail.label.kind.map(Into::into),
+                    reply_to: mail.label.reply_to.map(MailId::get),
                     body: descant_protocol::MailText::new(mail.body.as_str()),
                 })
                 .collect();
@@ -737,6 +739,10 @@ fn send_mail(
         recipient,
         client_id: ClientId::new(args.client_id.as_str()),
         body: Body::new(args.body.as_str()),
+        label: Label {
+            kind: args.kind.map(Into::into),
+            reply_to: args.reply_to.map(MailId::new),
+        },
     };
     let (mail, repeated) = match store.send(&mail) {
         Ok(Sent::Recorded(mail)) => (mail, false),
@@ -746,6 +752,10 @@ fn send_mail(
                 client_id: args.client_id.clone(),
                 first,
             };
+            return refuse_in_team(store, id, membership, call, &refusal);
+        }
+        Err(StoreError::UnknownMail(named)) => {
+            let refusal = Refusal::UnknownMail(named.get());
             return refuse_in_team(store, id, membership, call, &refusal);
         }
         Err(e) => return Err(e),

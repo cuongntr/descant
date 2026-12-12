@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use descant_domain::ids::ParticipantKind;
-use descant_domain::ids::{ParticipantId, TurnId};
+use descant_domain::ids::{MailId, ParticipantId, TurnId};
 use descant_domain::mail;
 use descant_domain::waiting::{
     self, Attending, Facts, Party, Run, Subject, WaitingItem, WorkerFacts,
@@ -161,6 +161,8 @@ fn mail_status(m: &OpenMail) -> MailStatus {
             OpenState::Offered(_) => MailState::Offered,
         },
         redelivered: m.redelivered,
+        kind: m.label.kind.map(Into::into),
+        reply_to: m.label.reply_to.map(MailId::get),
     }
 }
 
@@ -181,6 +183,8 @@ pub(crate) fn mail_page(team: String, page: &descant_store::MailPage) -> MailPag
                     mail::MailState::Acknowledged(_) => MailState::Acknowledged,
                 },
                 redelivered: m.redelivered,
+                kind: m.label.kind.map(Into::into),
+                reply_to: m.label.reply_to.map(MailId::get),
             })
             .collect(),
         older: page.older,

@@ -14,7 +14,7 @@ use descant_domain::ids::{
     AgentTurnId, ClientId, MailId, ParticipantId, ParticipantKind, SessionId, TeamId, TurnId,
 };
 use descant_domain::mail::MailState;
-use descant_domain::mail::{Body, Mail};
+use descant_domain::mail::{Body, Label, Mail};
 use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement};
 use descant_store::{Delivery, DeliveryOutcome, NewMail, NewSession, Sent, Store, StoreError};
 use proptest::prelude::*;
@@ -459,6 +459,7 @@ impl Pair {
             recipient: ParticipantId::new(to),
             client_id: ClientId::new(format!("c{client}")),
             body: Body::new(format!("body {body}")),
+            label: Label::default(),
         };
         let got = self.sqlite.send(&new);
         match self.sends.get(&(from, client)) {

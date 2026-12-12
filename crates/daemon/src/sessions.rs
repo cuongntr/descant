@@ -442,6 +442,7 @@ pub(crate) fn turn_start(
             from_role: &mail.from_role,
             redelivered: mail.redelivered,
             body: &mail.body,
+            label: mail.label,
         })
         .collect();
     let batch = format!(

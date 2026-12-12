@@ -9,7 +9,7 @@
 use std::fmt;
 
 use descant_domain::ids::{MailId, ParticipantId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, Label};
 use descant_domain::score::RoleName;
 
 pub mod claude_code;
@@ -114,29 +114,38 @@ pub struct Delivery<'a> {
     /// Offered before in a turn that did not complete.
     pub redelivered: bool,
     pub body: &'a Body,
+    /// Its kind and the mail it answers, each left out of the batch when unset.
+    pub label: Label,
 }
 
 /// A batch as one text: a line saying what it is, then the mails as a JSON array, each with
-/// its id, sender and text, and whether it is given again. A mail's text is a JSON string in
-/// it, so no text can pass for another mail or another sender.
+/// its id, sender and text, whether it is given again, and its kind and the mail it answers
+/// when it has them. A mail's text is a JSON string in it, so no text can pass for another
+/// mail or another sender.
 #[must_use]
 pub fn batch_text(mails: &[Delivery<'_>]) -> String {
     let mails: Vec<serde_json::Value> = mails
         .iter()
         .map(|mail| {
-            serde_json::json!({
-                "mail": mail.mail.get(),
-                "from": mail.from.get(),
-                "from_role": mail.from_role.as_str(),
-                "given_again": mail.redelivered,
-                "text": mail.body.as_str(),
-            })
+            let mut entry = serde_json::Map::new();
+            entry.insert("mail".into(), mail.mail.get().into());
+            entry.insert("from".into(), mail.from.get().into());
+            entry.insert("from_role".into(), mail.from_role.as_str().into());
+            if let Some(kind) = mail.label.kind {
+                entry.insert("kind".into(), kind.name().into());
+            }
+            if let Some(reply_to) = mail.label.reply_to {
+                entry.insert("reply_to".into(), reply_to.get().into());
+            }
+            entry.insert("given_again".into(), mail.redelivered.into());
+            entry.insert("text".into(), mail.body.as_str().into());
+            serde_json::Value::Object(entry)
         })
         .collect();
     let list = serde_json::to_string_pretty(&mails).unwrap_or_default();
     format!(
         "Mail from your team in Descant, as JSON: each mail's id, the participant id and role \
-         of its sender, whether it is given again after a turn that did not complete, and its \
-         text.\n{list}\n"
+         of its sender, its kind and the id of the mail it answers when it has them, whether it \
+         is given again after a turn that did not complete, and its text.\n{list}\n"
     )
 }

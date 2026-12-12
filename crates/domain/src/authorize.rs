@@ -9,6 +9,7 @@
 use std::fmt;
 
 use crate::ids::{MailId, ParticipantId, ParticipantKind, SessionId, TeamId};
+use crate::mail::MailKind;
 use crate::score::{RoleName, Score};
 
 /// Who a call comes from.
@@ -88,6 +89,8 @@ pub enum TeamAction<'a> {
     Send {
         /// The recipient as the caller wrote it.
         to: &'a str,
+        /// The kind the caller gave the mail, if any.
+        kind: Option<MailKind>,
     },
     /// Start a worker for a role.
     Start {
@@ -232,9 +235,31 @@ pub enum Refusal {
         /// The mail it was first used for.
         first: MailId,
     },
+    /// The kind is not one a participant may give its mail in this team: `alert` anywhere, and
+    /// `task`, `handback` and `rework` in a team with work rules.
+    KindReserved {
+        /// The kind.
+        kind: MailKind,
+        /// Whether the team's score has work rules.
+        work_rules: bool,
+    },
+    /// The mail named in `reply_to` is not one the sender sent or received in this team, or
+    /// does not exist; the two are not told apart.
+    UnknownMail(u64),
+}
+
+/// The work tool that writes mail of a reserved `kind` in a team with work rules.
+fn work_tool(kind: MailKind) -> &'static str {
+    match kind {
+        MailKind::Task => "dispatch",
+        MailKind::Handback => "hand_back",
+        MailKind::Rework | MailKind::Ask | MailKind::Note | MailKind::Alert => "decide",
+    }
 }
 
 impl fmt::Display for Refusal {
+    // One arm per refusal: the closed list reads best whole.
+    #[allow(clippy::too_many_lines)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotRegistered => f.write_str(
@@ -316,6 +341,24 @@ impl fmt::Display for Refusal {
                 f,
                 "the team has {max} participants already, as many as the score allows"
             ),
+            Self::KindReserved {
+                kind,
+                work_rules: true,
+            } if *kind != MailKind::Alert => write!(
+                f,
+                "in a team with work rules, mail of kind `{kind}` comes only from the work tools; \
+                 use `{}` instead, or the kind `note` or `ask`",
+                work_tool(*kind)
+            ),
+            Self::KindReserved { kind, .. } => write!(
+                f,
+                "mail of kind `{kind}` is written only by Descant; use the kind `note` or `ask`"
+            ),
+            Self::UnknownMail(id) => write!(
+                f,
+                "mail {id} is not one you sent or received in this team; reply_to names such a \
+                 mail"
+            ),
             Self::ClientIdReused { client_id, first } => write!(
                 f,
                 "client id `{client_id}` was used for mail {} with another recipient or text; \
@@ -343,6 +386,8 @@ impl Refusal {
             | Self::RoleFull { .. }
             | Self::TeamFull { .. }
             | Self::InNoTeam
+            | Self::KindReserved { .. }
+            | Self::UnknownMail(_)
             | Self::Replaced(_) => self.to_string(),
             Self::NotAMember(_) => "the call named a team the caller is not in".into(),
             Self::TeamClosed(_) => "the call named a closed team".into(),
@@ -442,7 +487,7 @@ pub fn authorize(
         .find(|m| m.id == actor)
         .expect("the actor is a member of its team");
     match action {
-        TeamAction::Send { to } => send(score, members, me, to).map(Allowed::Send),
+        TeamAction::Send { to, kind } => send(score, members, me, to, kind).map(Allowed::Send),
         TeamAction::Start { role } => start(score, members, me, role).map(Allowed::Start),
         TeamAction::StartAgain { participant } => {
             started_by_me(members, me, participant).map(Allowed::StartAgain)
@@ -506,7 +551,12 @@ fn send(
     members: &[Member],
     me: &Member,
     to: &str,
+    kind: Option<MailKind>,
 ) -> Result<ParticipantId, Refusal> {
+    let work_rules = score.has_work_rules();
+    if let Some(kind) = kind.filter(|kind| !kind.sendable(work_rules)) {
+        return Err(Refusal::KindReserved { kind, work_rules });
+    }
     let unknown = || Refusal::UnknownRecipient(to.to_owned());
     let route = |role: &RoleName| {
         if score.may_message(&me.role, role) {
@@ -632,8 +682,63 @@ mod tests {
             &score(),
             members,
             ParticipantId::new(actor),
-            TeamAction::Send { to },
+            TeamAction::Send { to, kind: None },
         )
+    }
+
+    #[test]
+    fn ac_022_reserved_kinds_are_refused_by_whether_the_score_has_work_rules() {
+        let members = [human(), peer(2)];
+        let mut roles = score().roles().clone();
+        {
+            use crate::score::Right;
+            roles.get_mut(&name("peer")).unwrap().work = BTreeSet::from([Right::Write]);
+            roles.get_mut(&name("lead")).unwrap().work =
+                BTreeSet::from([Right::Create, Right::Dispatch, Right::Answer, Right::Decide]);
+        }
+        let limits = Limits {
+            max_participants: 3,
+            max_writers: None,
+        };
+        let with_rules = Score::new(name("lead"), limits, roles).unwrap();
+        for (rules, work_rules) in [(score(), false), (with_rules, true)] {
+            for kind in MailKind::ALL {
+                let sent = authorize(
+                    &rules,
+                    &members,
+                    ParticipantId::new(1),
+                    TeamAction::Send {
+                        to: "2",
+                        kind: Some(kind),
+                    },
+                );
+                let reserved = kind == MailKind::Alert
+                    || (work_rules
+                        && matches!(kind, MailKind::Task | MailKind::Handback | MailKind::Rework));
+                if reserved {
+                    assert_eq!(
+                        sent,
+                        Err(Refusal::KindReserved { kind, work_rules }),
+                        "{kind} with work rules {work_rules}"
+                    );
+                } else {
+                    assert!(
+                        sent.is_ok(),
+                        "{kind} with work rules {work_rules}: {sent:?}"
+                    );
+                }
+            }
+        }
+        let task = Refusal::KindReserved {
+            kind: MailKind::Task,
+            work_rules: true,
+        };
+        assert!(task.to_string().contains("`dispatch`"), "{task}");
+        let alert = Refusal::KindReserved {
+            kind: MailKind::Alert,
+            work_rules: false,
+        };
+        assert!(alert.to_string().contains("only by Descant"), "{alert}");
     }
 
     fn start(members: &[Member], actor: u64, role: &str) -> Result<Allowed, Refusal> {

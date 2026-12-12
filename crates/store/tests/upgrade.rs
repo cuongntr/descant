@@ -2,14 +2,16 @@
 //! v0.0.0 would have written, is backed up and brought to the shipped version (WP-014's
 //! migration 2, WP-026's migration 3 and WP-018's migration 4), and to a test-only version past
 //! it, in one transaction; a file newer than the binary is refused. A file at version 4, the
-//! version v0.0.1 writes, is brought to version 5 (FEAT-003/WP-001) with no session.
+//! version v0.0.1 writes, is brought to version 5 (FEAT-003/WP-001) with no session. A file at
+//! version 6, with mail, a work notice and work rows, is brought to version 7 (FEAT-004/WP-020)
+//! with every row kept.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use descant_domain::ids::TurnId;
-use descant_domain::mail::MailState;
+use descant_domain::mail::{Label, MailState};
 use descant_store::{Schema, Store, StoreError, Upgrade, VERSION};
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -215,7 +217,10 @@ fn ac_019_a_file_at_version_5_is_backed_up_then_brought_to_version_6_with_every_
     }
     assert_eq!(
         Store::upgrade(&path, &Schema::shipped()).unwrap(),
-        Some(Upgrade { from: 5, to: 6 })
+        Some(Upgrade {
+            from: 5,
+            to: VERSION
+        })
     );
     let backup = dir.path().join("descant.db.v5");
     Store::back_up(&path, &backup).unwrap();
@@ -253,6 +258,115 @@ fn ac_019_a_file_at_version_5_is_backed_up_then_brought_to_version_6_with_every_
     let mut after = rows_5(&path);
     after.get_mut("meta").unwrap()[0][1] = Value::Integer(5);
     assert_eq!(after, before, "every row of version 5 is kept");
+}
+
+/// Every row of every table version 6 has, in the columns version 6 has.
+fn rows_6(path: &Path) -> BTreeMap<String, Vec<Vec<Value>>> {
+    rows_of(
+        path,
+        &[
+            ("meta", "key, value"),
+            ("human", "id, credential_hash"),
+            (
+                "team",
+                "id, name, score, score_text, directory, closed_at, repository, git_dir",
+            ),
+            (
+                "participant",
+                "id, team, role, kind, agent, started_by, credential_hash, pid, pid_start, \
+                 pid_boot, isolation, stopped_why, chosen_agent, chosen_model, attended_by, copy",
+            ),
+            (
+                "turn",
+                "id, participant, state, agent_turn, reason, session",
+            ),
+            (
+                "mail",
+                "id, team, sender, recipient, client_id, body, state, turn, redelivered, event",
+            ),
+            ("delivery", "seq, mail, turn, outcome"),
+            ("record", "id, team, participant, kind, detail, at"),
+            (
+                "session",
+                "id, agent, agent_session, pid, pid_start, pid_boot, directory, codex_home, \
+                 registered_at, ended_at, ended_why, replaced_in",
+            ),
+            (
+                "assignment",
+                "id, team, creator, outcome, base, writable, state, assignee, dispatcher, \
+                 created_at, closed_at",
+            ),
+            (
+                "assignment_event",
+                "id, assignment, actor, at, kind, details",
+            ),
+        ],
+    )
+}
+
+/// Version 5 brought to version 6 as WP-005's migration leaves it, with a team with work rules,
+/// a dispatched assignment, its event and the notice of it.
+fn version_6(dir: &Path) -> PathBuf {
+    let path = version_5(dir);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("../src/migrations/0006.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "UPDATE team SET repository = '/w', git_dir = '/w/.git' WHERE id = 1;
+         INSERT INTO assignment (id, team, creator, outcome, base, writable, state, assignee,
+                                 dispatcher, created_at)
+         VALUES (1, 1, 1, 'the outcome', 'abc123', 0, 'dispatched', 2, 1, 150);
+         INSERT INTO assignment_event (id, assignment, actor, at, kind, details)
+         VALUES (1, 1, 1, 160, 'dispatched', '{}');
+         INSERT INTO mail (id, team, sender, recipient, client_id, body, state, turn,
+                           redelivered, event)
+         VALUES (4, 1, 1, 2, 'notice-1', 'assignment 1 is yours', 'recorded', NULL, 0, 1);
+         UPDATE meta SET value = 6 WHERE key = 'schema_version';",
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn a_file_at_version_6_is_backed_up_then_brought_to_version_7_with_every_row_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = version_6(dir.path());
+    let before = rows_6(&path);
+    for table in ["mail", "turn", "assignment", "assignment_event"] {
+        assert_ne!(before[table].len(), 0, "the fixture has {table} rows");
+    }
+    assert_eq!(
+        Store::upgrade(&path, &Schema::shipped()).unwrap(),
+        Some(Upgrade { from: 6, to: 7 })
+    );
+    let backup = dir.path().join("descant.db.v6");
+    Store::back_up(&path, &backup).unwrap();
+    assert_eq!(rows_6(&backup), before, "the backup holds version 6");
+    let store = Store::open(&path).unwrap();
+    for mail in store.human_mail().unwrap() {
+        assert_eq!(mail.label, Label::default());
+    }
+    drop(store);
+    let conn = Connection::open(&path).unwrap();
+    let unset: (i64, i64, i64, i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM mail WHERE kind IS NOT NULL OR reply_to IS NOT NULL),
+                    (SELECT count(*) FROM team WHERE prompts IS NOT NULL),
+                    (SELECT count(*) FROM participant WHERE held IS NOT NULL),
+                    (SELECT count(*) FROM participant WHERE retries != 0),
+                    (SELECT count(*) FROM participant)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        unset,
+        (0, 0, 0, 0, 2),
+        "the new columns are unset, counts zero"
+    );
+    let mut after = rows_6(&path);
+    after.get_mut("meta").unwrap()[0][1] = Value::Integer(6);
+    assert_eq!(after, before, "every row of version 6 is kept");
 }
 
 #[test]

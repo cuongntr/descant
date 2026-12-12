@@ -417,7 +417,7 @@ after the text is written.
 ### Mail kinds and replies
 
 - `send` gains `kind` (`task`, `handback`, `rework`, `ask`, `note`) and `reply_to` (a mail id).
-  Both are optional and enforced as CHG-001\'s decision 3 says. Mail without a kind is shown without one.
+  Both are optional and enforced as CHG-001's decision 3 says. Mail without a kind is shown without one.
 - **Repeated sends.** A send repeated with the same client id is the same mail only if its kind
   and reply also match. Otherwise it is refused as today, when the body differs.
 - **Storage and display.** Both are stored on the mail (migration 7: `mail.kind` and

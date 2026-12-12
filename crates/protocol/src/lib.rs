@@ -22,6 +22,7 @@ mod secret;
 pub mod tools;
 
 use descant_domain::authorize::{self, Action, DaemonAction, SessionAction, TeamAction};
+use descant_domain::mail;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +30,7 @@ pub use paths::{MustExist, StateDir, StateDirError, UnsafeState, config_file};
 pub use secret::{Credential, MailText};
 
 /// The protocol version this build speaks. Client and daemon must be equal in Phase 1.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// The JSON-RPC error code of every refusal; the reason is in `data.refusal`.
 pub const REFUSAL_CODE: i64 = -32000;
@@ -196,7 +197,10 @@ impl Call {
             }),
             Self::Send(call) => Action::Team {
                 team: call.args.team.as_deref(),
-                action: TeamAction::Send { to: &call.args.to },
+                action: TeamAction::Send {
+                    to: &call.args.to,
+                    kind: call.args.kind.map(Into::into),
+                },
             },
             Self::Start(call) => Action::Team {
                 team: call.args.team.as_deref(),
@@ -531,6 +535,65 @@ pub struct SendArgs {
     pub client_id: String,
     /// The mail's text.
     pub body: MailText,
+    /// What the mail is; a mail without one is shown without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MailKind>,
+    /// The mail this one answers: one the sender sent or received in the team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<u64>,
+}
+
+/// What a mail is (CHG-001, decision 3). In a team with work rules, `task`, `handback` and
+/// `rework` come only from the work tools; `alert` only from Descant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MailKind {
+    /// Work given to the recipient.
+    Task,
+    /// Work handed back.
+    Handback,
+    /// Work sent back to be done again.
+    Rework,
+    /// A question.
+    Ask,
+    /// Anything else.
+    Note,
+    /// Descant's own report, such as a held worker's.
+    Alert,
+}
+
+impl MailKind {
+    /// The kind as it appears on the wire.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        mail::MailKind::from(self).name()
+    }
+}
+
+impl From<MailKind> for mail::MailKind {
+    fn from(kind: MailKind) -> Self {
+        match kind {
+            MailKind::Task => Self::Task,
+            MailKind::Handback => Self::Handback,
+            MailKind::Rework => Self::Rework,
+            MailKind::Ask => Self::Ask,
+            MailKind::Note => Self::Note,
+            MailKind::Alert => Self::Alert,
+        }
+    }
+}
+
+impl From<mail::MailKind> for MailKind {
+    fn from(kind: mail::MailKind) -> Self {
+        match kind {
+            mail::MailKind::Task => Self::Task,
+            mail::MailKind::Handback => Self::Handback,
+            mail::MailKind::Rework => Self::Rework,
+            mail::MailKind::Ask => Self::Ask,
+            mail::MailKind::Note => Self::Note,
+            mail::MailKind::Alert => Self::Alert,
+        }
+    }
 }
 
 /// The params of `team.found`.
@@ -642,6 +705,12 @@ pub struct MailStatus {
     pub state: MailState,
     /// It was offered before in a turn that did not complete.
     pub redelivered: bool,
+    /// What the mail is, if it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MailKind>,
+    /// The mail it answers, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<u64>,
 }
 
 /// Where a mail is.
@@ -808,6 +877,12 @@ pub struct InboxMail {
     pub from: u64,
     /// The sender's role.
     pub from_role: String,
+    /// What the mail is, if it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MailKind>,
+    /// The mail it answers, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<u64>,
     /// The mail's text.
     pub body: MailText,
 }
@@ -1036,11 +1111,15 @@ pub enum Refusal {
     LimitReached,
     /// The client identifier was used before for another mail.
     ClientIdReused,
+    /// The mail's kind is not one the sender may give it.
+    KindReserved,
+    /// The mail named is not one the caller sent or received in the team.
+    UnknownMail,
 }
 
 impl Refusal {
     /// Every refusal, in the order of the design's list.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::DaemonUnreachable,
         Self::VersionMismatch,
         Self::NotRegistered,
@@ -1052,6 +1131,8 @@ impl Refusal {
         Self::StartNotAllowed,
         Self::LimitReached,
         Self::ClientIdReused,
+        Self::KindReserved,
+        Self::UnknownMail,
     ];
 
     /// The code as it appears on the wire.
@@ -1069,6 +1150,8 @@ impl Refusal {
             Self::StartNotAllowed => "start_not_allowed",
             Self::LimitReached => "limit_reached",
             Self::ClientIdReused => "client_id_reused",
+            Self::KindReserved => "kind_reserved",
+            Self::UnknownMail => "unknown_mail",
         }
     }
 }
@@ -1090,6 +1173,8 @@ impl From<&authorize::Refusal> for Refusal {
             R::StartNotAllowed { .. } | R::NotItsStarter { .. } => Self::StartNotAllowed,
             R::RoleFull { .. } | R::TeamFull { .. } => Self::LimitReached,
             R::ClientIdReused { .. } => Self::ClientIdReused,
+            R::KindReserved { .. } => Self::KindReserved,
+            R::UnknownMail(_) => Self::UnknownMail,
         }
     }
 }

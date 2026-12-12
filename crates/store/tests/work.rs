@@ -241,6 +241,35 @@ fn verify_passed(f: &mut Fixture, a: AssignmentId, read: &descant_domain::assign
     assert!(!f.store.passed(a, &commit(2)).unwrap());
 }
 
+/// The lifecycle's notices, in order, carry their kinds (CHG-001): the answer replies to the ask
+/// notice its answerer got, the decision to the handback notice its decider got.
+fn assert_notice_labels(f: &Fixture) {
+    let labels: Vec<(i64, Option<String>, Option<i64>)> = f
+        .sql()
+        .prepare("SELECT id, kind, reply_to FROM mail WHERE event IS NOT NULL ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let id = |n: usize| labels[n].0;
+    let got: Vec<(Option<&str>, Option<i64>)> = labels
+        .iter()
+        .map(|(_, kind, reply)| (kind.as_deref(), *reply))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Some("task"), None),
+            (Some("ask"), None),
+            (Some("note"), Some(id(1))),
+            (Some("handback"), None),
+            (Some("note"), None),
+            (Some("note"), Some(id(3)))
+        ]
+    );
+}
+
 #[test]
 fn a_whole_writable_lifecycle_is_written_with_its_events_leases_candidates_runs_and_notices() {
     let mut f = Fixture::new();
@@ -344,6 +373,7 @@ fn a_whole_writable_lifecycle_is_written_with_its_events_leases_candidates_runs_
         assert!(client_id.ends_with(&format!(":{recipient}")), "{client_id}");
     }
     assert_eq!(f.store.pending_for(peer).unwrap().len(), 3);
+    assert_notice_labels(&f);
 }
 
 #[test]

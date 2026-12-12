@@ -15,6 +15,9 @@ pub enum StoreError {
     ClientIdReused(MailId),
     /// The sender or recipient of a mail is not a participant of its team.
     NotInTeam,
+    /// The mail a new one replies to is not one its sender sent or received in the team, or
+    /// does not exist; the two are not told apart (CHG-001).
+    UnknownMail(MailId),
     /// The team is closed: it takes no new process, and cannot be closed again.
     TeamClosed,
     /// The session is not registered, or has ended.
@@ -61,6 +64,11 @@ impl fmt::Display for StoreError {
                 write!(f, "client identifier already used for mail {}", first.get())
             }
             Self::NotInTeam => f.write_str("sender or recipient is not in the team"),
+            Self::UnknownMail(id) => write!(
+                f,
+                "mail {} is not one the sender sent or received in the team",
+                id.get()
+            ),
             Self::TeamClosed => f.write_str("the team is closed"),
             Self::NoOpenSession(s) => {
                 write!(f, "session {} is not registered or has ended", s.get())

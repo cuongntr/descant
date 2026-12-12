@@ -21,7 +21,7 @@ use std::fmt;
 
 use crate::authorize::Member;
 use crate::ids::{AssignmentId, EventId, LeaseId, ParticipantId, ParticipantKind, RunId};
-use crate::mail::Body;
+use crate::mail::{Body, MailKind};
 use crate::score::{Isolation, Right, RoleName, Score};
 
 /// Where an assignment is in its lifecycle.
@@ -545,6 +545,26 @@ pub enum Event {
 }
 
 impl Event {
+    /// The kind of the mail announcing it (CHG-001): a dispatch is a task, a send back rework,
+    /// a handback a handback, a question an ask, anything else a note.
+    #[must_use]
+    pub fn notice_kind(&self) -> MailKind {
+        match self {
+            Self::Dispatched { .. } => MailKind::Task,
+            Self::SentBack(_) => MailKind::Rework,
+            Self::HandedBack { .. } => MailKind::Handback,
+            Self::Asked(_) => MailKind::Ask,
+            Self::Created
+            | Self::Answered(_)
+            | Self::VerificationQueued { .. }
+            | Self::Verified { .. }
+            | Self::Accepted { .. }
+            | Self::Abandoned(_)
+            | Self::Reclaimed { .. }
+            | Self::LeaseReleased { .. } => MailKind::Note,
+        }
+    }
+
     /// The event's stable kind, as the store writes it.
     #[must_use]
     pub fn kind(&self) -> &'static str {
@@ -744,6 +764,9 @@ pub struct Transition {
     pub notices: BTreeSet<ParticipantId>,
     /// What happens to its lease.
     pub lease: LeaseChange,
+    /// The kind of the earlier event this one answers, whose notice to the actor its notices
+    /// name in `reply_to`: an answer the question, a decision the handback (CHG-001).
+    pub replies_to: Option<&'static str>,
 }
 
 /// The act a refusal is about, in words.
@@ -1118,6 +1141,7 @@ pub fn create(team: Team<'_>, actor: &Actor) -> Result<Transition, WorkRefusal> 
         event: Event::Created,
         notices: BTreeSet::new(),
         lease: LeaseChange::Keep,
+        replies_to: None,
     })
 }
 
@@ -1157,6 +1181,7 @@ pub fn dispatch(
         },
         notices: recipients(actor, [to.id]),
         lease: LeaseChange::Keep,
+        replies_to: None,
     })
 }
 
@@ -1183,6 +1208,7 @@ pub fn ask(
             a.dispatcher.into_iter().chain(team.with(Right::Answer)),
         ),
         lease: LeaseChange::Keep,
+        replies_to: None,
     })
 }
 
@@ -1204,6 +1230,7 @@ pub fn answer(
         event: Event::Answered(text),
         notices: recipients(actor, a.assignee),
         lease: LeaseChange::Keep,
+        replies_to: Some("asked"),
     })
 }
 
@@ -1272,6 +1299,7 @@ pub fn hand_back(
             a.dispatcher.into_iter().chain(team.with(Right::Decide)),
         ),
         lease: LeaseChange::Keep,
+        replies_to: None,
     })
 }
 
@@ -1303,6 +1331,7 @@ pub fn verify(
         },
         notices: BTreeSet::new(),
         lease: LeaseChange::Keep,
+        replies_to: None,
     })
 }
 
@@ -1324,6 +1353,7 @@ pub fn verified(
         },
         notices: BTreeSet::from([requester]),
         lease: LeaseChange::Keep,
+        replies_to: None,
     }
 }
 
@@ -1393,6 +1423,7 @@ pub fn decide(
         event,
         notices,
         lease,
+        replies_to: Some("handed_back"),
     })
 }
 
@@ -1423,6 +1454,7 @@ pub fn abandon(
         event: Event::Abandoned(reason),
         notices: recipients(actor, a.assignee.into_iter().chain(a.dispatcher)),
         lease: LeaseChange::Release,
+        replies_to: None,
     })
 }
 
@@ -1455,6 +1487,7 @@ pub fn reclaim(
         event: Event::Reclaimed { lease },
         notices: recipients(actor, [assignee].into_iter().chain(a.dispatcher)),
         lease: LeaseChange::Supersede,
+        replies_to: None,
     })
 }
 
@@ -1535,6 +1568,7 @@ pub fn lease_released(a: &Assignment, lease: LeaseId, cause: String) -> Transiti
         event: Event::LeaseReleased { lease, cause },
         notices: BTreeSet::new(),
         lease: LeaseChange::Release,
+        replies_to: None,
     }
 }
 

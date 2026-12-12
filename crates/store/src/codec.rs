@@ -2,8 +2,8 @@
 //! stored or read without a decision here.
 
 use descant_domain::batch::{MailRow, TurnRow};
-use descant_domain::ids::{AgentTurnId, ParticipantId, ParticipantKind, TurnId};
-use descant_domain::mail::MailState;
+use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, ParticipantKind, TurnId};
+use descant_domain::mail::{Label, MailKind, MailState};
 use descant_domain::turn::{AbandonCause, Outcome, UnfinishedReason};
 
 use crate::{DeliveryOutcome, RecordKind, StoreError};
@@ -16,6 +16,15 @@ pub(crate) fn sql(id: u64) -> Result<i64, StoreError> {
 /// An id SQLite gave.
 pub(crate) fn id(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("negative id {value}")))
+}
+
+/// A mail's kind and reply as SQLite stores them.
+pub(crate) fn label(kind: Option<String>, reply_to: Option<i64>) -> Result<Label, StoreError> {
+    let kind = kind
+        .map(|k| MailKind::named(&k).ok_or_else(|| StoreError::Corrupt(format!("mail kind `{k}`"))))
+        .transpose()?;
+    let reply_to = reply_to.map(id).transpose()?.map(MailId::new);
+    Ok(Label { kind, reply_to })
 }
 
 pub(crate) fn kind_to_sql(kind: ParticipantKind) -> &'static str {

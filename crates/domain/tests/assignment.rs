@@ -9,7 +9,7 @@ use descant_domain::assignment::{
 };
 use descant_domain::authorize::Member;
 use descant_domain::ids::{AssignmentId, EventId, LeaseId, ParticipantId, ParticipantKind, RunId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, MailKind};
 use descant_domain::score::{Isolation, Limits, Right, Role, RoleName, Score};
 
 fn name(text: &str) -> RoleName {
@@ -391,6 +391,51 @@ fn each_allowed_act_yields_its_event_its_next_state_and_its_notices() {
         assert_eq!(t.notices, ids(notices), "{act:?}");
         assert_eq!(t.lease, lease, "{act:?}");
     }
+}
+
+#[test]
+fn ac_025_each_events_notice_has_its_kind_and_its_reply() {
+    let score = score();
+    // (act, who, the notice's kind, the kind of the event it replies to)
+    let rows = [
+        (Act::Create, LEAD, MailKind::Note, None),
+        (Act::Dispatch, LEAD, MailKind::Task, None),
+        (Act::Ask, PEER, MailKind::Ask, None),
+        (Act::Answer, LEAD, MailKind::Note, Some("asked")),
+        (Act::HandBack, PEER, MailKind::Handback, None),
+        (Act::Verify, REVIEWER, MailKind::Note, None),
+        (Act::Decide, LEAD, MailKind::Note, Some("handed_back")),
+        (Act::Abandon, LEAD, MailKind::Note, None),
+        (Act::Reclaim, LEAD, MailKind::Note, None),
+    ];
+    for (act, who, kind, replies_to) in rows {
+        let (state, writable) = start_of(act);
+        let t = run(&score, who, &assignment(state, writable), act).unwrap();
+        assert_eq!(t.event.notice_kind(), kind, "{act:?}");
+        assert_eq!(t.replies_to, replies_to, "{act:?}");
+    }
+    let members = members();
+    let team = Team {
+        score: &score,
+        members: &members,
+    };
+    let a = assignment(State::HandedBack, true);
+    let facts = AcceptFacts {
+        contested: Vec::new(),
+        passed: true,
+    };
+    let sent_back =
+        assignment::decide(team, &actor(LEAD), &a, Decision::SendBack(reason()), &facts).unwrap();
+    assert_eq!(
+        (sent_back.event.notice_kind(), sent_back.replies_to),
+        (MailKind::Rework, Some("handed_back"))
+    );
+    let abandoned =
+        assignment::decide(team, &actor(LEAD), &a, Decision::Abandon(reason()), &facts).unwrap();
+    assert_eq!(
+        (abandoned.event.notice_kind(), abandoned.replies_to),
+        (MailKind::Note, Some("handed_back"))
+    );
 }
 
 #[test]

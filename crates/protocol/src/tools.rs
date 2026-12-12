@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AttendArgs, Authenticated, Call, Credential, FoundArgs, MailText, Refusal, SendArgs,
+    AttendArgs, Authenticated, Call, Credential, FoundArgs, MailKind, MailText, Refusal, SendArgs,
     SessionCaller, StartArgs, TeamArgs,
 };
 
@@ -39,6 +39,14 @@ pub struct SendParams {
     /// A new identifier of your own for this mail, such as a few random words. Give the same
     /// one again only to retry this mail, which is then recorded once.
     pub client_id: String,
+    /// What the mail is: `ask` for a question, `note` for anything else. In a team with work
+    /// rules, `task`, `handback` and `rework` come only from the work tools; `alert` is
+    /// Descant's own and always refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MailKind>,
+    /// The id of the mail this one answers: one you sent or were given in this team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<u64>,
 }
 
 /// The params of the `start` tool.
@@ -165,8 +173,8 @@ impl Tool {
             Self::Send => {
                 "Send a mail to a participant of your team in Descant, by participant id or by \
                  role name. Mail is how you answer a mail you were given: its `from` is the \
-                 sender's participant id. The team's score decides whom you may message; a \
-                 refusal says why, with a stable code."
+                 sender's participant id; name its `mail` id in `reply_to`. The team's score \
+                 decides whom you may message; a refusal says why, with a stable code."
             }
             Self::Start => {
                 "Start a new worker in your team in Descant for a role the team's score lets you \
@@ -249,6 +257,8 @@ impl Tool {
                     to: params.to,
                     client_id: params.client_id,
                     body: params.body,
+                    kind: params.kind,
+                    reply_to: params.reply_to,
                 }))
             }
             Self::Start => {

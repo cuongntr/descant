@@ -58,6 +58,79 @@ impl std::fmt::Debug for Body {
     }
 }
 
+/// What a mail is, as its sender labelled it (FEAT-004 design, "Mail kinds and replies").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MailKind {
+    /// Work given to the recipient.
+    Task,
+    /// Work handed back.
+    Handback,
+    /// Work sent back to be done again.
+    Rework,
+    /// A question.
+    Ask,
+    /// Anything else.
+    Note,
+    /// Descant's own report, such as a held worker's; no participant sends it.
+    Alert,
+}
+
+impl MailKind {
+    /// Every kind, in the design's order.
+    pub const ALL: [Self; 6] = [
+        Self::Task,
+        Self::Handback,
+        Self::Rework,
+        Self::Ask,
+        Self::Note,
+        Self::Alert,
+    ];
+
+    /// The kind's name, as `send` takes it and the store keeps it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Handback => "handback",
+            Self::Rework => "rework",
+            Self::Ask => "ask",
+            Self::Note => "note",
+            Self::Alert => "alert",
+        }
+    }
+
+    /// The kind `name` names.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// Whether a participant may give its own mail this kind through `send`. `alert` is
+    /// Descant's alone; in a team with work rules, `task`, `handback` and `rework` come only
+    /// from work transitions, as their notices (CHG-001, decision 3).
+    #[must_use]
+    pub fn sendable(self, work_rules: bool) -> bool {
+        match self {
+            Self::Alert => false,
+            Self::Task | Self::Handback | Self::Rework => !work_rules,
+            Self::Ask | Self::Note => true,
+        }
+    }
+}
+
+impl std::fmt::Display for MailKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A mail's kind and the mail it replies to, both optional, as stored and shown with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Label {
+    pub kind: Option<MailKind>,
+    pub reply_to: Option<MailId>,
+}
+
 /// Why mail could not change state. The whole batch is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailError {

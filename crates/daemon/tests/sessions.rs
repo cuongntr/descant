@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use descant_domain::ids::{AgentTurnId, ClientId, ParticipantId, SessionId, TeamId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, Label};
 use descant_domain::turn::{OpenTurn, Outcome, ReportedEnd, Settlement};
 use descant_protocol::StateDir;
 use descant_store::{NewMail, RecordKind, Store, StoreError};
@@ -396,6 +396,7 @@ fn open_turn(
             recipient: human,
             client_id: ClientId::new("to the human"),
             body: Body::new("hello"),
+            label: Label::default(),
         })
         .unwrap();
     let pending = store.pending_for(human).unwrap();

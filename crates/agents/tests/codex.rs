@@ -9,7 +9,7 @@
 use descant_agents::codex::{self, Event, NotReady, Session, Started};
 use descant_agents::{Delivery, DescantTools, Standing};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, Label};
 use descant_domain::score::{Permissions, RoleName};
 use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, Settlement, UnfinishedReason};
 use serde_json::{Value, json};
@@ -61,6 +61,7 @@ fn deliver(session: &mut Session) -> Result<String, NotReady> {
         from_role: &role,
         redelivered: false,
         body: &body,
+        label: Label::default(),
     };
     session.deliver(&[mail])
 }

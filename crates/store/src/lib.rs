@@ -22,7 +22,7 @@ use std::path::Path;
 
 use descant_domain::batch::Batch;
 use descant_domain::ids::{ClientId, MailId, ParticipantId, ParticipantKind, TeamId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, Label};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 pub use descant_domain::batch::Refused;
@@ -55,6 +55,8 @@ pub struct NewMail {
     pub client_id: ClientId,
     /// Its text.
     pub body: Body,
+    /// Its kind and the mail it replies to, as the sender gave them.
+    pub label: Label,
 }
 
 /// What a send did.

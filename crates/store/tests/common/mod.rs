@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use descant_domain::ids::{ClientId, MailId, ParticipantId, ParticipantKind, TeamId, TurnId};
-use descant_domain::mail::Body;
+use descant_domain::mail::{Body, Label};
 use descant_domain::turn::AbandonCause;
 use descant_store::{NewMail, Sent, Store};
 
@@ -50,6 +50,7 @@ impl Fixture {
             recipient: to,
             client_id: ClientId::new(client),
             body: Body::new(body),
+            label: Label::default(),
         }
     }
 

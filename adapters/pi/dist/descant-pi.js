@@ -12,10 +12,10 @@ import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 
 // src/generated/control.ts
-var PROTOCOL_VERSION = 4;
+var PROTOCOL_VERSION = 5;
 var TOOLS = {
   "send": {
-    "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id. The team's score decides whom you may message; a refusal says why, with a stable code.",
+    "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id; name its `mail` id in `reply_to`. The team's score decides whom you may message; a refusal says why, with a stable code.",
     "method": "send",
     "parameters": {
       "additionalProperties": false,
@@ -28,6 +28,58 @@ var TOOLS = {
         "client_id": {
           "description": "A new identifier of your own for this mail, such as a few random words. Give the same\none again only to retry this mail, which is then recorded once.",
           "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "description": "What a mail is (CHG-001, decision 3). In a team with work rules, `task`, `handback` and\n`rework` come only from the work tools; `alert` only from Descant.",
+              "oneOf": [
+                {
+                  "const": "task",
+                  "description": "Work given to the recipient.",
+                  "type": "string"
+                },
+                {
+                  "const": "handback",
+                  "description": "Work handed back.",
+                  "type": "string"
+                },
+                {
+                  "const": "rework",
+                  "description": "Work sent back to be done again.",
+                  "type": "string"
+                },
+                {
+                  "const": "ask",
+                  "description": "A question.",
+                  "type": "string"
+                },
+                {
+                  "const": "note",
+                  "description": "Anything else.",
+                  "type": "string"
+                },
+                {
+                  "const": "alert",
+                  "description": "Descant's own report, such as a held worker's.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the mail is: `ask` for a question, `note` for anything else. In a team with work\nrules, `task`, `handback` and `rework` come only from the work tools; `alert` is\nDescant's own and always refused."
+        },
+        "reply_to": {
+          "description": "The id of the mail this one answers: one you sent or were given in this team.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "to": {
           "description": "The recipient: a participant id, such as the `from` of a mail you were given, or a role\nname that one participant holds.",
@@ -115,7 +167,7 @@ var ATTENDED_TOOLS = {
     }
   },
   "send": {
-    "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id. The team's score decides whom you may message; a refusal says why, with a stable code.",
+    "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id; name its `mail` id in `reply_to`. The team's score decides whom you may message; a refusal says why, with a stable code.",
     "method": "send",
     "parameters": {
       "additionalProperties": false,
@@ -128,6 +180,58 @@ var ATTENDED_TOOLS = {
         "client_id": {
           "description": "A new identifier of your own for this mail, such as a few random words. Give the same\none again only to retry this mail, which is then recorded once.",
           "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "description": "What a mail is (CHG-001, decision 3). In a team with work rules, `task`, `handback` and\n`rework` come only from the work tools; `alert` only from Descant.",
+              "oneOf": [
+                {
+                  "const": "task",
+                  "description": "Work given to the recipient.",
+                  "type": "string"
+                },
+                {
+                  "const": "handback",
+                  "description": "Work handed back.",
+                  "type": "string"
+                },
+                {
+                  "const": "rework",
+                  "description": "Work sent back to be done again.",
+                  "type": "string"
+                },
+                {
+                  "const": "ask",
+                  "description": "A question.",
+                  "type": "string"
+                },
+                {
+                  "const": "note",
+                  "description": "Anything else.",
+                  "type": "string"
+                },
+                {
+                  "const": "alert",
+                  "description": "Descant's own report, such as a held worker's.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the mail is: `ask` for a question, `note` for anything else. In a team with work\nrules, `task`, `handback` and `rework` come only from the work tools; `alert` is\nDescant's own and always refused."
+        },
+        "reply_to": {
+          "description": "The id of the mail this one answers: one you sent or were given in this team.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "to": {
           "description": "The recipient: a participant id, such as the `from` of a mail you were given, or a role\nname that one participant holds.",

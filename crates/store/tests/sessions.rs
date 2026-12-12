@@ -1,6 +1,8 @@
 //! Attended sessions in the store (FEAT-003/WP-001): registration, attendance, takeover and a
 //! session's end, each one transaction with the batches that end the turns it leaves behind.
 
+#![allow(clippy::too_many_lines)]
+
 mod common;
 
 use common::fixture;
@@ -8,7 +10,7 @@ use descant_domain::batch::{Batch, Refused, TurnRow};
 use descant_domain::ids::{
     AgentTurnId, ClientId, ParticipantId, ParticipantKind, SessionId, TurnId,
 };
-use descant_domain::mail::{Body, MailState};
+use descant_domain::mail::{Body, Label, MailState};
 use descant_domain::turn::{
     AbandonCause, OpenTurn, Outcome, ReportedEnd, Settlement, UnfinishedReason,
 };
@@ -95,6 +97,7 @@ fn a_newer_session_takes_the_participant_and_the_older_ones_turn_ends_with_it() 
             recipient: f.human,
             client_id: ClientId::new("c1"),
             body: Body::new("hello"),
+            label: Label::default(),
         })
         .unwrap();
     let pending = f.store.pending_for(f.human).unwrap();
@@ -151,6 +154,7 @@ fn a_newer_session_takes_the_participant_and_the_older_ones_turn_ends_with_it() 
             recipient: f.worker,
             client_id: ClientId::new("c2"),
             body: Body::new("work"),
+            label: Label::default(),
         })
         .unwrap();
     let w = f.store.next_turn_id().unwrap();
@@ -269,6 +273,7 @@ fn a_session_started_anew_takes_the_place_of_the_one_before_whole() {
             recipient: f.human,
             client_id: ClientId::new("c1"),
             body: Body::new("hello"),
+            label: Label::default(),
         })
         .unwrap();
     let pending = f.store.pending_for(f.human).unwrap();

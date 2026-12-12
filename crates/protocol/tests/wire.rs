@@ -62,6 +62,8 @@ fn secrets_never_show_in_debug_output() {
             to: "lead".into(),
             client_id: "c".into(),
             body: MailText::new("the secret plan"),
+            kind: None,
+            reply_to: None,
         },
     };
     let shown = format!("{args:?}");

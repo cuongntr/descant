@@ -8,7 +8,7 @@ use descant_domain::batch::{MailRow, TurnRow};
 use descant_domain::ids::{
     AgentTurnId, MailId, ParticipantId, ParticipantKind, SessionId, TeamId, TurnId,
 };
-use descant_domain::mail::{Body, Mail, MailState};
+use descant_domain::mail::{Body, Label, Mail, MailState};
 use descant_domain::score::RoleName;
 use descant_domain::turn::OpenTurn;
 use rusqlite::{Connection, OptionalExtension, Params, Row};
@@ -77,6 +77,7 @@ pub struct OpenMail {
     pub recipient: ParticipantId,
     pub state: OpenState,
     pub redelivered: bool,
+    pub label: Label,
 }
 
 /// What `status` shows of an open team, read through the indexes of open states.
@@ -105,6 +106,7 @@ pub struct MailEntry {
     pub state: MailState,
     /// It was offered before in a turn that did not complete.
     pub redelivered: bool,
+    pub label: Label,
 }
 
 /// A page of a team's mail, newest first.
@@ -160,6 +162,7 @@ pub struct OfferedMail {
     pub from_role: RoleName,
     pub redelivered: bool,
     pub body: Body,
+    pub label: Label,
 }
 
 /// A mail to the Human, which stays pending: the Human has no turns to acknowledge it with.
@@ -170,6 +173,7 @@ pub struct HumanMail {
     pub from: ParticipantId,
     pub from_role: RoleName,
     pub body: Body,
+    pub label: Label,
 }
 
 /// How an offer of a mail in a turn ended.
@@ -595,6 +599,7 @@ impl Store {
                 recipient: ParticipantId::new(codec::id(row.get(2)?)?),
                 state,
                 redelivered: row.get(3)?,
+                label: codec::label(row.get(4)?, row.get(5)?)?,
             })
         };
         // Mail to a worker waits until it is offered, read for each worker through the index
@@ -607,7 +612,7 @@ impl Store {
         {
             mail.extend(all(
                 &self.conn,
-                "SELECT id, sender, recipient, redelivered FROM mail
+                "SELECT id, sender, recipient, redelivered, kind, reply_to FROM mail
                  WHERE recipient = ?1 AND state = 'recorded'",
                 [sql(worker.id.get())?],
                 |row| open_mail(row, OpenState::Recorded),
@@ -620,7 +625,7 @@ impl Store {
         {
             let mut latest = all(
                 &self.conn,
-                "SELECT id, sender, recipient, redelivered FROM mail
+                "SELECT id, sender, recipient, redelivered, kind, reply_to FROM mail
                  WHERE recipient = ?1 AND state = 'recorded' ORDER BY id DESC LIMIT ?2",
                 (sql(human.id.get())?, LATEST_HUMAN_MAIL + 1),
                 |row| open_mail(row, OpenState::Recorded),
@@ -644,7 +649,7 @@ impl Store {
         for &(_, turn) in &open_turns {
             mail.extend(all(
                 &self.conn,
-                "SELECT id, sender, recipient, redelivered FROM mail
+                "SELECT id, sender, recipient, redelivered, kind, reply_to FROM mail
                  WHERE turn = ?1 AND state = 'offered'",
                 [sql(turn.get())?],
                 |row| open_mail(row, OpenState::Offered(turn)),
@@ -686,7 +691,8 @@ impl Store {
             &self.conn,
             // Named, so that a query SQLite would answer by scanning every team's mail fails
             // instead.
-            "SELECT id, sender, recipient, state, turn, redelivered FROM mail INDEXED BY mail_team
+            "SELECT id, sender, recipient, state, turn, redelivered, kind, reply_to
+             FROM mail INDEXED BY mail_team
              WHERE team = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
             (sql(team.get())?, before, MAIL_PAGE + 1),
             |row| {
@@ -698,6 +704,7 @@ impl Store {
                     recipient: mail.recipient,
                     state: mail.state,
                     redelivered: mail.redelivered,
+                    label: codec::label(row.get(6)?, row.get(7)?)?,
                 })
             },
         )?;
@@ -784,7 +791,7 @@ impl Store {
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn offered_mails(&self, turn: TurnId) -> Result<Vec<OfferedMail>, StoreError> {
-        let query = "SELECT m.id, m.sender, s.role, m.redelivered, m.body
+        let query = "SELECT m.id, m.sender, s.role, m.redelivered, m.body, m.kind, m.reply_to
                      FROM mail m JOIN participant s ON s.id = m.sender
                      WHERE m.turn = ?1 AND m.state = 'offered' ORDER BY m.id";
         all(&self.conn, query, [sql(turn.get())?], |row| {
@@ -794,6 +801,7 @@ impl Store {
                 from_role: role_name(&row.get::<_, String>(2)?)?,
                 redelivered: row.get(3)?,
                 body: Body::new(row.get::<_, String>(4)?),
+                label: codec::label(row.get(5)?, row.get(6)?)?,
             })
         })
     }
@@ -805,7 +813,7 @@ impl Store {
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn human_mail(&self) -> Result<Vec<HumanMail>, StoreError> {
-        let query = "SELECT t.name, m.id, m.sender, s.role, m.body
+        let query = "SELECT t.name, m.id, m.sender, s.role, m.body, m.kind, m.reply_to
                      FROM participant h
                      JOIN mail m ON m.recipient = h.id AND m.state = 'recorded'
                      JOIN participant s ON s.id = m.sender
@@ -819,6 +827,7 @@ impl Store {
                 from: ParticipantId::new(codec::id(row.get(2)?)?),
                 from_role: role_name(&row.get::<_, String>(3)?)?,
                 body: Body::new(row.get::<_, String>(4)?),
+                label: codec::label(row.get(5)?, row.get(6)?)?,
             })
         })
     }

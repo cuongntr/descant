@@ -49,7 +49,14 @@ fn each_tool_gives_its_params_whole() {
             .unwrap_or_default()
     };
     assert_eq!(properties(Tool::Team), Vec::<String>::new());
-    assert_eq!(properties(Tool::Send), ["body", "client_id", "to"]);
+    assert_eq!(
+        properties(Tool::Send),
+        ["body", "client_id", "kind", "reply_to", "to"]
+    );
+    let kinds = schema(Tool::Send).to_string();
+    for kind in ["task", "handback", "rework", "ask", "note", "alert"] {
+        assert!(kinds.contains(&format!("\"{kind}\"")), "{kind}: {kinds}");
+    }
     assert_eq!(
         required(Tool::Send),
         [json!("to"), json!("body"), json!("client_id")]
