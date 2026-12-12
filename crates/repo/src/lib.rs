@@ -795,8 +795,9 @@ fn hardened(command: &mut Command) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_ATTR_NOSYSTEM", "1")
-        // A missing object is an error, never a fetch that could run a remote's program (Git
-        // 2.44 and later; older ones are covered by the allowlist and `promisor=false`).
+        // A missing object is an error, never a fetch that could run a remote's program. Git
+        // before 2.44 ignores it; there the allowlist, which refuses `extensions.*` and every
+        // `remote.origin.*` key but `url` and `fetch`, is what stops a lazy fetch.
         .env("GIT_NO_LAZY_FETCH", "1");
     for setting in COPY_SETTINGS {
         command.arg("-c").arg(setting);
