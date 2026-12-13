@@ -1,0 +1,16 @@
+# Descant's verification of its own candidates (D-013), read at an assignment's base commit.
+#
+# The command is the one AGENTS.md asks of every change before it is handed back: format,
+# clippy pedantic, every test, the pi extension's build and tests, the dependency direction and
+# the offline scenarios. It spends no agent quota.
+command = ["cargo", "xtask", "verify"]
+
+# A full verify takes 6 to 15 minutes on a warm build; a cold one, with the first `npm ci`,
+# takes longer. 45 minutes leaves room for a cold build without letting a hung test hold the
+# team's queue for the default hour.
+timeout_minutes = 45
+
+# Ignored files are kept between runs: `target/` and `adapters/pi/node_modules/` save a full
+# rebuild and reinstall at each run. Cargo and npm track their own inputs, so a stale artifact
+# passing a failing candidate is unlikely here; each run records that it kept them.
+keep_ignored = true
