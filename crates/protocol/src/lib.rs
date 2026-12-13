@@ -393,6 +393,9 @@ pub struct SessionState {
     /// The Human's open teams, by name, any of which it may attend.
     #[serde(default)]
     pub open_teams: Vec<String>,
+    /// The Human's role card in the team it attends (D-015); `None` when it attends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
 }
 
 /// The params of `session.turn_start`.
@@ -444,12 +447,16 @@ pub struct Waited {
 }
 
 /// The answer of `session.turn_start`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct TurnStarted {
     /// The batch for the agent to be given in this turn, ending with its mark; `None` when no
     /// turn was opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
+    /// The Human's role card in the team the session attends (D-015), for an agent that adds it
+    /// to each turn's system prompt, as pi's extension does; `None` when it attends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
 }
 
 /// How the agent says a turn of an attended session ended.
@@ -865,6 +872,22 @@ pub struct TeamDescription {
     pub may_message_roles: Vec<String>,
     /// The roles the caller may start a worker for.
     pub may_start: Vec<String>,
+    /// Every role of the team, with its description when the score gives one.
+    #[serde(default)]
+    pub roles: Vec<RoleEntry>,
+    /// The caller's role card (D-015): Descant's team text, then the score's prompts.
+    #[serde(default)]
+    pub card: String,
+}
+
+/// A role in [`TeamDescription`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RoleEntry {
+    /// The role's name.
+    pub role: String,
+    /// What it is for, in one line, when the score says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// A participant in [`TeamDescription`].
@@ -917,6 +940,9 @@ pub struct FoundResult {
     pub participant: u64,
     /// The role the Human takes: the score's founder.
     pub role: String,
+    /// That role's card (D-015), for the session that founded the team.
+    #[serde(default)]
+    pub card: String,
 }
 
 /// The result of `start`: the worker's process has started.

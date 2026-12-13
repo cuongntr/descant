@@ -794,6 +794,11 @@
     "FoundResult": {
       "description": "The result of `team.found`.",
       "properties": {
+        "card": {
+          "default": "",
+          "description": "That role's card (D-015), for the session that founded the team.",
+          "type": "string"
+        },
         "participant": {
           "description": "The Human's participant id in it.",
           "format": "uint64",
@@ -1781,6 +1786,26 @@
       ],
       "type": "object"
     },
+    "RoleEntry": {
+      "description": "A role in [`TeamDescription`].",
+      "properties": {
+        "description": {
+          "description": "What it is for, in one line, when the score says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "The role's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
     "SendParams": {
       "additionalProperties": false,
       "description": "The params of the `send` tool.",
@@ -1928,6 +1953,13 @@
             "null"
           ]
         },
+        "card": {
+          "description": "The Human's role card in the team it attends (D-015); `None` when it attends none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "open_teams": {
           "default": [],
           "description": "The Human's open teams, by name, any of which it may attend.",
@@ -2041,6 +2073,11 @@
     "TeamDescription": {
       "description": "The result of `team.describe`: what the caller may reach under the team's score. A start\nmay still be refused when a limit is reached.",
       "properties": {
+        "card": {
+          "default": "",
+          "description": "The caller's role card (D-015): Descant's team text, then the score's prompts.",
+          "type": "string"
+        },
         "may_message": {
           "description": "The participants the caller may message, in the order they joined.",
           "items": {
@@ -2071,6 +2108,14 @@
         "role": {
           "description": "The caller's role.",
           "type": "string"
+        },
+        "roles": {
+          "default": [],
+          "description": "Every role of the team, with its description when the score gives one.",
+          "items": {
+            "$ref": "#/$defs/RoleEntry"
+          },
+          "type": "array"
         },
         "team": {
           "description": "The team's name.",
@@ -2261,6 +2306,13 @@
       "properties": {
         "batch": {
           "description": "The batch for the agent to be given in this turn, ending with its mark; `None` when no\nturn was opened.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "card": {
+          "description": "The Human's role card in the team the session attends (D-015), for an agent that adds it\nto each turn's system prompt, as pi's extension does; `None` when it attends none.",
           "type": [
             "string",
             "null"

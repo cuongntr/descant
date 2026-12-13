@@ -387,8 +387,16 @@ impl Session {
     /// `refuse`: the read-only sandbox and the `untrusted` approval policy, so whatever is not
     /// a plain read asks, and every request is refused. `allow`: `never` with the
     /// `danger-full-access` sandbox.
+    ///
+    /// `card` is the worker's role card, given on the worker's input as the thread's
+    /// `developerInstructions`, added to Codex's own (D-015); `baseInstructions` is left unset.
     #[must_use]
-    pub fn new(cwd: &str, model: Option<&str>, permissions: Permissions) -> (Self, String) {
+    pub fn new(
+        cwd: &str,
+        model: Option<&str>,
+        permissions: Permissions,
+        card: Option<&str>,
+    ) -> (Self, String) {
         let (approval, sandbox) = match permissions {
             Permissions::Refuse => ("untrusted", "read-only"),
             Permissions::Allow => ("never", "danger-full-access"),
@@ -401,6 +409,9 @@ impl Session {
         });
         if let Some(model) = model {
             thread_params["model"] = model.into();
+        }
+        if let Some(card) = card {
+            thread_params["developerInstructions"] = card.into();
         }
         let mut session = Self {
             next_id: 1,

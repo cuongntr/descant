@@ -13,14 +13,14 @@ use descant_domain::authorize::{
 };
 use descant_domain::ids::{ClientId, MailId, ParticipantId, SessionId, TeamId};
 use descant_domain::mail::{Body, Label};
-use descant_domain::score::{Isolation, Permissions, RoleName, Score};
+use descant_domain::score::{Isolation, Permissions, RoleName};
 use descant_domain::team;
 use descant_domain::waiting::Attending;
 use descant_protocol::{
     Call, Caller, Credential, DaemonStatus, Faulted, FoundArgs, FoundResult, Health, Inbox,
-    InboxMail, MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, SendArgs, SendResult,
-    SessionState, StartArgs, Stopping, TeamDescription, TeamHealth, TeamSummary, View, ViewArgs,
-    Waited, rpc_error,
+    InboxMail, MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, RoleEntry, SendArgs,
+    SendResult, SessionState, StartArgs, Stopping, TeamDescription, TeamHealth, TeamSummary, View,
+    ViewArgs, Waited, rpc_error,
 };
 use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
@@ -218,8 +218,9 @@ fn session_call(
     };
     match (action, call) {
         (SessionAction::TurnStart, Call::SessionTurnStart(start)) => {
-            let started =
+            let mut started =
                 sessions::turn_start(store, caller.human, caller.attended, session, &start.args)?;
+            started.card = attended_card(store, session)?;
             return Ok(Served::Answer(Response::result(id, &started)));
         }
         (SessionAction::TurnEnd, Call::SessionTurnEnd(end)) => {
@@ -268,6 +269,7 @@ fn session_call(
 fn session_state(store: &Store, session: SessionId) -> Result<SessionState, StoreError> {
     Ok(SessionState {
         session: session.get(),
+        card: attended_card(store, session)?,
         attends: store.attended_membership(session)?.map(|m| m.name),
         open_teams: store
             .human_memberships()?
@@ -276,6 +278,31 @@ fn session_state(store: &Store, session: SessionId) -> Result<SessionState, Stor
             .map(|m| m.name)
             .collect(),
     })
+}
+
+/// The Human's role card in the team `session` attends; `None` when it attends none, or the
+/// team's score no longer checks.
+fn attended_card(store: &Store, session: SessionId) -> Result<Option<String>, StoreError> {
+    let Some(membership) = store.attended_membership(session)? else {
+        return Ok(None);
+    };
+    let Ok(checked) = team_rules(store, membership.team)? else {
+        return Ok(None);
+    };
+    let Some(me) = store
+        .members(membership.team)?
+        .into_iter()
+        .find(|m| m.id == membership.participant)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(card_of(
+        store,
+        &checked,
+        &membership,
+        me.id,
+        &me.role,
+    )?))
 }
 
 /// Who a credential belongs to; `None` when it is no one's.
@@ -516,7 +543,7 @@ enum TeamFault {
 fn team_rules(
     store: &Store,
     team: TeamId,
-) -> Result<Result<descant_domain::score::Score, TeamFault>, StoreError> {
+) -> Result<Result<descant_score::Checked, TeamFault>, StoreError> {
     let Some(text) = store.score_text(team)? else {
         return Ok(Err(TeamFault::ScoreMissing));
     };
@@ -535,9 +562,7 @@ fn team_rules(
             }
         },
     };
-    Ok(descant_score::check_with(&text, &given(&prompts))
-        .map(|checked| checked.score)
-        .map_err(TeamFault::ScoreFails))
+    Ok(descant_score::check_with(&text, &given(&prompts)).map_err(TeamFault::ScoreFails))
 }
 
 /// Prompt texts as [`descant_score::check_with`] takes them.
@@ -568,8 +593,8 @@ fn team_call(
              id to start it again: one of the two",
         ));
     }
-    let rules = match team_rules(store, membership.team)? {
-        Ok(rules) => rules,
+    let checked = match team_rules(store, membership.team)? {
+        Ok(checked) => checked,
         Err(TeamFault::ScoreMissing) => {
             return answer(internal(id, "the team is gone from the state database"));
         }
@@ -581,8 +606,9 @@ fn team_call(
             return answer(internal(id, &message));
         }
     };
+    let rules = &checked.score;
     let members = store.members(membership.team)?;
-    let decision = authorize::authorize(&rules, &members, membership.participant, action);
+    let decision = authorize::authorize(rules, &members, membership.participant, action);
     match (decision, call) {
         (Err(refusal), _) => {
             refuse_in_team(store, id, membership, call, &refusal).map(Served::Answer)
@@ -591,9 +617,15 @@ fn team_call(
             let response = send_mail(store, id, membership, recipient, call, &send.args)?;
             Ok(Served::Deliver(response, recipient))
         }
-        (Ok(Allowed::Start(role)), Call::Start(start)) => {
-            start_new(store, id, membership, by_human, &rules, &role, &start.args)
-        }
+        (Ok(Allowed::Start(role)), Call::Start(start)) => start_new(
+            store,
+            id,
+            membership,
+            by_human,
+            &checked,
+            &role,
+            &start.args,
+        ),
         (Ok(Allowed::StartAgain(_)), Call::Start(start))
             if start.args.agent.is_some() || start.args.model.is_some() =>
         {
@@ -605,7 +637,9 @@ fn team_call(
             ))
         }
         // A worker that runs already is left running: `workers` decides, since only it knows.
-        (Ok(Allowed::StartAgain(worker)), Call::Start(_)) => start_plan(store, id, &rules, worker),
+        (Ok(Allowed::StartAgain(worker)), Call::Start(_)) => {
+            start_plan(store, id, &checked, membership, worker)
+        }
         (Ok(Allowed::Stop(worker)), Call::Stop(_)) => Ok(Served::Stop { id, worker }),
         (Ok(Allowed::Describe(reach)), Call::TeamDescribe(_)) => answer(Response::result(
             id,
@@ -623,6 +657,25 @@ fn team_call(
                     .collect(),
                 may_message_roles: reach.may_message.iter().map(ToString::to_string).collect(),
                 may_start: reach.may_start.iter().map(ToString::to_string).collect(),
+                roles: rules
+                    .roles()
+                    .keys()
+                    .map(|role| RoleEntry {
+                        role: role.to_string(),
+                        description: checked
+                            .cards
+                            .roles
+                            .get(role)
+                            .and_then(|c| c.description.clone()),
+                    })
+                    .collect(),
+                card: card_of(
+                    store,
+                    &checked,
+                    membership,
+                    membership.participant,
+                    &reach.role,
+                )?,
             },
         )),
         (Ok(_), _) => {
@@ -638,10 +691,11 @@ fn start_new(
     id: u64,
     membership: &Membership,
     by_human: bool,
-    rules: &Score,
+    checked: &descant_score::Checked,
     role: &RoleName,
     args: &StartArgs,
 ) -> Result<Served, StoreError> {
+    let rules = &checked.score;
     let named = match named_agent(args, by_human) {
         Ok(named) => named,
         Err(message) => {
@@ -677,7 +731,7 @@ fn start_new(
         membership.participant,
         isolation.name(),
     )?;
-    start_plan(store, id, rules, worker)
+    start_plan(store, id, checked, membership, worker)
 }
 
 /// What the Human named for a new worker in `start` (FEAT-002/WP-026); `config.toml` decides
@@ -726,9 +780,11 @@ fn named_agent(args: &StartArgs, by_human: bool) -> Result<Named, String> {
 fn start_plan(
     store: &Store,
     id: u64,
-    rules: &Score,
+    checked: &descant_score::Checked,
+    membership: &Membership,
     worker: ParticipantId,
 ) -> Result<Served, StoreError> {
+    let rules = &checked.score;
     let Some(worker) = store.worker(worker)? else {
         return Ok(Served::Answer(internal(
             id,
@@ -740,14 +796,69 @@ fn start_plan(
         .map_or((Permissions::Refuse, Isolation::None), |role| {
             (role.permissions, role.isolation)
         });
+    let card = card_of(store, checked, membership, worker.id, &worker.role)?;
     Ok(Served::Start {
         id,
         plan: StartPlan {
             worker,
             permissions,
             isolation,
+            card,
         },
     })
+}
+
+/// The role card of `participant`, in `role` of `membership`'s team (D-015): Descant's team
+/// text, then the score's common prompt and the role's own.
+fn card_of(
+    store: &Store,
+    checked: &descant_score::Checked,
+    membership: &Membership,
+    participant: ParticipantId,
+    role: &RoleName,
+) -> Result<String, StoreError> {
+    let score_name = store
+        .teams()?
+        .into_iter()
+        .find(|t| t.id == membership.team)
+        .map(|t| t.score)
+        .unwrap_or_default();
+    Ok(card_text(
+        checked,
+        &membership.name,
+        &score_name,
+        participant,
+        role,
+    ))
+}
+
+/// [`card_of`] once the team's names are known.
+pub(crate) fn card_text(
+    checked: &descant_score::Checked,
+    team: &str,
+    score_name: &str,
+    participant: ParticipantId,
+    role: &RoleName,
+) -> String {
+    let descriptions: BTreeMap<RoleName, String> = checked
+        .cards
+        .roles
+        .iter()
+        .filter_map(|(r, c)| c.description.clone().map(|d| (r.clone(), d)))
+        .collect();
+    let holder = descant_domain::card::Holder {
+        team,
+        score_name,
+        participant,
+        role,
+    };
+    let text = descant_domain::card::team_text(&checked.score, holder, &descriptions);
+    let own = checked
+        .cards
+        .roles
+        .get(role)
+        .and_then(|c| c.prompt.as_deref());
+    descant_domain::card::card(&text, checked.cards.common.as_deref(), own)
 }
 
 fn send_mail(
@@ -814,8 +925,8 @@ fn found_team(
         .filter(|(path, _)| named.contains(path))
         .map(|(path, text)| (path.clone(), text.clone()))
         .collect();
-    let rules = match descant_score::check_with(&args.score_text, &given(&prompts)) {
-        Ok(checked) => checked.score,
+    let checked = match descant_score::check_with(&args.score_text, &given(&prompts)) {
+        Ok(checked) => checked,
         Err(findings) => {
             let listed: Vec<String> = findings.iter().map(ToString::to_string).collect();
             return Ok(invalid(format!(
@@ -836,7 +947,7 @@ fn found_team(
             args.directory
         )));
     }
-    let founder = rules.founder();
+    let founder = checked.score.founder().clone();
     let kept = if prompts.is_empty() {
         None
     } else {
@@ -853,12 +964,14 @@ fn found_team(
     if let Some(session) = session {
         sessions::attend(store, session, Some(participant))?;
     }
+    let card = card_text(&checked, &name, &args.score, participant, &founder);
     Ok(Response::result(
         id,
         &FoundResult {
             team: name,
             participant: participant.get(),
             role: founder.to_string(),
+            card,
         },
     ))
 }

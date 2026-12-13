@@ -8,6 +8,7 @@
 pub mod assignment;
 pub mod authorize;
 pub mod batch;
+pub mod card;
 pub mod ids;
 pub mod mail;
 pub mod score;

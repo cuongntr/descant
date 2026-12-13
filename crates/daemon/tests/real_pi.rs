@@ -528,6 +528,7 @@ fn reported_tools(real: &Real) -> Vec<Value> {
         extension: &extension.display().to_string(),
         credential_file: &state.join("none.credential").display().to_string(),
         state_dir: &state.display().to_string(),
+        card_file: None,
     };
     let launch = descant_agents::pi::launch(Some(MODEL), &paths);
     let mut pi = Command::new(real_pi())
@@ -746,4 +747,53 @@ fn a_real_pi_and_claude_code_worker_exchange_mail() {
     drop(c);
     drop(daemon);
     real.configuration_unchanged();
+}
+
+/// AC-020 for pi: a worker whose role's prompt asks for a token at the start of every mail
+/// begins its mail with it; the card reached it from the daemon's launch. One of two runs must
+/// pass; a run whose output shows the provider failing is reported as such.
+#[test]
+fn a_real_pi_worker_follows_its_role_card() {
+    let test = "a_real_pi_worker_follows_its_role_card";
+    if std::env::var_os(AGENT_DIR_ENV).is_none() {
+        eprintln!("{test}: skipped, {AGENT_DIR_ENV} is not set");
+        return;
+    }
+    common::one_of_two(test, || {
+        let real = Real::new(test).unwrap();
+        plan_roles(&real.state, &[("carded", &format!("pi:{MODEL}"))]);
+        let path = format!(
+            "{}:{}",
+            real.wrapper.display(),
+            std::env::var("PATH").unwrap()
+        );
+        let env = [
+            ("PATH", path.as_str()),
+            ("PI_CODING_AGENT_DIR", real.agent_dir.to_str().unwrap()),
+            ("DESCANT_TEST_DESCANT", real.descant.as_str()),
+        ];
+        let daemon = Daemon::start_real(&real.state, &env);
+        let mut c = daemon.connect();
+        let credential = daemon.human_credential();
+        let answer = c.call(
+            "team.found",
+            &json!({"credential": credential, "score": "carded", "score_text": common::CARD_SCORE,
+                "directory": real.project, "name": "carded"}),
+        );
+        assert_eq!(answer["result"]["team"], "carded", "{answer}");
+        let started = c.call(
+            "start",
+            &json!({"credential": credential, "team": "carded", "role": "carded"}),
+        );
+        let worker = started["result"]["participant"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{started}"));
+        let sent = c.call(
+            "send",
+            &json!({"credential": credential, "team": "carded", "to": worker.to_string(),
+                "client_id": "ask", "body": common::CARD_ASK}),
+        );
+        assert!(sent["result"]["mail"].is_u64(), "{sent}");
+        common::card_run(&mut c, &credential, worker, TURN_WAIT, &real.told)
+    });
 }

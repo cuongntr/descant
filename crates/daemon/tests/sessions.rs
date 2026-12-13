@@ -770,3 +770,47 @@ fn a_session_named_by_id_alone_succeeds_the_one_its_process_ran() {
         later
     );
 }
+
+/// An attended session is given the Human's role card where it learns its team (AC-020): in
+/// attending, in `team.describe`, and at each turn's start, for the agent's own instructions;
+/// a session that attends no team is given none.
+#[test]
+fn ac_020_an_attended_session_is_given_the_humans_role_card() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let (_, human) = world.found(&mut c, &daemon, "crew");
+    let session = Session::codex("a");
+    let registered = session.call(&mut c, "session.register", json!({}));
+    assert!(registered["result"]["card"].is_null(), "{registered}");
+
+    let opening = format!(
+        "You are participant {} in role `lead` of team `crew`, founded from the score `crew`.",
+        human.get()
+    );
+    let attended = session.attend(&mut c, "crew");
+    let card = attended["result"]["card"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{attended}"));
+    assert!(card.contains(&opening), "{card}");
+    assert!(card.contains("`peer`"), "{card}");
+    let described = session.call(&mut c, "team.describe", json!({}));
+    assert_eq!(described["result"]["card"], card, "{described}");
+    assert_eq!(
+        described["result"]["roles"],
+        json!([{"role": "lead"}, {"role": "peer"}]),
+        "{described}"
+    );
+    let started = session.call(&mut c, "session.turn_start", json!({"agent_turn": "t1"}));
+    assert_eq!(started["result"]["card"], card, "{started}");
+    // The founder is given its card with the team.
+    let founded = c.call(
+        "team.found",
+        &json!({"credential": daemon.human_credential(), "score": "crew",
+            "score_text": SCORE, "directory": world.project, "name": "other"}),
+    );
+    let card = founded["result"]["card"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{founded}"));
+    assert!(card.contains("in role `lead` of team `other`"), "{card}");
+}

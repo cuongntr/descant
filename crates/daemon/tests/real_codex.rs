@@ -791,3 +791,52 @@ fn tool_calls(asked: &Path, told: &Path) -> Vec<(Value, Value)> {
         })
         .collect()
 }
+
+/// AC-020 for Codex: a worker whose role's prompt asks for a token at the start of every mail
+/// begins its mail with it; the card reached it as `developerInstructions` from the daemon. One
+/// of two runs must pass; a run whose output shows the provider failing is reported as such.
+#[test]
+fn a_real_codex_worker_follows_its_role_card() {
+    let test = "a_real_codex_worker_follows_its_role_card";
+    if std::env::var_os(HOME_ENV).is_none() {
+        eprintln!("{test}: skipped, {HOME_ENV} is not set");
+        return;
+    }
+    common::one_of_two(test, || {
+        let real = Real::new(test).unwrap();
+        let log = real.dir.path().join("codex.jsonl");
+        let wrapper = common::logging_agent(real.dir.path(), "codex", &log);
+        plan_roles(&real.state, &[("carded", &format!("codex:{MODEL}"))]);
+        let path = format!("{}:{}", wrapper.display(), std::env::var("PATH").unwrap());
+        let env = [
+            ("PATH", path.as_str()),
+            ("CODEX_HOME", real.home.to_str().unwrap()),
+            ("DESCANT_TEST_DESCANT", real.descant.as_str()),
+        ];
+        let daemon = Daemon::start_real(&real.state, &env);
+        let mut c = daemon.connect();
+        let credential = daemon.human_credential();
+        let answer = c.call(
+            "team.found",
+            &json!({"credential": credential, "score": "carded", "score_text": common::CARD_SCORE,
+                "directory": real.project, "name": "carded"}),
+        );
+        assert_eq!(answer["result"]["team"], "carded", "{answer}");
+        let started = c.call(
+            "start",
+            &json!({"credential": credential, "team": "carded", "role": "carded"}),
+        );
+        let worker = started["result"]["participant"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{started}"));
+        let sent = c.call(
+            "send",
+            &json!({"credential": credential, "team": "carded", "to": worker.to_string(),
+                "client_id": "ask", "body": common::CARD_ASK}),
+        );
+        assert!(sent["result"]["mail"].is_u64(), "{sent}");
+        let run = common::card_run(&mut c, &credential, worker, TURN_WAIT, &log);
+        real.humans_config_unchanged();
+        run
+    });
+}

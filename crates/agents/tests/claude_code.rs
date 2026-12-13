@@ -351,7 +351,7 @@ const TOOLS: claude_code::DescantTools<'static> = claude_code::DescantTools {
 fn the_launch_keeps_the_humans_configuration_out_and_sets_the_permission_behaviour() {
     let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|w| w == pair);
     for permissions in [Permissions::Refuse, Permissions::Allow] {
-        let launch = claude_code::launch(Some("haiku"), permissions, &TOOLS);
+        let launch = claude_code::launch(Some("haiku"), permissions, &TOOLS, None);
         assert_eq!(launch.program, "claude");
         let args = &launch.args;
         assert!(has(args, ["--input-format", "stream-json"]));
@@ -391,7 +391,7 @@ fn the_launch_keeps_the_humans_configuration_out_and_sets_the_permission_behavio
             "{args:?}"
         );
     }
-    let default_model = claude_code::launch(None, Permissions::Refuse, &TOOLS);
+    let default_model = claude_code::launch(None, Permissions::Refuse, &TOOLS, None);
     assert!(!default_model.args.iter().any(|a| a == "--model"));
 }
 

@@ -67,6 +67,11 @@ fn initialize_agrees_a_version_and_offers_tools() {
         json!({"listChanged": false})
     );
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "descant");
+    // How mail arrives and is answered, for every agent's instructions (AC-020).
+    assert_eq!(
+        answers[0]["result"]["instructions"],
+        descant_protocol::tools::INSTRUCTIONS
+    );
     assert_eq!(answers[1]["result"]["protocolVersion"], MCP_VERSIONS[0]);
     assert_eq!(answers[2], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
 }

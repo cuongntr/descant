@@ -401,6 +401,62 @@ fn a_worker_runs_the_agent_and_model_the_human_named_at_its_start() {
     assert_eq!(agents, ["codex", "claude-code", "pi", "codex"], "{status}");
 }
 
+/// Each worker's agent gets its role card added to its own instructions (AC-020, D-015): Claude
+/// Code and pi read it from a 0600 file their launch names, Codex is given it as
+/// `developerInstructions` when its thread starts; the card's text is never in an argument.
+#[test]
+fn ac_020_each_worker_is_given_its_role_card_without_it_in_its_arguments() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "silent")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let start =
+        |c: &mut Connection, args: Value| participant(&c.call("start", &human.params(args)));
+    let opening =
+        |worker: u64| format!("You are participant {worker} in role `peer` of team `crew`");
+    for (agent, flag) in [
+        ("claude-code", "--append-system-prompt-file"),
+        ("pi", "--append-system-prompt"),
+    ] {
+        let worker = start(
+            &mut c,
+            json!({"role": "peer", "agent": agent, "model": "completed"}),
+        );
+        let (_, _, args) = wait_started(&world.state, worker);
+        let file = world.state.worker_card(worker);
+        let named = format!("{flag} {}", std::path::absolute(&file).unwrap().display());
+        assert!(args.contains(&named), "{agent}: {args}");
+        assert_eq!(mode(&file), 0o600, "{agent}");
+        let card = std::fs::read_to_string(&file).unwrap();
+        assert!(card.contains(&opening(worker)), "{agent}: {card}");
+        assert!(!args.contains("You are participant"), "{agent}: {args}");
+        // Gone with its worker, as the credential is.
+        human.stop(&mut c, worker);
+        assert!(!file.exists(), "{agent}");
+    }
+    let codex = start(
+        &mut c,
+        json!({"role": "peer", "agent": "codex", "model": "completed"}),
+    );
+    let (_, _, args) = wait_started(&world.state, codex);
+    assert!(!args.contains("You are participant"), "{args}");
+    eventually("Codex's thread to start", || {
+        given(&world.state, codex)
+            .iter()
+            .any(|m| m["method"] == "thread/start")
+    });
+    let thread = given(&world.state, codex)
+        .into_iter()
+        .find(|m| m["method"] == "thread/start")
+        .unwrap();
+    let instructions = thread["params"]["developerInstructions"].as_str().unwrap();
+    assert!(instructions.contains(&opening(codex)), "{thread}");
+    let file = world.state.worker_card(codex);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), instructions);
+    assert_eq!(mode(&file), 0o600);
+}
+
 /// Only the Human names an agent or a model, only for a new worker, and only one Descant knows;
 /// each other case is a fault of the call, which starts nothing.
 #[test]
@@ -1623,20 +1679,32 @@ fn a_workers_send_killed_before_its_reply_is_recorded_once() {
     );
     assert_eq!(inbox(&mut c)["result"], expected);
 
-    // What each may reach: the Human as the score's lead, the worker as a peer.
-    let describe =
-        |c: &mut Connection, params: Value| c.call("team.describe", &params)["result"].clone();
+    // What each may reach: the Human as the score's lead, the worker as a peer; each with its
+    // card, which names it.
+    let describe = |c: &mut Connection, params: Value| {
+        let mut described = c.call("team.describe", &params)["result"].clone();
+        let card = described["card"].take();
+        let opening = format!(
+            "You are participant {} in role `{}` of team `crew`",
+            described["participant"],
+            described["role"].as_str().unwrap()
+        );
+        assert!(card.as_str().unwrap().contains(&opening), "{card}");
+        described
+    };
     assert_eq!(
         describe(&mut c, human.params(json!({}))),
         json!({"team": "crew", "participant": 1, "role": "lead",
                "may_message": [{"participant": peer, "role": "peer"}],
-               "may_message_roles": ["peer", "stuck"], "may_start": ["peer", "stuck"]})
+               "may_message_roles": ["peer", "stuck"], "may_start": ["peer", "stuck"],
+               "card": null, "roles": [{"role": "lead"}, {"role": "peer"}, {"role": "stuck"}]})
     );
     assert_eq!(
         describe(&mut c, json!({"credential": credential.trim()})),
         json!({"team": "crew", "participant": peer, "role": "peer",
                "may_message": [{"participant": 1, "role": "lead"}],
-               "may_message_roles": ["lead"], "may_start": ["peer"]})
+               "may_message_roles": ["lead"], "may_start": ["peer"],
+               "card": null, "roles": [{"role": "lead"}, {"role": "peer"}, {"role": "stuck"}]})
     );
 }
 

@@ -408,10 +408,10 @@ pub(crate) fn turn_start(
         .wakes
         .turn_started(session, agent_turn, &args.wakes);
     let Some(participant) = store.session(session)?.and_then(|s| s.attends) else {
-        return Ok(TurnStarted { batch: None });
+        return Ok(TurnStarted::default());
     };
     let Some((team, _)) = store.participant(participant)? else {
-        return Ok(TurnStarted { batch: None });
+        return Ok(TurnStarted::default());
     };
     if let Some(open) = store.open_turn_of(participant)?
         && open.session() == Some(session)
@@ -423,7 +423,7 @@ pub(crate) fn turn_start(
         delivery::settle(store, team, participant, &end)?;
     }
     let Some(offered) = delivery::offer_attended(store, participant, session)? else {
-        return Ok(TurnStarted { batch: None });
+        return Ok(TurnStarted::default());
     };
     crash_point("session_offer");
     delivery::bind(
@@ -450,7 +450,10 @@ pub(crate) fn turn_start(
         descant_agents::batch_text(&mails),
         mark(human, offered.turn)
     );
-    Ok(TurnStarted { batch: Some(batch) })
+    Ok(TurnStarted {
+        batch: Some(batch),
+        card: None,
+    })
 }
 
 /// A turn of `session` ended: the session is idle, and its open turn, when the end names it,

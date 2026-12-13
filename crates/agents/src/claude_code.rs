@@ -107,9 +107,16 @@ pub fn sub_agent_tools(started: &Started) -> Vec<&str> {
 /// The command that starts a Claude Code worker: stream-json both ways, no session kept on disk,
 /// none of the Human's settings, hooks or MCP servers, Descant's tools allowed, no sub-agents,
 /// and the permission behaviour the role's score chose. `model` is the Human's choice for the
-/// role; without one, the agent's default is used.
+/// role; without one, the agent's default is used. `card_file` names the 0600 file holding the
+/// worker's role card, added to Claude Code's own system prompt (D-015), so the card is never in
+/// the process's arguments.
 #[must_use]
-pub fn launch(model: Option<&str>, permissions: Permissions, tools: &DescantTools<'_>) -> Launch {
+pub fn launch(
+    model: Option<&str>,
+    permissions: Permissions,
+    tools: &DescantTools<'_>,
+    card_file: Option<&str>,
+) -> Launch {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -145,6 +152,9 @@ pub fn launch(model: Option<&str>, permissions: Permissions, tools: &DescantTool
     }
     if let Some(model) = model {
         args.extend(["--model".into(), model.to_owned()]);
+    }
+    if let Some(card_file) = card_file {
+        args.extend(["--append-system-prompt-file".into(), card_file.to_owned()]);
     }
     Launch {
         program: PROGRAM.to_owned(),

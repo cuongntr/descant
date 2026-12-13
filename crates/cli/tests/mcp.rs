@@ -54,11 +54,23 @@ fn a_worker_answers_the_human_through_its_tools() {
         .collect();
     assert_eq!(names, ["team", "send", "start"]);
 
+    let mut team = mcp.call("team", &json!({})).unwrap();
+    // The worker's role card, its role prompt from the shipped score's file (AC-020).
+    let card = team["card"].take();
+    let card = card.as_str().unwrap();
+    let opening =
+        format!("You are participant {peer} in role `peer` of team `lead-peer`, founded from");
+    assert!(card.contains(&opening), "{card}");
+    assert!(card.contains("## Responsibility"), "{card}");
     assert_eq!(
-        mcp.call("team", &json!({})).unwrap(),
+        team,
         json!({"team": "lead-peer", "participant": peer, "role": "peer",
                "may_message": [{"participant": 1, "role": "lead"}],
-               "may_message_roles": ["lead", "peer"], "may_start": []})
+               "may_message_roles": ["lead", "peer"], "may_start": [], "card": null,
+               "roles": [
+                   {"role": "lead",
+                    "description": "Splits the request among peers and brings their answers together"},
+                   {"role": "peer", "description": "Does the part the lead asks for"}]})
     );
 
     assert_eq!(home.ok(&["inbox"]).trim(), "no mail");

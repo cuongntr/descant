@@ -226,6 +226,13 @@ impl StateDir {
         self.workers().join(format!("{participant}.credential"))
     }
 
+    /// A worker's role card (D-015), while it runs: a 0600 file its agent reads at launch, so the
+    /// card is never in the process's arguments.
+    #[must_use]
+    pub fn worker_card(&self, participant: u64) -> PathBuf {
+        self.workers().join(format!("{participant}.card"))
+    }
+
     /// Descant's extension for pi, written from the daemon's binary as it starts; pi workers
     /// load it.
     #[must_use]

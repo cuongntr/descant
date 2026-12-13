@@ -58,6 +58,8 @@ pub(crate) struct StartPlan {
     pub(crate) worker: Worker,
     pub(crate) permissions: Permissions,
     pub(crate) isolation: Isolation,
+    /// Its role card (D-015), added to its agent's own instructions at launch.
+    pub(crate) card: String,
 }
 
 /// What a worker's task is asked to do.
@@ -245,6 +247,8 @@ struct ToolPaths {
     program: String,
     credential_file: String,
     state_dir: String,
+    /// The worker's role card file.
+    card_file: String,
     /// Descant's extension for pi.
     pi_extension: String,
 }
@@ -254,6 +258,7 @@ impl ToolPaths {
         state: &StateDir,
         descant: &std::path::Path,
         credential_file: &std::path::Path,
+        card_file: &std::path::Path,
     ) -> Result<Self, String> {
         let utf8 = |what: &str, path: &std::path::Path| {
             let path = std::path::absolute(path).map_err(|e| format!("{what}: {e}"))?;
@@ -267,6 +272,7 @@ impl ToolPaths {
         Ok(Self {
             program: utf8("the descant binary", descant)?,
             credential_file: utf8("the credential file", credential_file)?,
+            card_file: utf8("the role card file", card_file)?,
             state_dir: utf8("the state directory", state.root())?,
             pi_extension: utf8("Descant's extension for pi", &state.pi_extension())?,
         })
@@ -277,6 +283,7 @@ impl ToolPaths {
             extension: &self.pi_extension,
             credential_file: &self.credential_file,
             state_dir: &self.state_dir,
+            card_file: Some(&self.card_file),
         }
     }
 
@@ -549,6 +556,7 @@ impl Workers {
             }
             Err(e) => {
                 let _ = std::fs::remove_file(self.state.worker_credential(id.get()));
+                let _ = std::fs::remove_file(self.state.worker_card(id.get()));
                 let cause = format!("it did not start: {e}");
                 let why = format!("worker {} did not start: {e}", id.get());
                 let _ = self
@@ -676,9 +684,10 @@ impl Workers {
         // Refused at a version known to break Descant; warned at one it was not tested with.
         let (program, warning) = agent::find(choice.agent).await.admits(choice.agent)?;
         let path = self.state.worker_credential(id.get());
+        let card_file = self.state.worker_card(id.get());
         // The program is the file whose version was just asked for.
         let descant = self.descant.as_deref().map_err(Clone::clone)?;
-        let paths = ToolPaths::new(&self.state, descant, &path)?;
+        let paths = ToolPaths::new(&self.state, descant, &path, &card_file)?;
         let Spoken {
             args,
             env,
@@ -690,7 +699,11 @@ impl Workers {
             plan.permissions,
             paths,
             &worker.directory,
+            &plan.card,
         )?;
+        // Written for every agent, read by Claude Code's and pi's launch; Codex gets it on its
+        // input. Private, as the credential is: the score's prompts may be the team's own.
+        state::write_private(&card_file, &plan.card).map_err(|e| e.to_string())?;
         self.give_credential(id, &path).await?;
         crash_point("credential");
 
@@ -770,10 +783,12 @@ fn speak(
     permissions: Permissions,
     paths: ToolPaths,
     directory: &str,
+    card: &str,
 ) -> Result<Spoken, String> {
     Ok(match agent {
         Agent::ClaudeCode => Spoken {
-            args: claude_code::launch(model, permissions, &paths.tools()).args,
+            args: claude_code::launch(model, permissions, &paths.tools(), Some(&paths.card_file))
+                .args,
             env: Vec::new(),
             driver: Driver::ClaudeCode {
                 written: 0,
@@ -784,7 +799,7 @@ fn speak(
         Agent::Codex => {
             let servers = codex_servers(std::path::Path::new(directory))?;
             let args = codex::launch(&paths.tools(), &servers).args;
-            let (session, first) = Session::new(directory, model, permissions);
+            let (session, first) = Session::new(directory, model, permissions, Some(card));
             Spoken {
                 args,
                 env: Vec::new(),
@@ -1391,6 +1406,7 @@ impl Task {
             eprintln!("descant daemon: recording worker {} stopped: {e}", id.get());
         }
         let _ = std::fs::remove_file(self.workers.state.worker_credential(id.get()));
+        let _ = std::fs::remove_file(self.workers.state.worker_card(id.get()));
     }
 }
 

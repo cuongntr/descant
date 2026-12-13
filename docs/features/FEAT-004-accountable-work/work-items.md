@@ -17,7 +17,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-005 | done | c732e83, c4abc8a; cargo xtask verify pass at f37bfd4 and at merged tree 7e6f7a12; independent check PASS round 2 |
 | WP-020 | done | f6030b4: verify pass; independent check PASS |
 | WP-018 | done | d467caa: verify pass; independent check PASS |
-| WP-019 | todo |  |
+| WP-019 | doing |  |
 | WP-021 | todo |  |
 | WP-006 | todo |  |
 | WP-007 | todo |  |

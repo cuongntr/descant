@@ -18,6 +18,7 @@ const PATHS: Paths<'static> = Paths {
     extension: "/work/state/pi/descant-pi.js",
     credential_file: "/work/state/workers/7.credential",
     state_dir: "/work/state",
+    card_file: Some("/work/state/workers/7.card"),
 };
 
 /// How the daemon's per-worker task would settle what the worker reported.

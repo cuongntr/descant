@@ -401,6 +401,9 @@ fn answer(line: &str, daemon: &mut dyn Daemon) -> Option<Value> {
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "descant", "version": env!("CARGO_PKG_VERSION")},
+                    // Descant's own text, not a team's: the agent reads it before a session
+                    // attends any team (D-015). A card comes in the tools' results.
+                    "instructions": descant_protocol::tools::INSTRUCTIONS,
                 }),
             )
         }

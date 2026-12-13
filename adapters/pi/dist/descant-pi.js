@@ -678,9 +678,17 @@ function attended(pi, options) {
     } catch {
       return void 0;
     }
-    if (typeof started.batch !== "string") return void 0;
+    const systemPrompt = typeof started.card === "string" && started.card !== "" ? `${event.systemPrompt}
+
+${started.card}` : void 0;
+    if (typeof started.batch !== "string") {
+      return systemPrompt === void 0 ? void 0 : { systemPrompt };
+    }
     run.batchMark = marksIn(started.batch, "descant-batch").at(-1) ?? null;
-    return { message: { customType: BATCH_TYPE, content: started.batch, display: true } };
+    return {
+      message: { customType: BATCH_TYPE, content: started.batch, display: true },
+      ...systemPrompt === void 0 ? {} : { systemPrompt }
+    };
   });
   pi.on("message_end", async (event) => {
     const message = event.message;

@@ -22,6 +22,10 @@ use crate::{
     SendArgs, SessionCaller, StartArgs, TeamArgs,
 };
 
+/// What Descant's MCP server tells an agent at `initialize`: Descant's own text, the same for
+/// every team (D-015).
+pub const INSTRUCTIONS: &str = descant_domain::card::DESCANT_TEXT;
+
 /// The params of the `team` tool: none.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

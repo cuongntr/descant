@@ -44,7 +44,7 @@ fn transcript(name: &str) -> String {
 }
 
 fn session(permissions: Permissions) -> Session {
-    Session::new("/work/repo", Some("gpt-6-luna"), permissions).0
+    Session::new("/work/repo", Some("gpt-6-luna"), permissions, None).0
 }
 
 fn body() -> Body {
@@ -296,7 +296,7 @@ fn the_session_asks_in_order_with_the_roles_permission_behaviour() {
         (Permissions::Refuse, "untrusted", "read-only"),
         (Permissions::Allow, "never", "danger-full-access"),
     ] {
-        let (mut session, first) = Session::new("/work/repo", None, permissions);
+        let (mut session, first) = Session::new("/work/repo", None, permissions, None);
         let first: Value = serde_json::from_str(&first).unwrap();
         assert_eq!(first["id"], 1);
         assert_eq!(first["method"], "initialize");

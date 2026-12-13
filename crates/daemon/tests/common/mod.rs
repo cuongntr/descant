@@ -1231,3 +1231,130 @@ pub fn jsonl(file: &Path) -> Vec<Value> {
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect()
 }
+
+/// The score of the real tests of role cards (AC-020): its `carded` role's prompt asks for
+/// [`CARD_TOKEN`] at the start of every mail, which no ask the test gives names.
+pub const CARD_SCORE: &str = "descant_score = 1\nfounder = \"lead\"\n\
+    [roles.lead]\nmay_message = [\"carded\"]\nmay_start = [\"carded\"]\n\
+    [roles.carded]\nmay_message = [\"lead\"]\n\
+    prompt = \"Begin the body of every mail you send with the token KESTREL-417, then one space.\"\n";
+
+/// What [`CARD_SCORE`]'s role prompt asks every mail to begin with.
+pub const CARD_TOKEN: &str = "KESTREL-417";
+
+/// The Human's ask to the `carded` worker: one mail to the lead, with no word of the token.
+pub const CARD_ASK: &str = "Use Descant's send tool to send one mail to the participant whose \
+    role is lead, saying that you are ready. Then reply with the single word: done";
+
+/// How one run of a test against a real agent ended.
+#[derive(Debug)]
+pub enum Run {
+    Passed,
+    /// The agent's log shows its provider failing: the line that shows it.
+    ProviderFailed(String),
+    /// Why it failed otherwise.
+    Failed(String),
+}
+
+/// Runs `run` until one run passes, at most twice: a real model may not follow its card every
+/// time, and its provider may fail. Each run is reported; a run whose provider failed is
+/// reported as such, and the test fails when no run passed.
+pub fn one_of_two(test: &str, mut run: impl FnMut() -> Run) {
+    let mut runs = Vec::new();
+    for attempt in 1..=2 {
+        let ran = run();
+        eprintln!("{test}: run {attempt}: {ran:?}");
+        if matches!(ran, Run::Passed) {
+            return;
+        }
+        runs.push(ran);
+    }
+    assert!(
+        !runs.iter().all(|r| matches!(r, Run::ProviderFailed(_))),
+        "{test}: the provider failed in both runs, nothing was shown: {runs:#?}"
+    );
+    panic!("{test}: neither run passed: {runs:#?}");
+}
+
+/// A wrapper of the real `program` on the test's `PATH` that keeps a copy of all it writes in
+/// `log`: the wrapper's directory, to put first on the daemon's `PATH`. Its version is asked of
+/// the real one directly.
+pub fn logging_agent(root: &Path, program: &str, log: &Path) -> PathBuf {
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join(program))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no {program} on PATH"));
+    let dir = root.join(format!("{program}-wrapper"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then exec '{real}' \"$@\"; fi\n\
+         '{real}' \"$@\" | tee -a '{log}'\n",
+        real = real.display(),
+        log = log.display()
+    );
+    let wrapper = dir.join(program);
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+/// The first line of an agent's output in `log` that shows its provider failing or being retried,
+/// as WP-001's note records each agent's signal: Claude Code's `api_retry` and API error results,
+/// Codex's `error` notifications, pi's `auto_retry_start` and errored messages.
+pub fn provider_failure(log: &Path) -> Option<String> {
+    const SIGNS: [&str; 6] = [
+        "\"subtype\":\"api_retry\"",
+        "\"is_api_error_message\":true",
+        "\"terminal_reason\":\"api_error\"",
+        "\"method\":\"error\"",
+        "\"type\":\"auto_retry_start\"",
+        "\"stopReason\":\"error\"",
+    ];
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    text.lines()
+        .find(|line| SIGNS.iter().any(|sign| line.contains(sign)))
+        .map(|line| line.chars().take(400).collect())
+}
+
+/// The run of a card test whose `worker` was asked [`CARD_ASK`]: passed when the Human's inbox
+/// holds a mail of the worker's that begins with [`CARD_TOKEN`] within `wait`; else how it
+/// failed, by the agent's `log`.
+pub fn card_run(
+    c: &mut Connection,
+    credential: &str,
+    worker: u64,
+    wait: Duration,
+    log: &Path,
+) -> Run {
+    let deadline = Instant::now() + wait;
+    let mut answer;
+    loop {
+        answer = c.call("inbox", &json!({"credential": credential}));
+        let mails = answer["result"]["mails"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(mail) = mails.iter().find(|m| m["from"] == worker) {
+            let body = mail["body"].as_str().unwrap_or_default().trim_start();
+            return if body.starts_with(CARD_TOKEN) {
+                Run::Passed
+            } else {
+                Run::Failed(format!(
+                    "the mail does not begin with {CARD_TOKEN}: {body:?}"
+                ))
+            };
+        }
+        if Instant::now() > deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    provider_failure(log).map_or_else(
+        || {
+            Run::Failed(format!(
+                "no mail of worker {worker} within {wait:?}: {answer}"
+            ))
+        },
+        Run::ProviderFailed,
+    )
+}

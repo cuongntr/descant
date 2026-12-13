@@ -208,8 +208,12 @@ test("with no daemon ever started, the session has the attended tools and `found
   assert.equal(team["refusal"], "daemon_unreachable", JSON.stringify(team));
   const found = await pi.tool("found", { score: "lead-peer" });
   assert.equal(found["isError"], false, JSON.stringify(found));
+  // The founder's card comes with the team (AC-020).
+  assert.match(String(found["card"]), /You are participant \d+ in role `lead` of team `lead-peer`/);
+  assert.match(String(found["card"]), /## Responsibility/);
   const described = await pi.tool("team", {});
   assert.equal(described["role"], "lead", JSON.stringify(described));
+  assert.equal(described["card"], found["card"]);
   await pi.quit();
   peer = descant("start", "peer").split("\n")[0]!.replace(/^participant (\d+),.*$/, "$1");
 });
@@ -376,4 +380,19 @@ test("an event the extension cannot read is reported, the session carries on, an
       health.stdout,
     );
   }
+});
+
+test("an attending session's card is in `attend` and is added to each run's system prompt", { skip }, async () => {
+  const pi = await attending();
+  const attended = await pi.tool("attend", { team: "lead-peer" });
+  assert.match(String(attended["card"]), /in role `lead` of team `lead-peer`/);
+  pi.idle = false;
+  const result = (await pi.emit("before_agent_start", {
+    messageType: "user",
+    prompt: "go on",
+    systemPrompt: "pi's own",
+  })) as { systemPrompt?: string } | undefined;
+  assert.equal(result?.systemPrompt, `pi's own\n\n${String(attended["card"])}`);
+  await pi.settle();
+  await pi.quit();
 });

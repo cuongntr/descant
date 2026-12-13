@@ -290,9 +290,20 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
     } catch {
       return undefined;
     }
-    if (typeof started.batch !== "string") return undefined;
+    // The Human's card in the team the session attends, added to this turn's system prompt
+    // after pi's own (D-015).
+    const systemPrompt =
+      typeof started.card === "string" && started.card !== ""
+        ? `${event.systemPrompt}\n\n${started.card}`
+        : undefined;
+    if (typeof started.batch !== "string") {
+      return systemPrompt === undefined ? undefined : { systemPrompt };
+    }
     run.batchMark = marksIn(started.batch, "descant-batch").at(-1) ?? null;
-    return { message: { customType: BATCH_TYPE, content: started.batch, display: true } };
+    return {
+      message: { customType: BATCH_TYPE, content: started.batch, display: true },
+      ...(systemPrompt === undefined ? {} : { systemPrompt }),
+    };
   });
 
   pi.on("message_end", async (event) => {

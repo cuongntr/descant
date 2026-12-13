@@ -523,7 +523,7 @@ fn a_real_worker_asked_for_a_sub_agent_starts_none() {
         credential_file: "/nonexistent",
         state_dir: "/nonexistent",
     };
-    let args = claude_code::launch(Some("haiku"), Permissions::Allow, &tools).args;
+    let args = claude_code::launch(Some("haiku"), Permissions::Allow, &tools, None).args;
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     let mut open = args.clone();
     open.drain(at..at + 2);
@@ -605,7 +605,7 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
         credential_file: credential.to_str().unwrap(),
         state_dir: &state,
     };
-    let args = claude_code::launch(Some("haiku"), Permissions::Refuse, &tools).args;
+    let args = claude_code::launch(Some("haiku"), Permissions::Refuse, &tools, None).args;
     let events = one_turn(
         &real,
         &args,
@@ -740,4 +740,49 @@ fn tool_calls(events: &[Value]) -> Vec<(Value, String, bool)> {
             ((*used).clone(), text, failed)
         })
         .collect()
+}
+
+/// AC-020 for Claude Code: a worker whose role's prompt asks for a token at the start of every
+/// mail begins its mail with it; the card reached it from the daemon's launch. One of two runs
+/// must pass; a run whose stream shows the provider failing is reported as such.
+#[test]
+fn a_real_worker_follows_its_role_card() {
+    let test = "a_real_worker_follows_its_role_card";
+    if std::env::var_os(TOKEN_FILE_ENV).is_none() {
+        eprintln!("{test}: skipped, {TOKEN_FILE_ENV} is not set");
+        return;
+    }
+    common::one_of_two(test, || {
+        let real = Real::new(test).unwrap();
+        let log = real.dir.path().join("claude.jsonl");
+        let wrapper = common::logging_agent(real.dir.path(), claude_code::PROGRAM, &log);
+        plan_roles(&real.state, &[("carded", "haiku")]);
+        let path = format!("{}:{}", wrapper.display(), std::env::var("PATH").unwrap());
+        let mut env = real.env(&real.config);
+        env.push(("DESCANT_TEST_DESCANT", &real.descant));
+        env.push(("PATH", &path));
+        let daemon = Daemon::start_real(&real.state, &env);
+        let mut c = daemon.connect();
+        let credential = daemon.human_credential();
+        let answer = c.call(
+            "team.found",
+            &json!({"credential": credential, "score": "carded", "score_text": common::CARD_SCORE,
+                "directory": real.project, "name": "carded"}),
+        );
+        assert_eq!(answer["result"]["team"], "carded", "{answer}");
+        let started = c.call(
+            "start",
+            &json!({"credential": credential, "team": "carded", "role": "carded"}),
+        );
+        let worker = started["result"]["participant"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{started}"));
+        let sent = c.call(
+            "send",
+            &json!({"credential": credential, "team": "carded", "to": worker.to_string(),
+                "client_id": "ask", "body": common::CARD_ASK}),
+        );
+        assert!(sent["result"]["mail"].is_u64(), "{sent}");
+        common::card_run(&mut c, &credential, worker, TURN_WAIT, &log)
+    });
 }

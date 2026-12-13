@@ -78,6 +78,9 @@ pub struct Paths<'a> {
     pub extension: &'a str,
     pub credential_file: &'a str,
     pub state_dir: &'a str,
+    /// The 0600 file holding the worker's role card, which pi reads and adds to its own system
+    /// prompt (D-015); `None` for none.
+    pub card_file: Option<&'a str>,
 }
 
 /// The command that starts a pi worker: RPC on stdio, no session kept on disk, none of the
@@ -105,6 +108,9 @@ pub fn launch(model: Option<&str>, paths: &Paths<'_>) -> Launch {
     args.extend(["--tools".into(), TOOLS.to_owned()]);
     if let Some(model) = model {
         args.extend(["--model".into(), model.to_owned()]);
+    }
+    if let Some(card_file) = paths.card_file {
+        args.extend(["--append-system-prompt".into(), card_file.to_owned()]);
     }
     Launch {
         program: PROGRAM.to_owned(),
