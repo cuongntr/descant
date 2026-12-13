@@ -252,3 +252,16 @@ DECISIONS: Codex's attended answer taken from its workers (three attended runs e
 NOT DONE: Codex attended observation of Q-104 and of MCP instructions (capacity)
 RISK ACCEPTED: Codex's answer from its workers only, until WP-014 repeats it
 ```
+
+```text
+ITEM: FEAT-004/WP-019
+COMMIT: e55ed5b (WP-019 is b94a820 and fca32d1; dae7d03 and e55ed5b fix two flaky tests met while verifying)
+TREE: 683402738530
+RAN: cargo xtask verify on the tree above, in a clean worktree: all steps passed (fmt, clippy pedantic, every test, pi build and its tests, dependency direction, offline scenarios). Real agents, once each, all passed on the first of their two runs: a_real_worker_follows_its_role_card (Claude Code, haiku), a_real_pi_worker_follows_its_role_card (pi, openai-codex/gpt-5.6-luna), a_real_codex_worker_follows_its_role_card (Codex, gpt-5.6-luna, dev CODEX_HOME, its config restored after).
+AC-020:
+- launch: workers.rs ac_020_each_worker_is_given_its_role_card_without_it_in_its_arguments — Claude Code `--append-system-prompt-file` and pi `--append-system-prompt` name workers/<id>.card, mode 0600, holding the card, gone with the worker; Codex's thread/start carries developerInstructions equal to the card file; no card text in any arguments.
+- team text equals authorize: score team_text.rs ac_020_each_shipped_roles_team_text_states_what_authorize_allows; card order and a score name kept on its line tested beside it.
+- real: one test per agent whose role prompt asks for a token at the start of every mail; the worker's mail began with it. common::one_of_two runs at most twice and reports a run whose agent output shows the provider failing as such, never as passed.
+- attended: sessions.rs ac_020_an_attended_session_is_given_the_humans_role_card (found, attend, team.describe, turn_start; none before attending); pi attended.test.ts (found, attend, team, and the system prompt before_agent_start returns); MCP initialize carries Descant's instructions (mcp serve.rs).
+CHECK: independent check (Sonnet, no implementer context): PASS with three nits; the score name in the card and a partial private file left on a failed write were fixed in fca32d1; the third (a team lookup by scan) left as is.
+```
