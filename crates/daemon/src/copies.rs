@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -16,7 +16,7 @@ use descant_domain::assignment::{CommitId as DomainCommit, WorkRefusal};
 use descant_domain::ids::{ParticipantId, TeamId};
 use descant_protocol::StateDir;
 use descant_repo::{CommitId, Error, Git, Repository, WorkingCopy};
-use rustix::fs::{AtFlags, Dir, Mode, OFlags};
+use rustix::fs::{AtFlags, Dir, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 
 use crate::work::{Fetched, NotFetched};
@@ -33,6 +33,8 @@ pub(crate) struct Copies {
 enum Key {
     Writer(ParticipantId),
     Verification(TeamId),
+    /// The removal of a closed team's copies.
+    Removal(TeamId),
 }
 
 /// The most uncommitted paths a `copy_dirty` refusal names.
@@ -301,14 +303,15 @@ impl Copies {
         let name = CString::new(team.get().to_string()).expect("a number has no NUL");
         let dir = copies.join(team.get().to_string());
         let shown = |e: Errno| format!("{}: {e}", dir.display());
-        let team_fd = match rustix::fs::openat(&copies_fd, &name, dir_flags(), Mode::empty()) {
-            Ok(fd) => fd,
-            Err(Errno::NOENT) => return Ok(()),
+        // One removal of a team at once: a removal moves what is deep in a copy up into the
+        // team's directory, under names no other removal is to take.
+        let removal = self.queue_of(Key::Removal(team));
+        let _removing = removal.lock().unwrap_or_else(PoisonError::into_inner);
+        let team_fd = match open_dir(&copies_fd, &name).map_err(shown)? {
+            Opened::Dir(fd) => fd,
+            Opened::Gone => return Ok(()),
             // A link, or a file, where the team's directory would be: only it goes.
-            Err(Errno::NOTDIR | Errno::LOOP) => {
-                return unlink(&copies_fd, &name, AtFlags::empty()).map_err(shown);
-            }
-            Err(e) => return Err(shown(e)),
+            Opened::NotDir => return unlink(&copies_fd, &name, AtFlags::empty()).map_err(shown),
         };
         let mut left = false;
         for entry in names(&team_fd).map_err(shown)? {
@@ -391,20 +394,137 @@ fn unlink(dir: &OwnedFd, name: &CStr, flags: AtFlags) -> Result<(), Errno> {
     }
 }
 
-/// Removes `name` in the directory `dir`: a directory with everything in it, each opened
-/// without following a link and emptied relative to its own handle, or a file or a link alone.
-fn remove_at(dir: &OwnedFd, name: &CStr) -> Result<(), Errno> {
-    match rustix::fs::openat(dir, name, dir_flags(), Mode::empty()) {
-        Ok(inner) => {
-            for entry in names(&inner)? {
-                remove_at(&inner, &entry)?;
+/// The most directories a removal holds open at once; a directory deeper than this below the
+/// entry being removed is moved up beside it and removed from there, so that neither the open
+/// files nor the stack grow with the depth of a tree.
+const OPEN_AT_ONCE: usize = 64;
+
+/// What [`open_dir`] found under a name.
+enum Opened {
+    /// A directory, opened, its owner able to read, write and enter it.
+    Dir(OwnedFd),
+    /// A file, a link or anything else that is not a directory.
+    NotDir,
+    /// Nothing.
+    Gone,
+}
+
+/// Opens `name` in the directory `dir` as a directory, never through a link, and gives its
+/// owner read, write and search on it when it lacks any of them, so that what is in it can be
+/// listed and removed: a directory without them, as Go's module cache makes, is opened first
+/// as a path, without following a link, and changed through that handle.
+fn open_dir(dir: &OwnedFd, name: &CStr) -> Result<Opened, Errno> {
+    let fd = match rustix::fs::openat(dir, name, dir_flags(), Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(Opened::Gone),
+        Err(Errno::NOTDIR | Errno::LOOP) => return Ok(Opened::NotDir),
+        Err(Errno::ACCESS) => {
+            let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let path = match rustix::fs::openat(dir, name, flags, Mode::empty()) {
+                Ok(fd) => fd,
+                Err(Errno::NOENT) => return Ok(Opened::Gone),
+                Err(Errno::NOTDIR | Errno::LOOP) => return Ok(Opened::NotDir),
+                Err(e) => return Err(e),
+            };
+            let mode = rustix::fs::fstat(&path)?.st_mode;
+            // The handle's own entry names the directory it opened, never a link.
+            let own = format!("/proc/self/fd/{}", path.as_raw_fd());
+            rustix::fs::chmod(own.as_str(), owner_full(mode))?;
+            drop(path);
+            match rustix::fs::openat(dir, name, dir_flags(), Mode::empty()) {
+                Ok(fd) => fd,
+                Err(Errno::NOENT) => return Ok(Opened::Gone),
+                Err(Errno::NOTDIR | Errno::LOOP) => return Ok(Opened::NotDir),
+                Err(e) => return Err(e),
             }
-            drop(inner);
-            unlink(dir, name, AtFlags::REMOVEDIR)
         }
-        Err(Errno::NOENT) => Ok(()),
-        Err(Errno::NOTDIR | Errno::LOOP) => unlink(dir, name, AtFlags::empty()),
-        Err(e) => Err(e),
+        Err(e) => return Err(e),
+    };
+    let mode = rustix::fs::fstat(&fd)?.st_mode;
+    if mode & 0o700 != 0o700 {
+        rustix::fs::fchmod(&fd, owner_full(mode))?;
+    }
+    Ok(Opened::Dir(fd))
+}
+
+/// `mode`'s permissions with the owner's read, write and search added.
+fn owner_full(mode: u32) -> Mode {
+    Mode::from_raw_mode((mode & 0o7777) | 0o700)
+}
+
+/// A directory open in a removal: its name in the directory above it, and the names in it not
+/// yet removed.
+struct Open {
+    fd: OwnedFd,
+    name: CString,
+    left: Vec<CString>,
+}
+
+/// Removes `name` in the directory `base`: a directory with everything in it, each opened
+/// without following a link and emptied relative to its own handle, or a file or a link alone.
+/// The walk keeps its own stack of at most [`OPEN_AT_ONCE`] open directories; one deeper is
+/// moved, without following a link, up into `base` under a name of its own and removed from
+/// there in turn.
+fn remove_at(base: &OwnedFd, name: &CStr) -> Result<(), Errno> {
+    let mut pending = vec![name.to_owned()];
+    let mut moved = 0_u64;
+    while let Some(top) = pending.pop() {
+        let fd = match open_dir(base, &top)? {
+            Opened::Gone => continue,
+            Opened::NotDir => {
+                unlink(base, &top, AtFlags::empty())?;
+                continue;
+            }
+            Opened::Dir(fd) => fd,
+        };
+        let left = names(&fd)?;
+        let mut stack = vec![Open {
+            fd,
+            name: top,
+            left,
+        }];
+        loop {
+            let full = stack.len() >= OPEN_AT_ONCE;
+            let Some(open) = stack.last_mut() else { break };
+            let Some(child) = open.left.pop() else {
+                let done = stack.pop().expect("the stack has a last");
+                drop(done.fd);
+                let above = stack.last().map_or(base, |o| &o.fd);
+                unlink(above, &done.name, AtFlags::REMOVEDIR)?;
+                continue;
+            };
+            match open_dir(&open.fd, &child)? {
+                Opened::Gone => {}
+                Opened::NotDir => unlink(&open.fd, &child, AtFlags::empty())?,
+                Opened::Dir(fd) if full => {
+                    drop(fd);
+                    let to = move_up(&open.fd, &child, base, &mut moved)?;
+                    pending.push(to);
+                }
+                Opened::Dir(fd) => {
+                    let left = names(&fd)?;
+                    stack.push(Open {
+                        fd,
+                        name: child,
+                        left,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves `name` in `dir` into `base` under a name no entry there has, and gives that name.
+fn move_up(dir: &OwnedFd, name: &CStr, base: &OwnedFd, moved: &mut u64) -> Result<CString, Errno> {
+    loop {
+        *moved += 1;
+        let to = CString::new(format!(".removing-{}", *moved)).expect("no NUL");
+        match rustix::fs::renameat_with(dir, name, base, &to, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(to),
+            Err(Errno::EXIST) => {}
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -444,6 +564,8 @@ fn make_whole(repository: &Repository, copy: &WorkingCopy) -> Result<(), Error> 
 mod tests {
     use std::os::unix::fs::symlink;
     use std::path::Path;
+
+    use rustix::process::{Resource, Rlimit};
 
     use super::*;
 
@@ -514,6 +636,83 @@ mod tests {
         let refused = copies.remove_team(TeamId::new(7), &HashSet::new());
         assert!(refused.unwrap_err().contains("not a directory of its own"));
         assert!(outside.join("7/5").is_dir());
+        untouched(&outside);
+    }
+
+    #[test]
+    fn a_tree_thousands_of_levels_deep_is_removed() {
+        let (_root, copies, outside) = world();
+        let tree = team(&copies).join("5/tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        // Built a level at a time relative to the level above, as a writer's relative `mkdir`
+        // and `cd` would: no path of the whole depth is ever named.
+        let mut fd = rustix::fs::open(&tree, dir_flags(), Mode::empty()).unwrap();
+        for level in 0..5_000 {
+            rustix::fs::mkdirat(&fd, "d", Mode::from_raw_mode(0o755)).unwrap();
+            if level % 1_000 == 0 {
+                let file = rustix::fs::openat(
+                    &fd,
+                    "f",
+                    OFlags::CREATE | OFlags::WRONLY | OFlags::CLOEXEC,
+                    Mode::from_raw_mode(0o644),
+                )
+                .unwrap();
+                drop(file);
+                symlink_at(&outside, &fd, "out");
+            }
+            fd = rustix::fs::openat(&fd, "d", dir_flags(), Mode::empty()).unwrap();
+        }
+        drop(fd);
+        // Far fewer open files than levels: a removal that held one per level would run out.
+        let limit = rustix::process::getrlimit(Resource::Nofile);
+        let low = Rlimit {
+            current: Some(512),
+            maximum: limit.maximum,
+        };
+        rustix::process::setrlimit(Resource::Nofile, low).unwrap();
+        let removed = copies.remove_team(TeamId::new(7), &HashSet::new());
+        rustix::process::setrlimit(Resource::Nofile, limit).unwrap();
+        removed.unwrap();
+        assert!(std::fs::symlink_metadata(team(&copies)).is_err());
+        untouched(&outside);
+    }
+
+    fn symlink_at(target: &Path, dir: &OwnedFd, name: &str) {
+        rustix::fs::symlinkat(target, dir, name).unwrap();
+    }
+
+    #[test]
+    fn directories_without_the_owners_rights_are_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, copies, outside) = world();
+        let tree = team(&copies).join("5/tree");
+        let set = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // As Go's module cache leaves them: read and search, no write, a file in it, and in it
+        // a directory with no rights at all, which holds a file too.
+        let cache = tree.join("cache");
+        std::fs::create_dir_all(cache.join("closed")).unwrap();
+        std::fs::write(cache.join("file.go"), "package x\n").unwrap();
+        std::fs::write(cache.join("closed/inner"), "x").unwrap();
+        symlink(&outside, cache.join("out")).unwrap();
+        set(&cache.join("closed"), 0o000);
+        set(&cache, 0o555);
+        let none = tree.join("none");
+        std::fs::create_dir_all(&none).unwrap();
+        set(&none, 0o000);
+        // And a link to a directory outside that has no write right: it is not changed.
+        set(&outside.join("inner"), 0o555);
+        symlink(outside.join("inner"), tree.join("inner")).unwrap();
+
+        copies.remove_team(TeamId::new(7), &HashSet::new()).unwrap();
+        assert!(std::fs::symlink_metadata(team(&copies)).is_err());
+        let mode = std::fs::metadata(outside.join("inner"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o555, "what a link names keeps its mode");
+        set(&outside.join("inner"), 0o755);
         untouched(&outside);
     }
 
