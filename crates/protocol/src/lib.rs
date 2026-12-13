@@ -195,6 +195,13 @@ pub enum Call {
     /// `note` (FEAT-004). Answered with [`Transitioned`].
     #[serde(rename = "abandon")]
     Abandon(Authenticated<AbandonArgs>),
+    /// Reclaims a dispatched assignment whose assignee is a worker that has stopped, as the
+    /// work right `dispatch` allows: its lease is superseded, so that the old holder's handback
+    /// is refused `lease_superseded`, and it returns to created, to be dispatched again. A
+    /// worker that runs, or is being started, is refused `holder_running`. Its assignee and
+    /// dispatcher get a notice of kind `note` (FEAT-004). Answered with [`Transitioned`].
+    #[serde(rename = "reclaim")]
+    Reclaim(Authenticated<ReclaimArgs>),
     /// A verification run: its commit, its result, and where its log is, for the Human to read.
     /// The Human only (FEAT-004). Answered with [`VerificationRun`].
     #[serde(rename = "verification.log")]
@@ -236,6 +243,7 @@ impl Call {
             Self::Verify(_) => "verify",
             Self::Decide(_) => "decide",
             Self::Abandon(_) => "abandon",
+            Self::Reclaim(_) => "reclaim",
             Self::VerificationLog(_) => "verification.log",
         }
     }
@@ -313,6 +321,7 @@ impl Call {
             Self::Verify(call) => on_assignment(call.args.team.as_deref(), Act::Verify),
             Self::Decide(call) => on_assignment(call.args.team.as_deref(), Act::Decide),
             Self::Abandon(call) => on_assignment(call.args.team.as_deref(), Act::Abandon),
+            Self::Reclaim(call) => on_assignment(call.args.team.as_deref(), Act::Reclaim),
         }
     }
 
@@ -349,6 +358,7 @@ impl Call {
             Self::Verify(call) => call.caller(),
             Self::Decide(call) => call.caller(),
             Self::Abandon(call) => call.caller(),
+            Self::Reclaim(call) => call.caller(),
             Self::VerificationLog(call) => call.caller(),
         }
     }
@@ -906,8 +916,18 @@ pub struct AbandonArgs {
     pub reason: MailText,
 }
 
-/// The result of `ask`, `answer`, `hand_back`, `decide` and `abandon`: the transition recorded,
-/// and the notices it mailed.
+/// The params of `reclaim`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReclaimArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The id of the dispatched assignment whose assignee has stopped.
+    pub assignment: u64,
+}
+
+/// The result of `ask`, `answer`, `hand_back`, `decide`, `abandon` and `reclaim`: the
+/// transition recorded, and the notices it mailed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Transitioned {
     /// The assignment's id.
@@ -1231,19 +1251,49 @@ pub struct RefusalEntry {
 /// One item of the waiting view in [`TeamStatus`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitingEntry {
+    /// What waits: the one of `mail`, `worker`, `assignment` and `lease` this item is about.
+    pub subject: WaitingSubject,
     /// The mail that waits, if a mail does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<u64>,
     /// The worker that waits, if a worker does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<u64>,
+    /// The assignment that waits, if one does, or whose lease does (FEAT-004).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<u64>,
+    /// The lease that waits, if one does, or the one the waiting assignment holds (FEAT-004).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<u64>,
     /// The reason's stable name, such as `silent` or `recipient_stopped`.
     pub reason: String,
     /// The reason in words.
     pub detail: String,
-    /// The participant who must act; absent when Descant itself will.
+    /// The participant who must act; absent when Descant itself will, or when `right` names
+    /// who must.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub party: Option<u64>,
+    /// When whichever participant holds a role with this work right must act, the right, such
+    /// as `dispatch` or `decide` (FEAT-004).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+    /// The roles of the team's score with `right`, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+}
+
+/// What a waiting item is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingSubject {
+    /// A mail.
+    Mail,
+    /// A worker.
+    Worker,
+    /// An assignment (FEAT-004).
+    Assignment,
+    /// A lease (FEAT-004).
+    Lease,
 }
 
 /// The params of `start`: a role to start a new worker for, or a stopped worker to start

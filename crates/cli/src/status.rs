@@ -3,7 +3,9 @@
 
 use std::fmt::Write as _;
 
-use descant_protocol::{MailKind, MailState, ParticipantState, StateDir, Status, TeamStatus};
+use descant_protocol::{
+    MailKind, MailState, ParticipantState, StateDir, Status, TeamStatus, WaitingSubject,
+};
 
 use crate::daemon;
 
@@ -133,14 +135,23 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
     } else {
         out.push_str("  waiting:\n");
         for item in &team.waiting {
-            let what = match (item.mail, item.worker) {
-                (Some(mail), _) => format!("mail {mail}"),
-                (None, Some(worker)) => format!("worker {}", who(worker)),
-                (None, None) => "?".to_owned(),
+            let what = match (item.subject, item.mail, item.worker) {
+                (WaitingSubject::Mail, Some(mail), _) => format!("mail {mail}"),
+                (WaitingSubject::Worker, _, Some(worker)) => format!("worker {}", who(worker)),
+                (WaitingSubject::Assignment, ..) => match (item.assignment, item.lease) {
+                    (Some(a), Some(lease)) => format!("assignment {a} (lease {lease})"),
+                    (a, _) => format!("assignment {}", a.unwrap_or_default()),
+                },
+                (WaitingSubject::Lease, ..) => match (item.lease, item.assignment) {
+                    (Some(lease), Some(a)) => format!("lease {lease} (assignment {a})"),
+                    (lease, _) => format!("lease {}", lease.unwrap_or_default()),
+                },
+                (WaitingSubject::Mail | WaitingSubject::Worker, ..) => "?".to_owned(),
             };
-            let party = match item.party {
-                Some(p) => who(p),
-                None => "Descant".to_owned(),
+            let party = match (item.party, &item.right) {
+                (Some(p), _) => who(p),
+                (None, Some(right)) => roles_with(right, &item.roles),
+                (None, None) => "Descant".to_owned(),
             };
             let _ = writeln!(out, "    {what}: {}; acting: {party}", item.detail);
         }
@@ -154,6 +165,15 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
                 .map_or_else(String::new, |p| format!(" {}", who(p)));
             let _ = writeln!(out, "    {}s ago{by}: {}", (now - r.at).max(0), r.detail);
         }
+    }
+}
+
+/// Who must act where a work right says: the roles with it.
+fn roles_with(right: &str, roles: &[String]) -> String {
+    if roles.is_empty() {
+        format!("a role with `{right}`")
+    } else {
+        format!("a role with `{right}` ({})", roles.join(", "))
     }
 }
 
@@ -215,13 +235,44 @@ mod tests {
                     .into(),
                 at: 90,
             }],
-            waiting: vec![WaitingEntry {
-                mail: Some(7),
-                worker: None,
-                reason: "recipient_stopped".into(),
-                detail: "its recipient is stopped".into(),
-                party: Some(1),
-            }],
+            waiting: vec![
+                WaitingEntry {
+                    subject: WaitingSubject::Mail,
+                    mail: Some(7),
+                    worker: None,
+                    assignment: None,
+                    lease: None,
+                    reason: "recipient_stopped".into(),
+                    detail: "its recipient is stopped".into(),
+                    party: Some(1),
+                    right: None,
+                    roles: Vec::new(),
+                },
+                WaitingEntry {
+                    subject: WaitingSubject::Assignment,
+                    mail: None,
+                    worker: None,
+                    assignment: Some(4),
+                    lease: Some(3),
+                    reason: "holder_stopped".into(),
+                    detail: "its assignee has stopped".into(),
+                    party: None,
+                    right: Some("dispatch".into()),
+                    roles: vec!["chair".into()],
+                },
+                WaitingEntry {
+                    subject: WaitingSubject::Lease,
+                    mail: None,
+                    worker: None,
+                    assignment: Some(5),
+                    lease: Some(6),
+                    reason: "dispatching".into(),
+                    detail: "dispatching".into(),
+                    party: None,
+                    right: None,
+                    roles: Vec::new(),
+                },
+            ],
         };
         let closed = TeamStatus {
             name: "old".into(),
@@ -245,6 +296,9 @@ mod tests {
             "    2 member: pi, stopped, isolation none, started by 1 (the Human)",
             "    mail 7: 1 (the Human) -> 2 (member), recorded, note, reply to mail 5, redelivered",
             "    mail 7: its recipient is stopped; acting: 1 (the Human)",
+            "    assignment 4 (lease 3): its assignee has stopped; acting: a role with `dispatch` \
+             (chair)",
+            "    lease 6 (assignment 5): dispatching; acting: Descant",
             // An alert is Descant's, about the worker that is its sender.
             "    mail 8: Descant about 2 (member) -> 1 (the Human), recorded, alert",
             "    10s ago 2 (member): route_not_allowed: send:",

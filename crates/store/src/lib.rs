@@ -19,6 +19,7 @@ mod session;
 mod work;
 mod write;
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use descant_domain::batch::Batch;
@@ -38,7 +39,7 @@ pub use schema::{Schema, Upgrade, VERSION};
 pub use session::{Joined, NewSession, Session};
 pub use work::{
     ASSIGNMENT_PAGE, AssignmentEntry, EventEntry, NewAssignment, NewTeam, Run, RunEnd, RunEntry,
-    Write,
+    WorkClosed, Write,
 };
 
 /// The state database.
@@ -89,6 +90,26 @@ pub struct Closed {
     /// How many of the team's mails are not acknowledged; they are kept, and nothing will
     /// acknowledge them.
     pub unacknowledged: u64,
+    /// What closing did to the team's work.
+    pub work: WorkClosed,
+}
+
+/// The team record's words for a closing.
+fn closing_words(workers: usize, unacknowledged: u64, work: &WorkClosed) -> String {
+    let mut words =
+        format!("the team was closed; {workers} workers, {unacknowledged} mails not acknowledged");
+    if *work != WorkClosed::default() {
+        let _ = write!(
+            words,
+            "; {} assignments abandoned, {} leases released, {} queued verification runs \
+             cancelled, {} running run ended",
+            work.abandoned,
+            work.released,
+            work.cancelled,
+            work.killed.len()
+        );
+    }
+    words
 }
 
 /// What kind of entry the team record holds.
@@ -410,7 +431,11 @@ impl Store {
     /// Closes an open team: from now on it is in no principal's list of teams. Its workers are
     /// left for the caller to stop; their ids are returned, with how many of the team's mails
     /// are not acknowledged. The closing is written to the team's record in the same
-    /// transaction.
+    /// transaction, and so is its work (FEAT-004 design, "Closing a team with work"): its
+    /// running verification run is recorded untrustworthy, for the caller to kill; its queued
+    /// runs are cancelled; every assignment not accepted or abandoned is abandoned with the
+    /// reason "team closed", an event each and no notice, and every preparing or live lease
+    /// released.
     ///
     /// # Errors
     ///
@@ -419,6 +444,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let work = work::close_work(&tx, team)?;
         let changed = tx.execute(
             "UPDATE team SET closed_at = unixepoch() WHERE id = ?1 AND closed_at IS NULL",
             [codec::sql(team.get())?],
@@ -433,16 +459,15 @@ impl Store {
             (
                 codec::sql(team.get())?,
                 codec::record_kind_to_sql(RecordKind::Close),
-                format!(
-                    "the team was closed; {} workers, {unacknowledged} mails not acknowledged",
-                    workers.len()
-                ),
+                closing_words(workers.len(), unacknowledged, &work),
             ),
         )?;
+        crash_point("close");
         tx.commit()?;
         Ok(Closed {
             workers,
             unacknowledged,
+            work,
         })
     }
 

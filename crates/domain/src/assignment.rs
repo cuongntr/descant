@@ -1704,6 +1704,23 @@ pub fn lease_released(a: &Assignment, lease: LeaseId, cause: String) -> Transiti
     }
 }
 
+/// The reason every open assignment of a closed team is abandoned with.
+pub const TEAM_CLOSED: &str = "team closed";
+
+/// The event of an open assignment abandoned as its team closes (FEAT-004 design, "Closing a
+/// team with work"), Descant acting: from any state that is not final, with no notice, since
+/// the team is closed, and its lease released.
+#[must_use]
+pub fn closed_with_team() -> Transition {
+    Transition {
+        next: State::Abandoned,
+        event: Event::Abandoned(Reason(Body::new(TEAM_CLOSED))),
+        notices: BTreeSet::new(),
+        lease: LeaseChange::Release,
+        replies_to: None,
+    }
+}
+
 /// The branch a writer works on for an assignment.
 #[must_use]
 pub fn branch(team: &str, assignment: AssignmentId) -> String {

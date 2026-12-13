@@ -437,6 +437,7 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
         }
         Served::Close {
             id,
+            team,
             workers,
             unacknowledged,
         } => {
@@ -444,6 +445,8 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
             for worker in workers {
                 shared.workers.stop(worker).await;
             }
+            shared.verifier.close(team).await;
+            remove_copies(team, shared).await;
             Response::result(
                 id,
                 &CloseResult {
@@ -470,6 +473,21 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
         After::Continue
     };
     Reply::Now(response, after)
+}
+
+/// Removes the copies of `team`, just closed, off the async threads; a failure is the daemon's
+/// to report, and the next start tries again.
+async fn remove_copies(team: descant_domain::ids::TeamId, shared: &Shared) {
+    let copies = Arc::clone(&shared.workers.copies);
+    let removed = tokio::task::spawn_blocking(move || copies.remove_team(team))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    if let Err(e) = removed {
+        eprintln!(
+            "descant daemon: removing the copies of closed team {}: {e}",
+            team.get()
+        );
+    }
 }
 
 /// Starts a worker of `plan`, and answers with its id, or why it did not start.

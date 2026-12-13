@@ -63,6 +63,7 @@ pub fn document() -> Value {
         "verify" => VerificationQueued,
         "decide" => Transitioned,
         "abandon" => Transitioned,
+        "reclaim" => Transitioned,
         "verification.log" => VerificationRun,
     );
     let tools = tools::document(&mut generator, &tools::Tool::WORKER);

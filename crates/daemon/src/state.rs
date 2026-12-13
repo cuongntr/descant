@@ -77,7 +77,24 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     workers::reconcile(&mut store, state)?;
     // Before any queued run starts: the serving that starts them comes after.
     verification::reconcile(&mut store, state)?;
-    work::release_preparing(&mut store, &Copies::new(state.clone()))?;
+    let copies = Copies::new(state.clone());
+    work::release_preparing(&mut store, &copies)?;
+    // A daemon killed between a team's closing and the removal of its copies: finished here.
+    for team in store.teams()?.into_iter().filter(|t| t.closed) {
+        let dir = state.copies().join(team.id.get().to_string());
+        if std::fs::symlink_metadata(dir).is_ok() {
+            match copies.remove_team(team.id) {
+                Ok(()) => eprintln!(
+                    "descant daemon: removed the copies of closed team {}",
+                    team.id.get()
+                ),
+                Err(e) => eprintln!(
+                    "descant daemon: removing the copies of closed team {}: {e}",
+                    team.id.get()
+                ),
+            }
+        }
+    }
     Ok(Prepared { lock, store, human })
 }
 

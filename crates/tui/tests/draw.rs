@@ -4,7 +4,7 @@
 
 use descant_protocol::{
     MailKind, MailPage, MailState, MailStatus, ParticipantState, ParticipantStatus, RefusalEntry,
-    TeamStatus, View, WaitingEntry,
+    TeamStatus, View, WaitingEntry, WaitingSubject,
 };
 use descant_tui::{Step, Ui, draw};
 use ratatui::Terminal;
@@ -82,11 +82,16 @@ fn view() -> View {
             at: 90,
         }],
         waiting: vec![WaitingEntry {
+            subject: WaitingSubject::Mail,
             mail: Some(9),
             worker: None,
+            assignment: None,
+            lease: None,
             reason: "recipient_stopped".into(),
             detail: "its recipient is stopped".into(),
             party: Some(1),
+            right: None,
+            roles: Vec::new(),
         }],
     };
     let old = TeamStatus {

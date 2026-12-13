@@ -226,7 +226,7 @@ fn verify_passed(f: &mut Fixture, a: AssignmentId, read: &descant_domain::assign
     f.write(a, lead, &t, None, None).unwrap();
     assert_eq!(f.store.pending_runs(f.team).unwrap().len(), 1);
     assert!(f.store.work_waiting(f.team, 100).unwrap().0[0].verifying);
-    f.store.start_run(run).unwrap();
+    f.store.start_run(run, "/state/verification/1.log").unwrap();
     assert_eq!(f.store.running_runs().unwrap()[0].id, run);
     let t = assignment::verified(read, lead, run, commit(1), Outcome::Passed);
     f.store
@@ -771,7 +771,7 @@ fn the_open_reads_go_through_the_partial_index_of_open_assignments() {
     }
     // The store's own queries name the index, so a change that drops it fails to prepare.
     let source = include_str!("../src/work.rs");
-    assert_eq!(source.matches("INDEXED BY assignment_open").count(), 4);
+    assert_eq!(source.matches("INDEXED BY assignment_open").count(), 5);
 }
 
 #[test]

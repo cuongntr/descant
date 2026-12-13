@@ -15,7 +15,7 @@ use descant_domain::ids::{ClientId, MailId, ParticipantId, SessionId, TeamId};
 use descant_domain::mail::{Body, Label};
 use descant_domain::score::{Isolation, Permissions, Right, RoleName};
 use descant_domain::team;
-use descant_domain::waiting::Attending;
+use descant_domain::waiting::{AssignmentFacts, Attending, LeaseFacts};
 use descant_protocol::tools::Tool;
 use descant_protocol::{
     Call, Caller, Credential, DaemonStatus, Faulted, FoundArgs, FoundResult, Health, Inbox,
@@ -67,9 +67,11 @@ pub(crate) enum Served {
         waiter: u64,
         answer: waking::Answer,
     },
-    /// A team was closed: stop these workers, then answer.
+    /// A team was closed, with its work: stop these workers and its running verification run,
+    /// remove its copies, then answer.
     Close {
         id: u64,
+        team: TeamId,
         workers: Vec<ParticipantId>,
         unacknowledged: u64,
     },
@@ -83,6 +85,18 @@ pub(crate) struct TeamFacts {
     pub(crate) view: Option<TeamView>,
     /// The session attending the team, as waking sees it.
     pub(crate) session: Option<Attending>,
+    /// For an open team with work rules, what the waiting view needs of its work.
+    pub(crate) work: Option<WorkFacts>,
+}
+
+/// What the waiting view needs of a team's work (FEAT-004 design, "The waiting view"): its
+/// open assignments and holding leases, and the roles of its score with each work right, who
+/// must act where a right does.
+#[derive(Debug)]
+pub(crate) struct WorkFacts {
+    pub(crate) assignments: Vec<AssignmentFacts>,
+    pub(crate) leases: Vec<LeaseFacts>,
+    pub(crate) roles: BTreeMap<Right, Vec<String>>,
 }
 
 /// What a call after `hello` decided. `attended` is what the daemon keeps of attended
@@ -401,7 +415,8 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         | Call::HandBack(_)
         | Call::Verify(_)
         | Call::Decide(_)
-        | Call::Abandon(_) => {
+        | Call::Abandon(_)
+        | Call::Reclaim(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }
@@ -482,14 +497,46 @@ fn status(store: &Store, attended: &Attended) -> Result<Vec<TeamFacts>, StoreErr
                 }),
                 _ => None,
             };
+            let work = match &view {
+                Some(_) if store.team_repository(team.id)?.is_some() => {
+                    Some(work_facts(store, team.id)?)
+                }
+                _ => None,
+            };
             Ok(TeamFacts {
                 name: team.name,
                 score: team.score,
                 view,
                 session,
+                work,
             })
         })
         .collect()
+}
+
+/// What the waiting view needs of the work of `team`, a team with work rules.
+fn work_facts(store: &Store, team: TeamId) -> Result<WorkFacts, StoreError> {
+    let (assignments, leases) = store.work_waiting(team, descant_store::ASSIGNMENT_PAGE)?;
+    // A score that no longer checks names no role: `health` says why.
+    let roles = match team_rules(store, team)? {
+        Ok(checked) => Right::ALL
+            .into_iter()
+            .map(|right| {
+                let roles = checked
+                    .score
+                    .roles_with(right)
+                    .map(ToString::to_string)
+                    .collect();
+                (right, roles)
+            })
+            .collect(),
+        Err(_) => BTreeMap::new(),
+    };
+    Ok(WorkFacts {
+        assignments,
+        leases,
+        roles,
+    })
 }
 
 /// `view`: what `status` reads, with each open team's latest page of mail; or, given a team and
@@ -533,8 +580,9 @@ fn view(
     }
 }
 
-/// `team.close`: marks the team closed, so it takes no call from now on, and hands its workers
-/// to `workers` to stop.
+/// `team.close`: marks the team closed, so it takes no call from now on, with its work in the
+/// same transaction (FEAT-004 design, "Closing a team with work"), and hands its workers to
+/// `workers` to stop.
 fn close_team(store: &mut Store, id: u64, team: &str) -> Result<Served, StoreError> {
     let mine = store.human_memberships()?;
     let membership = match authorize::choose_team(Some(team), &mine) {
@@ -542,11 +590,17 @@ fn close_team(store: &mut Store, id: u64, team: &str) -> Result<Served, StoreErr
         Err(refusal) => return Ok(Served::Answer(refused(id, &refusal))),
     };
     match store.close_team(membership.team) {
-        Ok(closed) => Ok(Served::Close {
-            id,
-            workers: closed.workers,
-            unacknowledged: closed.unacknowledged,
-        }),
+        Ok(closed) => {
+            // A kill here leaves the team closed with its work, and its copies: the next start
+            // removes them.
+            crash_point("closed");
+            Ok(Served::Close {
+                id,
+                team: membership.team,
+                workers: closed.workers,
+                unacknowledged: closed.unacknowledged,
+            })
+        }
         // Not reached: the membership read above is of an open team, on this thread.
         Err(StoreError::TeamClosed) => Ok(Served::Answer(refused(
             id,
@@ -722,6 +776,7 @@ fn team_call(
                 Call::Verify(verify) => work::verify(store, &work, &verify.args),
                 Call::Decide(decide) => work::decide(store, &work, &decide.args),
                 Call::Abandon(abandon) => work::abandon(store, &work, &abandon.args),
+                Call::Reclaim(reclaim) => work::reclaim(store, &work, &reclaim.args),
                 _ => unreachable!("`Call::action` maps only the acts on one assignment here"),
             }
         }

@@ -26,8 +26,8 @@ use descant_domain::score::{RoleName, Score};
 use crate::{
     AbandonArgs, AssignmentText, AssignmentsArgs, AttendArgs, Authenticated, Call,
     CreateAssignmentArgs, Credential, DecideArgs, DecisionKind, DispatchArgs, FoundArgs,
-    HandBackArgs, MailKind, MailText, ReadScore, Refusal, SendArgs, SessionCaller, StartArgs,
-    StopArgs, TeamArgs, VerifyArgs,
+    HandBackArgs, MailKind, MailText, ReadScore, ReclaimArgs, Refusal, SendArgs, SessionCaller,
+    StartArgs, StopArgs, TeamArgs, VerifyArgs,
 };
 
 /// What Descant's MCP server tells an agent at `initialize`: Descant's own text, the same for
@@ -186,6 +186,14 @@ pub struct AbandonParams {
     pub reason: MailText,
 }
 
+/// The params of the `reclaim` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReclaimParams {
+    /// The id of the dispatched assignment whose assignee has stopped.
+    pub assignment: u64,
+}
+
 /// The params of the `assignments` tool.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -283,6 +291,8 @@ pub enum Tool {
     Decide,
     /// `abandon`.
     Abandon,
+    /// `reclaim`.
+    Reclaim,
     /// `assignments`.
     Assignments,
     /// `found`, of an attended session only.
@@ -294,7 +304,7 @@ pub enum Tool {
 impl Tool {
     /// Every tool a worker may be given, in the design's order: [`Tool::BASE`], then the work
     /// tools. A worker lists those of [`Tool::of_role`].
-    pub const WORKER: [Self; 13] = [
+    pub const WORKER: [Self; 14] = [
         Self::Team,
         Self::Send,
         Self::Start,
@@ -307,6 +317,7 @@ impl Tool {
         Self::Verify,
         Self::Decide,
         Self::Abandon,
+        Self::Reclaim,
         Self::Assignments,
     ];
 
@@ -315,7 +326,7 @@ impl Tool {
 
     /// An attended session's tools, the same on every agent (REQ-006): every worker's tool, and
     /// `found` and `attend`.
-    pub const ATTENDED: [Self; 15] = [
+    pub const ATTENDED: [Self; 16] = [
         Self::Team,
         Self::Send,
         Self::Start,
@@ -328,6 +339,7 @@ impl Tool {
         Self::Verify,
         Self::Decide,
         Self::Abandon,
+        Self::Reclaim,
         Self::Assignments,
         Self::Found,
         Self::Attend,
@@ -345,6 +357,7 @@ impl Tool {
             Self::Verify => Some(Act::Verify),
             Self::Decide => Some(Act::Decide),
             Self::Abandon => Some(Act::Abandon),
+            Self::Reclaim => Some(Act::Reclaim),
             Self::Assignments => Some(Act::List),
             Self::Team | Self::Send | Self::Start | Self::Retry | Self::Found | Self::Attend => {
                 None
@@ -409,6 +422,7 @@ impl Tool {
             Self::Verify => "verify",
             Self::Decide => "decide",
             Self::Abandon => "abandon",
+            Self::Reclaim => "reclaim",
             Self::Assignments => "assignments",
             Self::Found => "found",
             Self::Attend => "attend",
@@ -500,6 +514,13 @@ impl Tool {
                  it has `decide`. Its assignee and dispatcher get a notice; a handed-back one is \
                  abandoned with `decide`."
             }
+            Self::Reclaim => {
+                "Reclaim a dispatched assignment in your team in Descant whose assignee is a \
+                 worker that has stopped, if your role has the work right `dispatch`: its lease \
+                 is taken back, the old holder's handback is then refused, and the assignment is \
+                 created again, to be dispatched. A worker that runs, or is being started, is \
+                 refused: stop it first. Its assignee and dispatcher get a notice."
+            }
             Self::Assignments => {
                 "The assignments of your team in Descant, newest first: each one's state, what \
                  it asks for, its base commit, creator, assignee and dispatcher. Name one to see \
@@ -535,6 +556,7 @@ impl Tool {
             Self::Verify => "verify",
             Self::Decide => "decide",
             Self::Abandon => "abandon",
+            Self::Reclaim => "reclaim",
             Self::Assignments => "assignments",
             Self::Found => "team.found",
             Self::Attend => "team.attend",
@@ -570,6 +592,7 @@ impl Tool {
             Self::Verify => generator.root_schema_for::<VerifyParams>(),
             Self::Decide => generator.root_schema_for::<DecideParams>(),
             Self::Abandon => generator.root_schema_for::<AbandonParams>(),
+            Self::Reclaim => generator.root_schema_for::<ReclaimParams>(),
             Self::Assignments => generator.root_schema_for::<AssignmentsParams>(),
             Self::Found => generator.root_schema_for::<FoundParams>(),
             Self::Attend => generator.root_schema_for::<AttendParams>(),
@@ -704,6 +727,13 @@ impl Tool {
                     reason: params.reason,
                 }))
             }
+            Self::Reclaim => {
+                let params: ReclaimParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Reclaim(by.authenticated(ReclaimArgs {
+                    team: None,
+                    assignment: params.assignment,
+                }))
+            }
             Self::Attend => {
                 let params: AttendParams = serde_json::from_value(arguments).map_err(fault)?;
                 Call::TeamAttend(by.authenticated(AttendArgs { team: params.team }))
@@ -759,6 +789,7 @@ pub(crate) fn document(generator: &mut SchemaGenerator, set: &[Tool]) -> Value {
             Tool::Verify => generator.subschema_for::<VerifyParams>(),
             Tool::Decide => generator.subschema_for::<DecideParams>(),
             Tool::Abandon => generator.subschema_for::<AbandonParams>(),
+            Tool::Reclaim => generator.subschema_for::<ReclaimParams>(),
             Tool::Assignments => generator.subschema_for::<AssignmentsParams>(),
             Tool::Found => generator.subschema_for::<FoundParams>(),
             Tool::Attend => generator.subschema_for::<AttendParams>(),

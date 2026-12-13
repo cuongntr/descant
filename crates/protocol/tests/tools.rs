@@ -25,6 +25,7 @@ fn a_workers_tools_are_team_send_start_retry_and_the_work_tools_and_a_sessions_f
         "verify",
         "decide",
         "abandon",
+        "reclaim",
         "assignments",
     ];
     assert_eq!(names(&Tool::WORKER), worker);
@@ -110,6 +111,7 @@ fn a_workers_tools_are_chosen_from_its_role() {
             "verify",
             "decide",
             "abandon",
+            "reclaim",
             "assignments"
         ])
     );
@@ -129,6 +131,7 @@ fn a_workers_tools_are_chosen_from_its_role() {
             "answer",
             "hand_back",
             "abandon",
+            "reclaim",
             "assignments"
         ])
     );
@@ -247,6 +250,8 @@ fn each_tool_gives_its_params_whole() {
         required(Tool::Abandon),
         [json!("assignment"), json!("reason")]
     );
+    assert_eq!(properties(Tool::Reclaim), ["assignment"]);
+    assert_eq!(required(Tool::Reclaim), [json!("assignment")]);
 }
 
 /// A writable handback names its commit; an acceptance its candidate, and an override.
@@ -368,6 +373,10 @@ fn each_tool_makes_its_call_as_the_worker_with_no_team() {
         )),
         json!({"method": "abandon", "params": {"credential": "ab", "assignment": 3, "reason": "Not needed."}})
     );
+    assert_eq!(
+        wire(call(Tool::Reclaim, json!({"assignment": 3}))),
+        json!({"method": "reclaim", "params": {"credential": "ab", "assignment": 3}})
+    );
 }
 
 /// A worker cannot name another team, nor pass anything the tool does not take.
@@ -409,6 +418,8 @@ fn arguments_beyond_the_params_are_refused() {
         (Tool::Decide, json!({"assignment": 1, "decision": "maybe"})),
         (Tool::Decide, json!({"assignment": 1})),
         (Tool::Abandon, json!({"assignment": 1})),
+        (Tool::Reclaim, json!({"assignment": 1, "team": "other"})),
+        (Tool::Reclaim, json!({})),
     ] {
         let fault = tool.call(arguments.clone(), &by).unwrap_err();
         assert!(
@@ -510,6 +521,7 @@ fn the_committed_schema_names_each_tool_and_its_method() {
         "decide",
         "dispatch",
         "hand_back",
+        "reclaim",
         "retry",
         "send",
         "start",

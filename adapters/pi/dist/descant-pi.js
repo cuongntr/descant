@@ -277,6 +277,26 @@ var TOOLS = {
       "type": "object"
     }
   },
+  "reclaim": {
+    "description": "Reclaim a dispatched assignment in your team in Descant whose assignee is a worker that has stopped, if your role has the work right `dispatch`: its lease is taken back, the old holder's handback is then refused, and the assignment is created again, to be dispatched. A worker that runs, or is being started, is refused: stop it first. Its assignee and dispatcher get a notice.",
+    "method": "reclaim",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `reclaim` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the dispatched assignment whose assignee has stopped.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "assignment"
+      ],
+      "type": "object"
+    }
+  },
   "retry": {
     "description": "Retry a worker you started that Descant holds after two failed turns of its model provider, as Descant's alert about it says: its mail is offered to it again. Retry once the provider may answer again; after three retries without a completed turn only the Human may retry it.",
     "method": "retry",
@@ -724,6 +744,26 @@ var ATTENDED_TOOLS = {
             }
           ],
           "description": "For a read-only assignment: what it asked for, in words, your findings or your answer.\nA writable one takes none: say what you did in your commit's message."
+        }
+      },
+      "required": [
+        "assignment"
+      ],
+      "type": "object"
+    }
+  },
+  "reclaim": {
+    "description": "Reclaim a dispatched assignment in your team in Descant whose assignee is a worker that has stopped, if your role has the work right `dispatch`: its lease is taken back, the old holder's handback is then refused, and the assignment is created again, to be dispatched. A worker that runs, or is being started, is refused: stop it first. Its assignee and dispatcher get a notice.",
+    "method": "reclaim",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `reclaim` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the dispatched assignment whose assignee has stopped.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [

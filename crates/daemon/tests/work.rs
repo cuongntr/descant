@@ -7,7 +7,10 @@
 //! writer's copy, leaving the team's own repository as it was. A writer's commit is handed back
 //! as a candidate, refused with a code for each cause, and accepted in the store alone (WP-009).
 //! Writers at `worktree` hold leases side by side within the writer limit and disjoint scopes,
-//! and of concurrent dispatches whose scopes overlap exactly one wins (WP-011).
+//! and of concurrent dispatches whose scopes overlap exactly one wins (WP-011). A stopped
+//! writer's assignment is reclaimed, refused while it runs, and its handback is then refused
+//! `lease_superseded`; the waiting view names each assignment and lease under faults 1 to 5;
+//! a killed daemon restarts with its assignments and leases as they were (WP-012).
 
 #![allow(clippy::too_many_lines)]
 
@@ -1257,7 +1260,7 @@ fn ac_001_a_workers_tools_are_chosen_from_its_role_and_a_conversation_only_team_
     assert_eq!(
         tools(lead_id),
         "team,send,start,retry,create_assignment,dispatch,ask,answer,hand_back,verify,decide,\
-         abandon,assignments"
+         abandon,reclaim,assignments"
     );
     assert_eq!(
         tools(peer_id),
@@ -1271,6 +1274,7 @@ fn ac_001_a_workers_tools_are_chosen_from_its_role_and_a_conversation_only_team_
         ("hand_back", json!({"assignment": 1, "text": "x"})),
         ("decide", json!({"assignment": 1, "decision": "accept"})),
         ("abandon", json!({"assignment": 1, "reason": "x"})),
+        ("reclaim", json!({"assignment": 1})),
     ] {
         let answer = talker.call(&mut c, method, args);
         assert_eq!(refusal(&answer), "work_not_allowed", "{method}: {answer}");
@@ -3252,4 +3256,597 @@ fn of_concurrent_dispatches_whose_scopes_overlap_exactly_one_wins() {
         );
     }
     eprintln!("winners over {ROUNDS} rounds: {winners:?}");
+}
+
+/// The team `crew`'s waiting items, as `status` gives them to the Human.
+fn waiting_items(c: &mut Connection, lead: &Caller) -> Vec<Value> {
+    let answer = lead.call(c, "status", json!({}));
+    answer["result"]["teams"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .iter()
+        .find(|t| t["name"] == "crew")
+        .unwrap_or_else(|| panic!("{answer}"))["waiting"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The item of the waiting view about `subject` (`assignment`, `lease` or `worker`) `id`.
+fn item_about<'a>(items: &'a [Value], subject: &str, id: u64) -> Option<&'a Value> {
+    items
+        .iter()
+        .find(|item| item["subject"] == subject && item[subject] == id)
+}
+
+/// How long the waiting view may take to show a fault (AC-013).
+const WITHIN: Duration = Duration::from_secs(60);
+
+/// Polls the waiting view until the item about assignment `a` has `reason`, and the item about
+/// `lease`, if one is expected, has its; gives the items. Fails past [`WITHIN`] from `since`.
+fn wait_work(
+    c: &mut Connection,
+    lead: &Caller,
+    since: std::time::Instant,
+    a: (u64, &str),
+    lease: Option<(u64, &str)>,
+) -> Vec<Value> {
+    loop {
+        let items = waiting_items(c, lead);
+        let shown = item_about(&items, "assignment", a.0).is_some_and(|i| i["reason"] == a.1)
+            && lease.is_none_or(|(id, reason)| {
+                item_about(&items, "lease", id).is_some_and(|i| i["reason"] == reason)
+            });
+        if shown {
+            return items;
+        }
+        assert!(
+            since.elapsed() < WITHIN,
+            "assignment {a:?} and lease {lease:?} not shown within {WITHIN:?}: {items:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A team under [`SCORE`] with one writer playing `plan`, its daemon run with `env`, and a
+/// writable assignment of `src` the Human dispatched to it: the daemon, the connection, the
+/// Human, the writer, the assignment and its lease.
+fn writer_holding(world: &World, plan: &str, env: &[(&str, &str)]) -> Holding {
+    writer_holding_after(world, plan, env, None)
+}
+
+/// As [`writer_holding`], with the Human's mail of `first`, if given, sent to the writer before
+/// the dispatch.
+fn writer_holding_after(
+    world: &World,
+    plan: &str,
+    env: &[(&str, &str)],
+    first: Option<&str>,
+) -> Holding {
+    plan_roles(&world.state, &[("peer", plan)]);
+    let daemon = Daemon::start_with(&world.state, env);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peer = lead.start(&mut c, "peer");
+    if let Some(body) = first {
+        let sent = lead.call(
+            &mut c,
+            "send",
+            json!({"to": peer.to_string(), "client_id": "first", "body": body}),
+        );
+        assert!(sent.get("result").is_some(), "{sent}");
+    }
+    let a = lead.writable(&mut c, &["src"]);
+    done(&lead.dispatch(&mut c, a, "peer"));
+    let lease = lease_of(world, a);
+    Holding {
+        daemon,
+        c,
+        lead,
+        peer,
+        a,
+        lease,
+    }
+}
+
+/// What [`writer_holding`] made; its daemon runs while it is kept.
+struct Holding {
+    daemon: Daemon,
+    c: Connection,
+    lead: Caller,
+    peer: u64,
+    a: u64,
+    lease: u64,
+}
+
+/// The ids of the acknowledged mails.
+fn acknowledged_mails(world: &World) -> Vec<u64> {
+    let store = world.store();
+    (1..=40)
+        .filter(|&m| {
+            store
+                .mail(MailId::new(m))
+                .unwrap()
+                .is_some_and(|mail| acknowledged(&mail.row()))
+        })
+        .collect()
+}
+
+/// The id of the lease assignment `a` holds.
+fn lease_of(world: &World, a: u64) -> u64 {
+    let store = world.store();
+    let team = store.teams().unwrap()[0].id;
+    store
+        .holding_leases(team)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.assignment.get() == a)
+        .unwrap_or_else(|| panic!("assignment {a} holds no lease"))
+        .id
+        .get()
+}
+
+/// Checks the item about assignment `a` names its lease, why it waits, and that the roles with
+/// `dispatch` must act; and the lease's item likewise, naming its assignment.
+fn waits_on_dispatchers(items: &[Value], a: u64, lease: u64, roles: &[&str]) {
+    let item = item_about(items, "assignment", a).unwrap();
+    assert_eq!(item["lease"], lease, "{item}");
+    assert_eq!(item["reason"], "holder_stopped", "{item}");
+    assert!(
+        item["detail"].as_str().unwrap().contains("reclaim"),
+        "{item}"
+    );
+    assert_eq!(item["right"], "dispatch", "{item}");
+    assert_eq!(item["roles"], json!(roles), "{item}");
+    assert!(item.get("party").is_none(), "{item}");
+    let item = item_about(items, "lease", lease).unwrap();
+    assert_eq!(item["assignment"], a, "{item}");
+    assert_eq!(item["reason"], "lease_holder_stopped", "{item}");
+    assert_eq!(item["right"], "dispatch", "{item}");
+    assert_eq!(item["roles"], json!(roles), "{item}");
+}
+
+/// AC-013, fault 1: the writer holding an assignment and its lease crashes mid-turn. Within 60
+/// seconds the waiting view names the assignment and the lease, each waiting on the roles with
+/// `dispatch`, who may reclaim it.
+#[test]
+fn ac_013_fault_1_a_crashed_writers_assignment_and_lease_wait_on_the_dispatchers() {
+    let world = World::new();
+    let Holding {
+        daemon: _daemon,
+        mut c,
+        lead,
+        a,
+        lease,
+        ..
+    } = writer_holding(&world, "process-ended", &[]);
+    let since = std::time::Instant::now();
+    let items = wait_work(
+        &mut c,
+        &lead,
+        since,
+        (a, "holder_stopped"),
+        Some((lease, "lease_holder_stopped")),
+    );
+    waits_on_dispatchers(&items, a, lease, &["coord", "lead"]);
+}
+
+/// AC-013, fault 2: the writer never reports the end of its turn. The assignment waits on it,
+/// naming its lease, and beside it the writer's turn is shown silent, waiting on its starter.
+#[test]
+fn ac_013_fault_2_a_silent_writers_assignment_waits_on_it_beside_its_silent_turn() {
+    let world = World::new();
+    // One of the view's seconds is 20 ms: silent after 0.9 s.
+    let Holding {
+        daemon: _daemon,
+        mut c,
+        lead,
+        peer,
+        a,
+        lease,
+        ..
+    } = writer_holding(&world, "silent", &[("DESCANT_TEST_SECOND_MS", "20")]);
+    let since = std::time::Instant::now();
+    let items = loop {
+        let items = wait_work(&mut c, &lead, since, (a, "being_worked_on"), None);
+        if item_about(&items, "worker", peer).is_some_and(|i| i["reason"] == "silent") {
+            break items;
+        }
+        assert!(since.elapsed() < WITHIN, "{items:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let item = item_about(&items, "assignment", a).unwrap();
+    assert_eq!(item["lease"], lease, "{item}");
+    assert_eq!(item["party"], peer, "{item}");
+    assert_eq!(item_about(&items, "worker", peer).unwrap()["party"], 1);
+    // A live lease of a running holder waits on its assignment, which names it.
+    assert!(item_about(&items, "lease", lease).is_none(), "{items:?}");
+}
+
+/// AC-013, fault 3: the writer's turn is interrupted. The dispatch notice is offered again in
+/// its next turn, and the assignment waits on the writer, naming its lease.
+#[test]
+fn ac_013_fault_3_an_interrupted_writers_assignment_waits_on_it() {
+    let world = World::new();
+    let Holding {
+        daemon: _daemon,
+        mut c,
+        lead,
+        peer,
+        a,
+        lease,
+        ..
+    } = writer_holding(&world, "interrupted-before-output,completed~held", &[]);
+    let since = std::time::Instant::now();
+    eventually("the notice offered again", || {
+        let row = world.mail(1);
+        row.redelivered && matches!(row.state, MailState::Offered(_))
+    });
+    let items = wait_work(&mut c, &lead, since, (a, "being_worked_on"), None);
+    let item = item_about(&items, "assignment", a).unwrap();
+    assert_eq!(item["lease"], lease, "{item}");
+    assert_eq!(item["party"], peer, "{item}");
+    let worker = item_about(&items, "worker", peer).unwrap();
+    assert_eq!(worker["reason"], "working", "{worker}");
+    common::release(&world.state, peer, 1);
+}
+
+/// AC-013, fault 4: the writer stops reading its input, as the Human's long mail before the
+/// dispatch shows. It is stopped for it, and its assignment and lease wait on the roles with
+/// `dispatch`.
+#[test]
+fn ac_013_fault_4_a_writer_that_stops_reading_leaves_its_work_to_the_dispatchers() {
+    let world = World::new();
+    let Holding {
+        daemon: _daemon,
+        mut c,
+        lead,
+        a,
+        lease,
+        ..
+    } = writer_holding_after(&world, "mute", &[], Some(&"x".repeat(200_000)));
+    let since = std::time::Instant::now();
+    let items = wait_work(
+        &mut c,
+        &lead,
+        since,
+        (a, "holder_stopped"),
+        Some((lease, "lease_holder_stopped")),
+    );
+    waits_on_dispatchers(&items, a, lease, &["coord", "lead"]);
+}
+
+/// AC-013, fault 5, and AC-017 for assignments and leases: the daemon is killed without
+/// warning while a writer is in its turn on an assignment, another assignment is created, and
+/// a third's dispatch is preparing its writer's copy. After a restart, `assignments` reports
+/// each as before, the preparing lease is released with its cause, no mail is newly
+/// acknowledged, and within 60 seconds the waiting view names the swept writer's assignment
+/// and lease, waiting on the roles with `dispatch`.
+#[test]
+fn ac_013_ac_017_a_killed_daemon_restarts_with_its_work_as_it_was() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed~held")]);
+    let hold = world.outside.join("go");
+    std::fs::write(&hold, "").unwrap();
+    let daemon = Daemon::start_with(
+        &world.state,
+        &[("DESCANT_TEST_HOLD_PREPARE", hold.to_str().unwrap())],
+    );
+    let mut c = daemon.connect();
+    let score = WORKTREE_SCORE;
+    assert!(found(&mut c, &daemon, "work", score, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peer = lead.start_at(&mut c, "peer", "worktree");
+    let other = lead.start_at(&mut c, "peer", "worktree");
+    let a = lead.writable(&mut c, &["src"]);
+    done(&lead.dispatch(&mut c, a, &peer.to_string()));
+    let lease = lease_of(&world, a);
+    let created = lead.writable(&mut c, &["docs"]);
+    let preparing = lead.writable(&mut c, &["tests"]);
+    eventually("the notice offered", || {
+        matches!(world.mail(1).state, MailState::Offered(_))
+    });
+    std::fs::remove_file(&hold).unwrap();
+    let state = world.state.clone();
+    let credential = lead.credential.clone();
+    let dispatching = std::thread::spawn(move || {
+        let mut c = common::connect_to(&state);
+        c.try_call(
+            "dispatch",
+            &json!({"credential": credential, "team": "crew", "assignment": preparing,
+                    "to": other.to_string()}),
+        )
+    });
+    eventually("the third lease preparing", || {
+        world.holding().contains(&(preparing, other, "preparing"))
+    });
+    let list = |c: &mut Connection| lead.call(c, "assignments", json!({"all": true}));
+    let before = list(&mut c);
+    let histories: Vec<Value> = [a, created, preparing]
+        .iter()
+        .map(|n| lead.call(&mut c, "assignments", json!({"assignment": n})))
+        .collect();
+    let acknowledged = acknowledged_mails(&world);
+    drop(c);
+    daemon.kill();
+    let _ = dispatching.join();
+
+    let since = std::time::Instant::now();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    // Everything reported as before: the list whole, and the history of each assignment but
+    // the one whose dispatch the kill cut, which gains the release of its lease.
+    assert_eq!(list(&mut c), before);
+    for (n, history) in [a, created, preparing].iter().zip(&histories) {
+        let now = lead.call(&mut c, "assignments", json!({"assignment": n}));
+        if *n == preparing {
+            let events = now["result"]["assignments"][0]["history"]
+                .as_array()
+                .unwrap();
+            let old = history["result"]["assignments"][0]["history"]
+                .as_array()
+                .unwrap();
+            assert_eq!(events[..old.len()], old[..], "{now}");
+            assert_eq!(events.len(), old.len() + 1, "{now}");
+            assert_eq!(events[old.len()]["kind"], "lease_released", "{now}");
+            assert!(events[old.len()].get("actor").is_none(), "{now}");
+        } else {
+            assert_eq!(&now, history, "assignment {n}");
+        }
+    }
+    assert_eq!(world.holding(), [(a, peer, "live")]);
+    let (_, details) = world.events(preparing).pop().unwrap();
+    assert_eq!(
+        details["cause"],
+        "the daemon stopped before the dispatch finished"
+    );
+    let now = acknowledged_mails(&world);
+    assert_eq!(now, acknowledged, "no mail newly acknowledged");
+    assert!(!acknowledged.contains(&1), "the cut turn's notice is not");
+    let items = wait_work(
+        &mut c,
+        &lead,
+        since,
+        (a, "holder_stopped"),
+        Some((lease, "lease_holder_stopped")),
+    );
+    waits_on_dispatchers(&items, a, lease, &["lead"]);
+    let item = item_about(&items, "assignment", created).unwrap();
+    assert_eq!(item["reason"], "not_dispatched", "{item}");
+    assert_eq!(item["right"], "dispatch", "{item}");
+    let item = item_about(&items, "assignment", preparing).unwrap();
+    assert_eq!(item["reason"], "not_dispatched", "{item}");
+    assert!(item.get("lease").is_none(), "{item}");
+}
+
+impl Caller {
+    fn reclaim(&self, c: &mut Connection, assignment: u64) -> Value {
+        self.call(c, "reclaim", json!({"assignment": assignment}))
+    }
+
+    fn stop(&self, c: &mut Connection, worker: u64) {
+        let answer = self.call(c, "stop", json!({"participant": worker}));
+        assert!(answer.get("result").is_some(), "{answer}");
+    }
+}
+
+/// AC-012: reclaiming a running writer's assignment is refused `holder_running`; once the
+/// writer is stopped, the reclaim supersedes its lease and returns the assignment to created,
+/// with a notice to the writer, and leaves its copy as it was; started again, the writer's
+/// handback is refused `lease_superseded`, naming the lease. The assignment is then dispatched
+/// again, with a new lease.
+#[test]
+fn ac_012_a_running_writer_keeps_its_lease_and_a_stopped_ones_handback_is_refused_once_reclaimed() {
+    let world = World::new();
+    let Holding {
+        daemon: _daemon,
+        mut c,
+        lead,
+        peer,
+        a,
+        lease,
+        ..
+    } = writer_holding(&world, "completed", &[]);
+    eventually("the notice acknowledged", || acknowledged(&world.mail(1)));
+    let answer = lead.reclaim(&mut c, a);
+    assert_eq!(refusal(&answer), "holder_running", "{answer}");
+    assert_eq!(world.holding(), [(a, peer, "live")]);
+    // The writer commits its work on the branch, then is stopped.
+    let tree = world.tree(peer);
+    let work = commit(&tree, &[("src/x.txt", Some("x\n"))], "work");
+    let branch = branch_of(&tree);
+    lead.stop(&mut c, peer);
+    // A peer may not reclaim: the right is `dispatch`.
+    let answer = lead.reclaim(&mut c, 99);
+    assert_eq!(refusal(&answer), "unknown_assignment", "{answer}");
+    let answer = lead.reclaim(&mut c, a);
+    assert_eq!(done(&answer)["state"], "created", "{answer}");
+    // The Human dispatched it and reclaims it: the stopped writer alone gets the notice.
+    let notice = notice_to(&answer, peer);
+    assert_eq!(world.holding(), []);
+    let old = world
+        .store()
+        .latest_lease(AssignmentId::new(a), ParticipantId::new(peer))
+        .unwrap()
+        .unwrap();
+    assert_eq!((old.id.get(), old.state.name()), (lease, "superseded"));
+    let (kind, details) = world.events(a).pop().unwrap();
+    assert_eq!(kind, "reclaimed");
+    assert_eq!(details["superseded_lease"], lease);
+    // Its copy stays as it was.
+    assert_eq!(branch_of(&tree), branch);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), work);
+    // Reclaimed again, or reclaimed from no one: refused for its state.
+    let answer = lead.reclaim(&mut c, a);
+    assert_eq!(refusal(&answer), "wrong_state", "{answer}");
+
+    lead.start_again(&mut c, peer);
+    let given = given_to(&world, peer, notice);
+    assert!(
+        given["text"].as_str().unwrap().contains("was reclaimed"),
+        "{given}"
+    );
+    let answer = worker(&world, peer).hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(refusal(&answer), "lease_superseded", "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains(&lease.to_string()), "{message}");
+    assert!(
+        world
+            .records(RecordKind::Refusal)
+            .iter()
+            .any(|r| r.starts_with("lease_superseded: hand_back: ")),
+    );
+    assert_eq!(world.events(a).last().unwrap().0, "reclaimed");
+    // Dispatched again, to the same writer: a new lease, its copy reset to the base.
+    done(&lead.dispatch(&mut c, a, "peer"));
+    let again = lease_of(&world, a);
+    assert_ne!(again, lease);
+    assert_eq!(world.holding(), [(a, peer, "live")]);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), world.head());
+}
+
+/// AC-012: a reclaim racing a `start` of the stopped writer has one consistent outcome. Either
+/// the reclaim comes first, and the lease is superseded while the writer starts; or the start
+/// does, and the reclaim is refused `holder_running` with the lease live. Never both, nor a
+/// reclaimed assignment whose lease is still live.
+#[test]
+fn ac_012_a_reclaim_racing_a_start_has_one_consistent_outcome() {
+    let world = World::new();
+    let Holding {
+        daemon: _daemon,
+        mut c,
+        lead,
+        peer,
+        a: first,
+        ..
+    } = writer_holding(&world, "completed", &[]);
+    let mut outcomes = Vec::new();
+    let mut a = first;
+    // The reclaim is sent after the start by a delay that grows, so that either may come
+    // first; whichever does, the outcome is one of the two.
+    for (round, delay) in [0, 0, 20, 60, 150, 400].into_iter().enumerate() {
+        if round > 0 {
+            a = lead.writable(&mut c, &["src"]);
+            done(&lead.dispatch(&mut c, a, "peer"));
+        }
+        let lease = lease_of(&world, a);
+        lead.stop(&mut c, peer);
+        let race = |method: &'static str, args: Value, delay: u64| {
+            let state = world.state.clone();
+            let mut args = args;
+            args["credential"] = json!(lead.credential);
+            args["team"] = json!("crew");
+            std::thread::spawn(move || {
+                let mut c = common::connect_to(&state);
+                std::thread::sleep(Duration::from_millis(delay));
+                c.call(method, &args)
+            })
+        };
+        let starting = race("start", json!({"participant": peer}), 0);
+        let reclaiming = race("reclaim", json!({"assignment": a}), delay);
+        let started = starting.join().unwrap();
+        let reclaimed = reclaiming.join().unwrap();
+        assert!(started.get("result").is_some(), "{started}");
+        let state = world
+            .store()
+            .assignment(world.store().teams().unwrap()[0].id, AssignmentId::new(a))
+            .unwrap()
+            .unwrap()
+            .state;
+        let latest = world
+            .store()
+            .latest_lease(AssignmentId::new(a), ParticipantId::new(peer))
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.id.get(), lease);
+        if reclaimed.get("result").is_some() {
+            assert_eq!(state.name(), "created", "round {round}");
+            assert_eq!(latest.state.name(), "superseded", "round {round}");
+            assert_eq!(world.holding(), [], "round {round}");
+            let answer = worker(&world, peer).hand_back_commit(&mut c, a, json!({}));
+            assert_eq!(
+                refusal(&answer),
+                "lease_superseded",
+                "round {round}: {answer}"
+            );
+            outcomes.push("reclaimed");
+        } else {
+            assert_eq!(
+                refusal(&reclaimed),
+                "holder_running",
+                "round {round}: {reclaimed}"
+            );
+            assert_eq!(state.name(), "dispatched", "round {round}");
+            assert_eq!(world.holding(), [(a, peer, "live")], "round {round}");
+            // Freed for the next round.
+            done(&lead.abandon(&mut c, a));
+            outcomes.push("refused");
+        }
+    }
+    eprintln!("outcomes of the races: {outcomes:?}");
+}
+
+/// AC-003 for a reclaim: the daemon killed at each step of its transaction leaves, after a
+/// restart, the assignment dispatched with its lease live and no notice; killed after it, the
+/// reclaim stands with its superseded lease and its one notice. Either way the old holder's
+/// handback is refused, by its state or as superseded, once the reclaim is made.
+#[test]
+fn ac_003_a_daemon_killed_at_each_step_of_a_reclaim_leaves_both_or_neither() {
+    for (variable, point, stands) in [
+        ("DESCANT_TEST_CRASH_POINT", "state", false),
+        ("DESCANT_TEST_CRASH_POINT", "lease", false),
+        ("DESCANT_TEST_CRASH_POINT", "event", false),
+        ("DESCANT_TEST_CRASH_POINT", "notice", false),
+        ("DESCANT_CRASH_AFTER", "reclaim", true),
+    ] {
+        let world = World::new();
+        let Holding {
+            daemon,
+            mut c,
+            lead,
+            peer,
+            a,
+            lease,
+        } = writer_holding(&world, "completed", &[]);
+        eventually("the notice acknowledged", || acknowledged(&world.mail(1)));
+        lead.stop(&mut c, peer);
+        let before = mails(&world).len();
+        drop(c);
+        drop(daemon);
+
+        let daemon = Daemon::start_with(&world.state, &[(variable, point)]);
+        let mut c = daemon.connect();
+        assert_eq!(
+            lead.try_call(&mut c, "reclaim", json!({"assignment": a})),
+            None,
+            "{point}"
+        );
+        daemon.wait_crashed();
+
+        let daemon = Daemon::start(&world.state);
+        let mut c = daemon.connect();
+        let kinds: Vec<String> = world.events(a).into_iter().map(|(k, _)| k).collect();
+        let latest = world
+            .store()
+            .latest_lease(AssignmentId::new(a), ParticipantId::new(peer))
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.id.get(), lease, "{point}");
+        if stands {
+            assert_eq!(kinds, ["created", "dispatched", "reclaimed"], "{point}");
+            assert_eq!(latest.state.name(), "superseded", "{point}");
+            assert_eq!(mails(&world).len(), before + 1, "{point}");
+        } else {
+            assert_eq!(kinds, ["created", "dispatched"], "{point}");
+            assert_eq!(latest.state.name(), "live", "{point}");
+            assert_eq!(mails(&world).len(), before, "{point}");
+            done(&lead.reclaim(&mut c, a));
+            assert_eq!(mails(&world).len(), before + 1, "{point}");
+        }
+        lead.start_again(&mut c, peer);
+        let answer = worker(&world, peer).hand_back_commit(&mut c, a, json!({}));
+        assert_eq!(refusal(&answer), "lease_superseded", "{point}: {answer}");
+        drop(c);
+    }
 }

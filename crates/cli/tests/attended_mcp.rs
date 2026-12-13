@@ -16,7 +16,7 @@ use common::mcp::Mcp;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 const CODEX_SESSION: &str = "019b0c1e-0000-7000-8000-000000000001";
-const ATTENDED: [&str; 15] = [
+const ATTENDED: [&str; 16] = [
     "team",
     "send",
     "start",
@@ -29,6 +29,7 @@ const ATTENDED: [&str; 15] = [
     "verify",
     "decide",
     "abandon",
+    "reclaim",
     "assignments",
     "found",
     "attend",

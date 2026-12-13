@@ -1,8 +1,8 @@
 //! Assignments as the Human meets them from the terminal, and as a worker's tools reach them
 //! (FEAT-004/WP-006, WP-007): `descant team found` refuses a score with work rules outside a Git
-//! repository, and `descant assignment create|dispatch|answer|decide|abandon|list|show` and the
-//! work tools of `descant mcp` carry read-only assignments through their lifecycle, refused with
-//! the same codes; a writable one is dispatched (WP-008); `descant assignment verify` queues a
+//! repository, and `descant assignment create|dispatch|answer|decide|abandon|reclaim|list|show`
+//! and the work tools of `descant mcp` carry read-only assignments through their lifecycle,
+//! refused with the same codes; a writable one is dispatched (WP-008); `descant assignment verify` queues a
 //! run and `descant verification log` prints its result, with its commit, and its log (WP-010).
 
 #![allow(clippy::too_many_lines)]
@@ -64,7 +64,7 @@ fn repository(home: &Home) -> (PathBuf, PathBuf) {
 
 /// Every tool a worker may list: a server serving them all shows what the daemon itself refuses.
 const ALL_TOOLS: &str = "team,send,start,retry,create_assignment,dispatch,ask,answer,hand_back,\
-                         verify,decide,abandon,assignments";
+                         verify,decide,abandon,reclaim,assignments";
 
 /// A worker's `descant mcp`, with its credential file, serving `tools`.
 fn serve(home: &Home, worker: u64, tools: &str) -> Mcp {
@@ -227,9 +227,9 @@ fn the_human_creates_dispatches_lists_and_shows_assignments_and_a_worker_uses_it
 }
 
 /// The read-only lifecycle from the terminal and a worker's tools: the peer asks and hands
-/// back through `descant mcp`; the Human answers, sends back, accepts and abandons with
-/// `descant assignment`, each answered with the notices it mailed, and refused with the codes
-/// the tools get.
+/// back through `descant mcp`; the Human answers, sends back, accepts, abandons and reclaims
+/// with `descant assignment`, each answered with the notices it mailed, and refused with the
+/// codes the tools get.
 #[test]
 fn the_human_answers_decides_and_abandons_and_a_worker_asks_and_hands_back() {
     let home = Home::new();
@@ -332,6 +332,25 @@ fn the_human_answers_decides_and_abandons_and_a_worker_asks_and_hands_back() {
     assert_eq!(
         all.refused("abandon", &json!({"assignment": 1, "reason": "x"})),
         "work_not_allowed"
+    );
+    assert_eq!(
+        all.refused("reclaim", &json!({"assignment": 1})),
+        "work_not_allowed"
+    );
+
+    // Reclaimed from the terminal (WP-012): refused for an accepted one, and while its
+    // assignee runs; once it is stopped, the assignment is created again, its assignee told.
+    assert_eq!(code(&["assignment", "reclaim", "1"]), "wrong_state");
+    assert_eq!(code(&["assignment", "reclaim", "9"]), "unknown_assignment");
+    home.ok(&["assignment", "create", "Look again."]);
+    home.ok(&["assignment", "dispatch", "3", "--to", "peer"]);
+    assert_eq!(code(&["assignment", "reclaim", "3"]), "holder_running");
+    home.ok(&["stop", &peer.to_string()]);
+    let reclaimed = home.ok(&["assignment", "reclaim", "3"]);
+    assert!(
+        reclaimed.starts_with("assignment 3 created, event ")
+            && reclaimed.ends_with(&format!(" to participant {peer}\n")),
+        "{reclaimed}"
     );
 }
 

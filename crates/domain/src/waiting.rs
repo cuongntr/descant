@@ -268,6 +268,8 @@ pub struct AssignmentFacts {
 pub struct LeaseFacts {
     /// Its id.
     pub id: LeaseId,
+    /// The assignment it was taken for.
+    pub assignment: AssignmentId,
     /// Its state; released and superseded ones wait for nothing.
     pub state: LeaseState,
     /// Whether its holder is a worker that has stopped.

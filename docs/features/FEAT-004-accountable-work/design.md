@@ -345,7 +345,9 @@ process and no credential recorded. `start` writes a worker's credential before 
 process (as it does today), so a worker being started is not stopped; otherwise the refusal is
 `holder_running`. The superseded lease stays in the record with its successor; the old holder's
 copy stays as it was. When that participant starts again and hands back, the call is refused as
-`lease_superseded`, naming the lease (AC-012). Reclaim never runs on time.
+`lease_superseded`, naming the lease (AC-012). Reclaim never runs on time. A worker whose
+process is still recorded after a stop that failed counts as running, and the Human's
+participant, which never stops, as running too: both are refused `holder_running`.
 
 ### Closing a team with work
 
@@ -356,6 +358,11 @@ killed and recorded untrustworthy. After the transaction, Descant removes
 `<state>/copies/<team>/` with a removal that follows no symbolic link. At daemon start, the
 copies of closed teams still present are removed, so a crash between the two finishes the
 removal. Branches, refs and verification logs stay (brief, decision 5).
+The running run is recorded untrustworthy inside the closing transaction, with an event and no
+notice, and killed after it, so its record does not wait on the kill; a cancelled run is
+recorded `cancelled` with the reason; a run's log is named in its record when it starts, so a
+run the closing ends keeps it. The removal takes each copy's queue, and removes nothing when
+`copies/` itself is not a directory of its own.
 
 ### Tools and commands
 
@@ -608,6 +615,10 @@ nothing here acknowledges mail, decides an assignment or starts a worker.
 Faults 1 to 5 reach these through the worker's state the view already has: a crashed or swept
 worker is stopped; a worker that does not report a turn's end or stops reading shows its turn as
 silent beside the assignment (AC-013).
+On the control channel each waiting item names its `subject`; an assignment's item also names
+the lease it holds, and a lease's its assignment, so one item names both; where the roles with a
+right must act, the item gives the `right` and those `roles` of the score instead of a
+participant.
 
 ### Where the code goes
 

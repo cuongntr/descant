@@ -1009,6 +1009,7 @@ fn ac_013_each_open_assignment_and_holding_lease_waits_with_its_reason_and_party
     ];
     let l = |id: u64, state, holder_stopped| LeaseFacts {
         id: LeaseId::new(id),
+        assignment: AssignmentId::new(id),
         state,
         holder_stopped,
     };

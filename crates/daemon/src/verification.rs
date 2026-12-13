@@ -263,6 +263,8 @@ pub(crate) struct Verifier {
     active: Arc<Mutex<HashSet<TeamId>>>,
     /// Set as the daemon stops: a running run is killed, and no other starts.
     stopping: Arc<AtomicBool>,
+    /// The teams closed since the daemon started: a run of one is killed.
+    closed: Arc<Mutex<HashSet<TeamId>>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -288,6 +290,7 @@ impl Verifier {
             state,
             active: Arc::new(Mutex::new(HashSet::new())),
             stopping: Arc::new(AtomicBool::new(false)),
+            closed: Arc::new(Mutex::new(HashSet::new())),
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -312,6 +315,33 @@ impl Verifier {
         tasks.push(task);
     }
 
+    /// Kills the run of `team`, a team just closed, if one runs, and waits until its task has
+    /// left the team: the closing recorded the run untrustworthy and cancelled the queued ones
+    /// (FEAT-004 design, "Closing a team with work").
+    pub(crate) async fn close(&self, team: TeamId) {
+        self.closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(team);
+        // The watch looks every `WATCH`; the run's log is waited for at most `LOG_WAIT`.
+        let deadline = Instant::now() + LOG_WAIT + Duration::from_secs(5);
+        while self
+            .active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&team)
+        {
+            if Instant::now() >= deadline {
+                eprintln!(
+                    "descant daemon: the verification run of closed team {} has not ended",
+                    team.get()
+                );
+                return;
+            }
+            tokio::time::sleep(WATCH).await;
+        }
+    }
+
     /// Kills the running runs, recording each untrustworthy, and leaves the queued ones queued:
     /// as the daemon stops.
     pub(crate) async fn stop_all(&self) {
@@ -331,10 +361,11 @@ impl Verifier {
                 return;
             }
             let active = Arc::clone(&self.active);
+            let state = self.state.clone();
             let taken = self
                 .writer
                 .run(move |store| {
-                    let taken = take(store, team);
+                    let taken = take(store, team, &state);
                     // Read and left in one step of the writer, so that a run queued after it
                     // finds no task and starts one.
                     if matches!(taken, Ok(Took::Nothing) | Err(_)) {
@@ -382,6 +413,7 @@ impl Verifier {
                 copies: Arc::clone(&self.workers.copies),
                 tag: tag(&self.scope, run.id.get()),
                 stopping: Arc::clone(&self.stopping),
+                closed: Arc::clone(&self.closed),
             };
             let ended = tokio::task::spawn_blocking(move || execute(&context, &taken))
                 .await
@@ -404,6 +436,8 @@ impl Verifier {
                 .await;
             match recorded {
                 Some(Ok(())) => self.workers.deliver(requester),
+                // Its team was closed during the run, which the closing recorded.
+                Some(Err(StoreError::TeamClosed)) => {}
                 Some(Err(e)) => eprintln!("descant daemon: recording a verification run: {e}"),
                 None => {
                     self.leave(team);
@@ -421,9 +455,9 @@ impl Verifier {
     }
 }
 
-/// The oldest queued run of `team`, marked running, with its team's repository and its
-/// assignment's base.
-fn take(store: &mut Store, team: TeamId) -> Result<Took, StoreError> {
+/// The oldest queued run of `team`, marked running with the log its output goes to, with its
+/// team's repository and its assignment's base.
+fn take(store: &mut Store, team: TeamId, state: &StateDir) -> Result<Took, StoreError> {
     let Some(run) = store
         .pending_runs(team)?
         .into_iter()
@@ -441,7 +475,7 @@ fn take(store: &mut Store, team: TeamId) -> Result<Took, StoreError> {
     });
     match read {
         Ok((repository, base)) => {
-            store.start_run(run.id)?;
+            store.start_run(run.id, &log_name(state, run.id.get()))?;
             Ok(Took::Run(Taken {
                 run,
                 repository,
@@ -472,6 +506,7 @@ struct Context {
     copies: Arc<Copies>,
     tag: String,
     stopping: Arc<AtomicBool>,
+    closed: Arc<Mutex<HashSet<TeamId>>>,
 }
 
 /// Runs `taken`, blocking, and says how it ended.
@@ -523,7 +558,7 @@ fn execute(context: &Context, taken: &Taken) -> Ended {
         Ok(file) => file,
         Err(e) => return ended(Ended::untrustworthy(format!("opening its log: {e}"))),
     };
-    let watched = watch(context, &definition, copy.tree(), file);
+    let watched = watch(context, run.team, &definition, copy.tree(), file);
     Ended {
         log: Some(log_name(&context.state, run.id.get())),
         ..ended(watched)
@@ -554,7 +589,13 @@ struct Logged {
 
 /// Starts the command in `tree`, watches it until it ends, its timeout passes, its log goes
 /// over the cap or the daemon stops, then kills what is left of it; step 4, the result.
-fn watch(context: &Context, definition: &Definition, tree: &Path, file: std::fs::File) -> Ended {
+fn watch(
+    context: &Context,
+    team: TeamId,
+    definition: &Definition,
+    tree: &Path,
+    file: std::fs::File,
+) -> Ended {
     let (reader, writer) = match std::io::pipe() {
         Ok(pipe) => pipe,
         Err(e) => return Ended::untrustworthy(format!("making its output's pipe: {e}")),
@@ -605,6 +646,14 @@ fn watch(context: &Context, definition: &Definition, tree: &Path, file: std::fs:
         }
         if context.stopping.load(Ordering::SeqCst) {
             break Some("the daemon stopped during the run".to_owned());
+        }
+        if context
+            .closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&team)
+        {
+            break Some("the team was closed during the run".to_owned());
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
             break Some(format!(

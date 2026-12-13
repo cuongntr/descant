@@ -14,10 +14,10 @@ use descant_protocol::{
     AbandonArgs, AssignmentCreated, AssignmentText, Assignments, AssignmentsArgs, Authenticated,
     Call, CloseArgs, CloseResult, CreateAssignmentArgs, Credential, DaemonStatus, DecideArgs,
     DispatchArgs, Dispatched, FoundArgs, FoundResult, Health, Hello, HelloResult, Inbox, JsonRpc,
-    MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, RetryResult,
-    SendArgs, SendResult, StartArgs, StartResult, StateDir, Status, StopArgs, StopResult, Stopping,
-    Transitioned, UnsafeState, VerificationLogArgs, VerificationQueued, VerificationRun,
-    VerifyArgs, View, ViewArgs,
+    MustExist, NoArgs, Outcome, PROTOCOL_VERSION, ReclaimArgs, Refusal, Request, Response,
+    RetryResult, SendArgs, SendResult, StartArgs, StartResult, StateDir, Status, StopArgs,
+    StopResult, Stopping, Transitioned, UnsafeState, VerificationLogArgs, VerificationQueued,
+    VerificationRun, VerifyArgs, View, ViewArgs,
 };
 use serde::de::DeserializeOwned;
 
@@ -439,6 +439,19 @@ impl Client {
         args: AbandonArgs,
     ) -> Result<Transitioned, ClientError> {
         self.call(Call::Abandon(authenticated(credential, args)))
+    }
+
+    /// `reclaim` (FEAT-004).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn reclaim(
+        &mut self,
+        credential: &Credential,
+        args: ReclaimArgs,
+    ) -> Result<Transitioned, ClientError> {
+        self.call(Call::Reclaim(authenticated(credential, args)))
     }
 
     /// `send`.

@@ -1,6 +1,6 @@
 //! The work calls (FEAT-004 design, "The assignment lifecycle", "Tools and commands"):
-//! `create_assignment`, `dispatch`, `ask`, `answer`, `hand_back`, `verify`, `decide`, `abandon`
-//! and `assignments`, on the writer's thread.
+//! `create_assignment`, `dispatch`, `ask`, `answer`, `hand_back`, `verify`, `decide`, `abandon`,
+//! `reclaim` and `assignments`, on the writer's thread.
 //!
 //! Each is decided in `domain::assignment` against the team's score and members (INV-003), and
 //! each transition is written with its notices in one store transaction; a refusal is appended
@@ -24,8 +24,8 @@ use descant_domain::score::{Isolation, Right, Score};
 use descant_protocol::{
     AbandonArgs, AssignmentCreated, AssignmentEvent, AssignmentStatus, AssignmentText, Assignments,
     AssignmentsArgs, Call, CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs,
-    Dispatched, HandBackArgs, MailText, NoticeSent, Response, Transitioned, VerificationQueued,
-    VerificationRun, VerifyArgs, rpc_error,
+    Dispatched, HandBackArgs, MailText, NoticeSent, ReclaimArgs, Response, Transitioned,
+    VerificationQueued, VerificationRun, VerifyArgs, rpc_error,
 };
 use descant_repo::{Git, Repository};
 use descant_store::{
@@ -1011,6 +1011,55 @@ pub(crate) fn abandon(
             assignment::abandon(work.team(), actor, a, reason)
         },
     )
+}
+
+/// `reclaim` of a dispatched assignment whose assignee is a stopped worker, by a role with
+/// `dispatch` (FEAT-004 design, "Reclaim and the old holder"). Decided from the store alone, on
+/// the writer's thread: the assignee must be a worker with no process and no credential
+/// recorded, and `start` records a credential before it spawns a process, so a worker being
+/// started is not taken for a stopped one. The lease is superseded and the assignment returns
+/// to created, in one transaction with its notices; the old holder's copy stays as it was.
+pub(crate) fn reclaim(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    args: &ReclaimArgs,
+) -> Result<Served, StoreError> {
+    let actor = work.actor();
+    if let Err(refusal) = assignment::may_act(work.team(), &actor, Act::Reclaim) {
+        return work.refuse(store, &refusal);
+    }
+    let team = work.membership.team;
+    let Some(a) = store.assignment(team, AssignmentId::new(args.assignment))? else {
+        return work.refuse(store, &WorkRefusal::UnknownAssignment(args.assignment));
+    };
+    // A created or final assignment is refused for its state by `domain`, whatever its holder.
+    let holder = match a.assignee {
+        Some(assignee) => store.holder(assignee)?,
+        None => assignment::Holder::StoppedWorker,
+    };
+    let lease = store
+        .holding_leases(team)?
+        .into_iter()
+        .find(|l| l.assignment == a.id)
+        .map(|l| l.id);
+    let transition = match assignment::reclaim(work.team(), &actor, &a, holder, lease) {
+        Ok(transition) => transition,
+        Err(refusal) => return work.refuse(store, &refusal),
+    };
+    let event = store.write_transition(&Write {
+        team,
+        assignment: a.id,
+        actor: Some(actor.id),
+        sender: None,
+        read: a.state,
+        transition: &transition,
+        lease: None,
+        reference: None,
+        run_end: None,
+    })?;
+    // A kill here leaves the reclaim, its superseded lease and its notices, written together.
+    crash_point("reclaim");
+    transitioned(store, work.id, a.id, &transition, event, None)
 }
 
 /// `assignments`: the team's list, or one with its history.

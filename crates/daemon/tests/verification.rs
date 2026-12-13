@@ -5,6 +5,9 @@
 //! passed run of that exact commit or an override; a run killed at its timeout, ended by a
 //! signal or over the log cap is untrustworthy; one run per team at a time, in order, and a
 //! daemon killed during a run leaves an orphan the next start kills before any queued run.
+//! Closing a team with work ends its work in the transaction that closes it, its running run
+//! killed and its queued ones cancelled, then removes its copies without following a link out
+//! of them, which the next start finishes if the daemon was killed between the two (WP-012).
 
 #![allow(clippy::too_many_lines)]
 
@@ -12,7 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use descant_domain::ids::{AssignmentId, RunId};
+use descant_domain::ids::{AssignmentId, MailId, RunId};
 use descant_protocol::StateDir;
 use descant_store::{RunEntry, Store};
 use serde_json::{Value, json};
@@ -938,4 +941,261 @@ fn a_daemon_that_stops_kills_its_run_and_keeps_the_queued_ones() {
     assert_eq!(world.run(second).run.state, "queued");
     let _daemon = Daemon::start(&world.state);
     assert_eq!(world.ended(second).run.state, "passed");
+}
+
+impl Lead {
+    /// A writable assignment of `scope` at `base`; its number.
+    fn writable_in(&self, c: &mut Connection, base: &str, scope: &[&str]) -> u64 {
+        let answer = self.call(
+            c,
+            "create_assignment",
+            json!({"outcome": "Change it.", "base": base, "writable": true, "scope": scope}),
+        );
+        answer["result"]["assignment"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{answer}"))
+    }
+
+    fn dispatch(&self, c: &mut Connection, a: u64, to: u64) {
+        let answer = self.call(
+            c,
+            "dispatch",
+            json!({"assignment": a, "to": to.to_string()}),
+        );
+        assert!(answer.get("result").is_some(), "{answer}");
+    }
+
+    fn close(&self, c: &mut Connection) -> Value {
+        self.call(c, "team.close", json!({}))
+    }
+}
+
+impl World {
+    /// How many mails the store holds.
+    fn mail_count(&self) -> usize {
+        let store = self.store();
+        (1..=200)
+            .filter(|&m| store.mail(MailId::new(m)).unwrap().is_some())
+            .count()
+    }
+
+    /// The kinds of assignment `n`'s events.
+    fn kinds(&self, n: u64) -> Vec<String> {
+        self.events(n).into_iter().map(|(kind, _)| kind).collect()
+    }
+
+    /// The team's leases that hold their scope, as (assignment, holder, state).
+    fn holding(&self) -> Vec<(u64, u64, &'static str)> {
+        let store = self.store();
+        let team = store.teams().unwrap()[0].id;
+        let mut holding: Vec<_> = store
+            .holding_leases(team)
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.assignment.get(), l.holder.get(), l.state.name()))
+            .collect();
+        holding.sort_unstable();
+        holding
+    }
+
+    /// The team's own directory of copies.
+    fn copies(&self) -> PathBuf {
+        self.state.copies().join(self.team().to_string())
+    }
+
+    fn closed(&self) -> bool {
+        self.store().teams().unwrap()[0].closed
+    }
+}
+
+/// Closing a team with work (FEAT-004 design, "Closing a team with work"): with a verification
+/// running, another queued, a handed-back writer's lease and a dispatched writer's lease live,
+/// and an assignment created, `team.close` abandons every open assignment with the reason "team
+/// closed" and no notice, releases both leases, cancels the queued run and records the running
+/// one untrustworthy, its process killed, all in the transaction that closes the team; then it
+/// removes the team's copies. A symbolic link out of a copy, to a directory that must survive,
+/// is removed and not followed, as is one put beside the copies; refs and logs stay.
+#[test]
+fn closing_a_team_with_work_ends_its_work_in_one_transaction_then_removes_its_copies() {
+    let world = World::new();
+    let base = world.define(&orphan_definition(&world));
+    let (_daemon, mut c, lead, peers) = team(&world, &[], 2);
+    let handed = lead.writable_in(&mut c, &base, &["a"]);
+    handed_back(
+        &world,
+        &mut c,
+        &lead,
+        handed,
+        peers[0],
+        &[("a/x.txt", Some("x\n"))],
+    );
+    let first = lead.verify(&mut c, handed);
+    let orphan = world.scratch.join("orphan");
+    eventually("the first run's process", || orphan.exists());
+    let second = lead.verify(&mut c, handed);
+    let dispatched = lead.writable_in(&mut c, &base, &["b"]);
+    lead.dispatch(&mut c, dispatched, peers[1]);
+    let created = lead.writable_in(&mut c, &base, &["c"]);
+    assert_eq!(
+        world.holding(),
+        [(handed, peers[0], "live"), (dispatched, peers[1], "live")]
+    );
+    // A directory outside the state directory, which links out of a copy and beside the
+    // copies name.
+    let outside = world.scratch.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"), "keep\n").unwrap();
+    std::os::unix::fs::symlink(&outside, world.tree(peers[1]).join("out")).unwrap();
+    std::os::unix::fs::symlink(&outside, world.copies().join("out")).unwrap();
+    let team = world.team();
+    let refs = git(
+        &world.project,
+        &["for-each-ref", &format!("refs/descant/{team}/")],
+    );
+    assert!(!refs.is_empty());
+    let pid: u32 = std::fs::read_to_string(&orphan)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mails = world.mail_count();
+
+    let answer = lead.close(&mut c);
+    assert_eq!(answer["result"]["workers"], 2, "{answer}");
+    assert!(world.closed());
+    for a in [handed, dispatched, created] {
+        let (kind, details) = world.events(a).pop().unwrap();
+        assert_eq!(
+            (kind.as_str(), &details),
+            ("abandoned", &json!({"reason": "team closed"})),
+            "{a}"
+        );
+        let event = world.store().events(AssignmentId::new(a), 100).unwrap();
+        assert_eq!(event.last().unwrap().actor, None, "Descant acted");
+    }
+    assert_eq!(world.mail_count(), mails, "no notice");
+    assert_eq!(world.holding(), []);
+    for (a, peer) in [(handed, peers[0]), (dispatched, peers[1])] {
+        let lease = world
+            .store()
+            .latest_lease(
+                AssignmentId::new(a),
+                descant_domain::ids::ParticipantId::new(peer),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease.state.name(), "released");
+    }
+    let ended = world.run(first);
+    assert_eq!(ended.run.state, "untrustworthy");
+    assert_eq!(
+        ended.detail.as_deref(),
+        Some("the team was closed during the run")
+    );
+    assert!(ended.log.is_some(), "{ended:?}");
+    assert!(world.state.verification_log(first).exists());
+    assert_eq!(world.run(second).run.state, "cancelled");
+    assert!(!common::alive(pid), "the running run is killed");
+    assert!(world.kinds(handed).contains(&"verified".to_owned()));
+    // Its copies are gone, what they linked to is not, and refs and logs stay.
+    assert!(std::fs::symlink_metadata(world.copies()).is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("keep.txt")).unwrap(),
+        "keep\n"
+    );
+    assert_eq!(
+        git(
+            &world.project,
+            &["for-each-ref", &format!("refs/descant/{team}/")]
+        ),
+        refs
+    );
+    let store = world.store();
+    let record = store
+        .records(store.teams().unwrap()[0].id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.detail)
+        .find(|d| d.starts_with("the team was closed"))
+        .unwrap();
+    assert!(
+        record.contains(
+            "3 assignments abandoned, 2 leases released, 1 queued verification runs cancelled, \
+             1 running run ended"
+        ),
+        "{record}"
+    );
+}
+
+/// AC-003 for closing a team with work: the daemon killed inside the transaction that closes it
+/// leaves the team open with its work as it was, which a later close ends; killed after it,
+/// before the copies are removed, leaves the team closed with its work ended, and the next start
+/// removes the copies.
+#[test]
+fn ac_003_a_daemon_killed_at_each_step_of_closing_a_team_with_work_leaves_all_or_nothing() {
+    for (variable, point, closed) in [
+        ("DESCANT_TEST_CRASH_POINT", "event", false),
+        ("DESCANT_TEST_CRASH_POINT", "close_abandoned", false),
+        ("DESCANT_TEST_CRASH_POINT", "close", false),
+        ("DESCANT_CRASH_AFTER", "closed", true),
+    ] {
+        let world = World::new();
+        let (daemon, mut c, lead, peers) = team(&world, &[], 1);
+        let base = git(&world.project, &["rev-parse", "HEAD"]);
+        let dispatched = lead.writable_in(&mut c, &base, &["a"]);
+        lead.dispatch(&mut c, dispatched, peers[0]);
+        let created = lead.writable_in(&mut c, &base, &["b"]);
+        drop(c);
+        drop(daemon);
+        assert!(world.copies().exists());
+
+        let daemon = Daemon::start_with(&world.state, &[(variable, point)]);
+        let mut c = daemon.connect();
+        assert_eq!(
+            lead.try_call(&mut c, "team.close", json!({})),
+            None,
+            "{point}"
+        );
+        daemon.wait_crashed();
+        assert_eq!(world.closed(), closed, "{point}");
+        assert!(world.copies().exists(), "{point}: not yet removed");
+        if closed {
+            assert_eq!(world.kinds(dispatched).last().unwrap(), "abandoned");
+            assert_eq!(world.kinds(created).last().unwrap(), "abandoned");
+            assert_eq!(world.holding(), [], "{point}");
+        } else {
+            assert_eq!(
+                world.kinds(dispatched),
+                ["created", "dispatched"],
+                "{point}"
+            );
+            assert_eq!(world.kinds(created), ["created"], "{point}");
+            assert_eq!(world.holding(), [(dispatched, peers[0], "live")], "{point}");
+        }
+
+        let daemon = Daemon::start(&world.state);
+        if closed {
+            // The start finished the removal.
+            assert!(
+                std::fs::symlink_metadata(world.copies()).is_err(),
+                "{point}"
+            );
+        } else {
+            let mut c = daemon.connect();
+            assert!(lead.close(&mut c).get("result").is_some(), "{point}");
+            assert!(
+                std::fs::symlink_metadata(world.copies()).is_err(),
+                "{point}"
+            );
+            assert_eq!(world.holding(), [], "{point}");
+        }
+        for a in [dispatched, created] {
+            let kinds = world.kinds(a);
+            assert_eq!(
+                kinds.iter().filter(|k| *k == "abandoned").count(),
+                1,
+                "{point}: {kinds:?}"
+            );
+        }
+    }
 }

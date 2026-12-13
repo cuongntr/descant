@@ -91,6 +91,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "verify",
         "decide",
         "abandon",
+        "reclaim",
         "verification.log",
     ] {
         assert!(results.contains_key(method), "{method}");
@@ -137,6 +138,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::Verify(_)
         | Call::Decide(_)
         | Call::Abandon(_)
+        | Call::Reclaim(_)
         | Call::VerificationLog(_) => {}
     };
 }

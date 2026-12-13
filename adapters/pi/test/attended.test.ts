@@ -216,6 +216,7 @@ test("with no daemon ever started, the session has the attended tools and `found
       "dispatch",
       "found",
       "hand_back",
+      "reclaim",
       "retry",
       "send",
       "start",

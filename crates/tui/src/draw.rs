@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use descant_protocol::{MailKind, MailState, ParticipantState, TeamStatus, View};
+use descant_protocol::{MailKind, MailState, ParticipantState, TeamStatus, View, WaitingSubject};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -168,14 +168,29 @@ fn waiting_lines(team: &TeamStatus) -> Vec<Line<'static>> {
         .waiting
         .iter()
         .map(|item| {
-            let what = match (item.mail, item.worker) {
-                (Some(mail), _) => format!("mail {mail}"),
-                (None, Some(worker)) => format!("worker {}", who(team, worker)),
-                (None, None) => "?".to_owned(),
+            let what = match (item.subject, item.mail, item.worker) {
+                (WaitingSubject::Mail, Some(mail), _) => format!("mail {mail}"),
+                (WaitingSubject::Worker, _, Some(worker)) => {
+                    format!("worker {}", who(team, worker))
+                }
+                (WaitingSubject::Assignment, ..) => match (item.assignment, item.lease) {
+                    (Some(a), Some(lease)) => format!("assignment {a} (lease {lease})"),
+                    (a, _) => format!("assignment {}", a.unwrap_or_default()),
+                },
+                (WaitingSubject::Lease, ..) => match (item.lease, item.assignment) {
+                    (Some(lease), Some(a)) => format!("lease {lease} (assignment {a})"),
+                    (lease, _) => format!("lease {}", lease.unwrap_or_default()),
+                },
+                (WaitingSubject::Mail | WaitingSubject::Worker, ..) => "?".to_owned(),
             };
-            let party = item
-                .party
-                .map_or_else(|| "Descant".to_owned(), |p| who(team, p));
+            let party = match (item.party, &item.right) {
+                (Some(p), _) => who(team, p),
+                (None, Some(right)) if item.roles.is_empty() => format!("a role with `{right}`"),
+                (None, Some(right)) => {
+                    format!("a role with `{right}` ({})", item.roles.join(", "))
+                }
+                (None, None) => "Descant".to_owned(),
+            };
             Line::from(format!(
                 "{what}: {} ({}); acting: {party}",
                 item.detail, item.reason

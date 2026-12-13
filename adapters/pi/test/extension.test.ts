@@ -96,6 +96,7 @@ test("the tools are the schema's, and each calls the daemon", { skip: !bin && "D
       "decide",
       "dispatch",
       "hand_back",
+      "reclaim",
       "retry",
       "send",
       "start",

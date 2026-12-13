@@ -265,6 +265,56 @@ impl Copies {
         })
     }
 
+    /// Removes every copy of `team`, a closed team, with `copies/<team>/` itself (FEAT-004
+    /// design, "Closing a team with work"), each in its queue, so that no Git call on it runs
+    /// meanwhile. The removal follows no symbolic link and never leaves the state directory:
+    /// `copies/` must be a directory of its own, not a link; a link in a copy is removed, not
+    /// what it names. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// What could not be removed, in words; what was removed stays removed.
+    pub(crate) fn remove_team(&self, team: TeamId) -> Result<(), String> {
+        let copies = self.state.copies();
+        match std::fs::symlink_metadata(&copies) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{} is not a directory of its own, so nothing in it is removed",
+                    copies.display()
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", copies.display())),
+        }
+        let dir = copies.join(team.get().to_string());
+        let meta = match std::fs::symlink_metadata(&dir) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        if !meta.is_dir() {
+            // A link, or a file, where the team's directory would be: only it goes.
+            return std::fs::remove_file(&dir).map_err(|e| format!("{}: {e}", dir.display()));
+        }
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let name = entry.file_name();
+            let key = match name.to_str() {
+                Some("verify") => Some(Key::Verification(team)),
+                Some(n) => n.parse().ok().map(|p| Key::Writer(ParticipantId::new(p))),
+                None => None,
+            };
+            let queue = key.map(|key| self.queue_of(key));
+            let _turn = queue
+                .as_ref()
+                .map(|q| q.lock().unwrap_or_else(PoisonError::into_inner));
+            remove_unfollowed(&entry.path())?;
+        }
+        remove_unfollowed(&dir)
+    }
+
     /// Removes the index guard a killed Git left in the copy of a worker that is not running,
     /// at daemon start: the next dispatch resets the copy whatever else the kill left.
     pub(crate) fn remove_stale_guard(&self, team: TeamId, participant: ParticipantId) {
@@ -283,6 +333,19 @@ impl Copies {
             ),
         }
     }
+}
+
+/// Removes `path`: a directory with everything in it, following no symbolic link (`std`'s
+/// removal opens each directory without following one, and removes a link itself), or a file
+/// or a link alone.
+fn remove_unfollowed(path: &std::path::Path) -> Result<(), String> {
+    let removed = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    removed.map_err(|e| format!("removing {}: {e}", path.display()))
 }
 
 /// The file beside a copy's `git` and `tree` that says it was made whole.

@@ -1,4 +1,4 @@
-//! `descant assignment create|dispatch|answer|verify|decide|abandon|list|show` and `descant
+//! `descant assignment create|dispatch|answer|verify|decide|abandon|reclaim|list|show` and `descant
 //! verification log`: the work methods for the Human's participant (FEAT-004 design, "Tools
 //! and commands").
 
@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 use clap::{Subcommand, ValueEnum};
 use descant_protocol::{
     AbandonArgs, AssignmentState, AssignmentStatus, AssignmentText, AssignmentsArgs,
-    CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs, MailText, StateDir, Transitioned,
-    VerificationRun, VerifyArgs,
+    CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs, MailText, ReclaimArgs, StateDir,
+    Transitioned, VerificationRun, VerifyArgs,
 };
 
 use descant_client::Client;
@@ -102,6 +102,17 @@ pub(crate) enum Action {
         assignment: u64,
         /// Why, in words.
         reason: String,
+    },
+    /// Reclaim a dispatched assignment whose assignee is a worker that has stopped, as the
+    /// Human's role allows: its lease is taken back, so the old holder's handback is refused,
+    /// and the assignment is created again, to be dispatched. A worker that runs is refused:
+    /// stop it first. Its assignee and dispatcher are mailed a notice.
+    Reclaim {
+        /// The team; may be left out when exactly one team is open.
+        #[arg(long)]
+        team: Option<String>,
+        /// The assignment's id.
+        assignment: u64,
     },
     /// List the team's assignments not yet final, newest first.
     List {
@@ -234,7 +245,10 @@ pub(crate) fn run(state: &StateDir, action: Action) -> Result<(), String> {
                 queued.run, queued.assignment, queued.commit
             );
         }
-        action @ (Action::Answer { .. } | Action::Decide { .. } | Action::Abandon { .. }) => {
+        action @ (Action::Answer { .. }
+        | Action::Decide { .. }
+        | Action::Abandon { .. }
+        | Action::Reclaim { .. }) => {
             let done = transition(&mut client, &credential, action)?;
             println!("{}", transitioned(&done));
         }
@@ -275,7 +289,7 @@ pub(crate) fn run(state: &StateDir, action: Action) -> Result<(), String> {
     Ok(())
 }
 
-/// `answer`, `decide` or `abandon`, as the Human.
+/// `answer`, `decide`, `abandon` or `reclaim`, as the Human.
 fn transition(
     client: &mut Client,
     credential: &Credential,
@@ -329,6 +343,9 @@ fn transition(
                     reason: MailText::new(reason),
                 },
             )
+            .map_err(|e| e.to_string())?,
+        Action::Reclaim { team, assignment } => client
+            .reclaim(credential, ReclaimArgs { team, assignment })
             .map_err(|e| e.to_string())?,
         Action::Create { .. }
         | Action::Dispatch { .. }

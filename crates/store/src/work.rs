@@ -702,16 +702,16 @@ impl Store {
         first(&self.conn, &query, [sql(run.get())?], run_entry)
     }
 
-    /// Marks a queued run running.
+    /// Marks a queued run running, its output going to `log`.
     ///
     /// # Errors
     ///
     /// [`StoreError::Stale`] when it is not queued; [`StoreError::Database`].
-    pub fn start_run(&mut self, run: RunId) -> Result<(), StoreError> {
+    pub fn start_run(&mut self, run: RunId, log: &str) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE verification SET state = 'running', started_at = unixepoch()
+            "UPDATE verification SET state = 'running', started_at = unixepoch(), log = ?2
              WHERE id = ?1 AND state = 'queued'",
-            [sql(run.get())?],
+            (sql(run.get())?, log),
         )?;
         if changed == 1 {
             Ok(())
@@ -798,13 +798,14 @@ impl Store {
         let leases = all(
             &self.conn,
             "SELECT l.id, l.state, p.kind = 'worker' AND p.pid IS NULL
-                                   AND p.credential_hash IS NULL
+                                   AND p.credential_hash IS NULL, l.assignment
              FROM lease l JOIN participant p ON p.id = l.holder
              WHERE l.team = ?1 AND l.state IN ('preparing', 'live') ORDER BY l.id",
             [sql(team.get())?],
             |row| {
                 Ok(LeaseFacts {
                     id: LeaseId::new(codec::id(row.get(0)?)?),
+                    assignment: AssignmentId::new(codec::id(row.get(3)?)?),
                     state: lease_state_from_sql(&row.get::<_, String>(1)?)?,
                     holder_stopped: row.get(2)?,
                 })
@@ -867,6 +868,113 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// What closing a team did to its work (FEAT-004 design, "Closing a team with work").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkClosed {
+    /// How many assignments not yet final were abandoned.
+    pub abandoned: usize,
+    /// How many preparing or live leases were released.
+    pub released: usize,
+    /// How many queued runs were cancelled.
+    pub cancelled: usize,
+    /// The run that was running, recorded untrustworthy, for the caller to kill.
+    pub killed: Vec<RunId>,
+}
+
+/// The detail of a run the closing of its team ended.
+const CLOSED_DURING_RUN: &str = "the team was closed during the run";
+
+/// Inside the transaction that closes `team`, before it is marked closed: its running run is
+/// recorded untrustworthy, keeping the log its start named, and its queued runs cancelled; then
+/// every assignment not yet final is abandoned with the reason "team closed", an event each and
+/// no notice, its lease released.
+pub(crate) fn close_work(tx: &Connection, team: TeamId) -> Result<WorkClosed, StoreError> {
+    let mut closed = WorkClosed {
+        released: holding_leases(tx, team)?.len(),
+        ..WorkClosed::default()
+    };
+    for run in runs(
+        tx,
+        "WHERE v.team = ?1 AND v.state IN ('queued', 'running')",
+        Some(team),
+    )? {
+        if run.state == "queued" {
+            tx.execute(
+                "UPDATE verification SET state = 'cancelled', detail = ?2, ended_at = unixepoch()
+                 WHERE id = ?1 AND state = 'queued'",
+                (
+                    sql(run.id.get())?,
+                    "the team was closed before the run started",
+                ),
+            )?;
+            closed.cancelled += 1;
+            continue;
+        }
+        let a = read_assignment(tx, team, run.assignment)?
+            .ok_or(StoreError::UnknownAssignment(run.assignment))?;
+        let mut transition = descant_domain::assignment::verified(
+            &a,
+            run.requester,
+            run.id,
+            run.commit.clone(),
+            descant_domain::assignment::Outcome::Untrustworthy,
+        );
+        // The team is closed: nobody is told.
+        transition.notices.clear();
+        let log: Option<String> = tx
+            .prepare_cached("SELECT log FROM verification WHERE id = ?1")?
+            .query_row([sql(run.id.get())?], |row| row.get(0))?;
+        write_transition(
+            tx,
+            &Write {
+                team,
+                assignment: a.id,
+                actor: None,
+                sender: Some(run.requester),
+                read: a.state,
+                transition: &transition,
+                lease: None,
+                reference: None,
+                run_end: Some(RunEnd {
+                    exit_code: None,
+                    keep_ignored: None,
+                    log: log.as_deref(),
+                    detail: Some(CLOSED_DURING_RUN),
+                }),
+            },
+        )?;
+        closed.killed.push(run.id);
+    }
+    let open = all(
+        tx,
+        "SELECT id FROM assignment INDEXED BY assignment_open
+         WHERE team = ?1 AND closed_at IS NULL ORDER BY id",
+        [sql(team.get())?],
+        |row| Ok(AssignmentId::new(codec::id(row.get(0)?)?)),
+    )?;
+    let transition = descant_domain::assignment::closed_with_team();
+    for id in open {
+        let a = read_assignment(tx, team, id)?.ok_or(StoreError::UnknownAssignment(id))?;
+        write_transition(
+            tx,
+            &Write {
+                team,
+                assignment: id,
+                actor: None,
+                sender: None,
+                read: a.state,
+                transition: &transition,
+                lease: None,
+                reference: None,
+                run_end: None,
+            },
+        )?;
+        crate::crash_point("close_abandoned");
+        closed.abandoned += 1;
+    }
+    Ok(closed)
 }
 
 /// The write rule for work, and the writes, inside the caller's transaction.

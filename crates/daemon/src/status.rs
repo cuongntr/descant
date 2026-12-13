@@ -12,11 +12,11 @@ use descant_domain::waiting::{
 };
 use descant_protocol::{
     MailPage, MailState, MailStatus, ParticipantState, ParticipantStatus, RefusalEntry, Status,
-    TeamStatus, WaitingEntry,
+    TeamStatus, WaitingEntry, WaitingSubject,
 };
 use descant_store::{OpenMail, OpenState, TeamView};
 
-use crate::calls::TeamFacts;
+use crate::calls::{TeamFacts, WorkFacts};
 
 /// The answer to `status`, given how long each running worker has been quiet, in the waiting
 /// view's seconds.
@@ -35,7 +35,14 @@ pub(crate) fn status(teams: Vec<TeamFacts>, heard: &HashMap<ParticipantId, u64>)
                     refusals: Vec::new(),
                     waiting: Vec::new(),
                 },
-                Some(view) => open_team(team.name, team.score, &view, team.session, heard),
+                Some(view) => open_team(
+                    team.name,
+                    team.score,
+                    &view,
+                    team.session,
+                    team.work.as_ref(),
+                    heard,
+                ),
             })
             .collect(),
     }
@@ -46,6 +53,7 @@ fn open_team(
     score: String,
     view: &TeamView,
     session: Option<Attending>,
+    work: Option<&WorkFacts>,
     heard: &HashMap<ParticipantId, u64>,
 ) -> TeamStatus {
     let open_turn = |worker: ParticipantId| -> Option<TurnId> {
@@ -132,6 +140,35 @@ fn open_team(
         // Every team is founded with the Human in it.
         None => Vec::new(),
     };
+    // Its work after its mail and workers: each assignment with the lease it holds, and each
+    // lease with its assignment (FEAT-004 design, "The waiting view").
+    let mut entries: Vec<WaitingEntry> = waiting.iter().map(waiting_entry).collect();
+    if let Some(work) = work {
+        for item in waiting::work(&work.assignments, &work.leases) {
+            let mut entry = waiting_entry(&item);
+            match item.subject {
+                Subject::Assignment(a) => {
+                    entry.lease = work
+                        .leases
+                        .iter()
+                        .find(|l| l.assignment == a)
+                        .map(|l| l.id.get());
+                }
+                Subject::Lease(lease) => {
+                    entry.assignment = work
+                        .leases
+                        .iter()
+                        .find(|l| l.id == lease)
+                        .map(|l| l.assignment.get());
+                }
+                Subject::Mail(_) | Subject::Worker(_) => {}
+            }
+            if let Party::Roles(right) = item.party {
+                entry.roles = work.roles.get(&right).cloned().unwrap_or_default();
+            }
+            entries.push(entry);
+        }
+    }
     TeamStatus {
         name,
         score,
@@ -148,7 +185,7 @@ fn open_team(
                 at: r.at,
             })
             .collect(),
-        waiting: waiting.iter().map(waiting_entry).collect(),
+        waiting: entries,
     }
 }
 
@@ -192,22 +229,36 @@ pub(crate) fn mail_page(team: String, page: &descant_store::MailPage) -> MailPag
     }
 }
 
+/// The entry of `item`: what waits, why, and who must act; the roles a right names are added
+/// by the caller, which knows the team's score.
 fn waiting_entry(item: &WaitingItem) -> WaitingEntry {
-    let (mail, worker) = match item.subject {
-        Subject::Mail(mail) => (Some(mail.get()), None),
-        Subject::Worker(worker) => (None, Some(worker.get())),
-        // The daemon gives the view no assignment or lease before FEAT-004's status work
-        // (WP-015), which adds their fields to the entry.
-        Subject::Assignment(_) | Subject::Lease(_) => (None, None),
-    };
-    WaitingEntry {
-        mail,
-        worker,
+    let mut entry = WaitingEntry {
+        subject: match item.subject {
+            Subject::Mail(_) => WaitingSubject::Mail,
+            Subject::Worker(_) => WaitingSubject::Worker,
+            Subject::Assignment(_) => WaitingSubject::Assignment,
+            Subject::Lease(_) => WaitingSubject::Lease,
+        },
+        mail: None,
+        worker: None,
+        assignment: None,
+        lease: None,
         reason: item.reason.code().to_owned(),
         detail: item.reason.to_string(),
-        party: match item.party {
-            Party::Participant(p) => Some(p.get()),
-            Party::Descant | Party::Roles(_) => None,
-        },
+        party: None,
+        right: None,
+        roles: Vec::new(),
+    };
+    match item.subject {
+        Subject::Mail(mail) => entry.mail = Some(mail.get()),
+        Subject::Worker(worker) => entry.worker = Some(worker.get()),
+        Subject::Assignment(a) => entry.assignment = Some(a.get()),
+        Subject::Lease(lease) => entry.lease = Some(lease.get()),
     }
+    match item.party {
+        Party::Participant(p) => entry.party = Some(p.get()),
+        Party::Roles(right) => entry.right = Some(right.name().to_owned()),
+        Party::Descant => {}
+    }
+    entry
 }
