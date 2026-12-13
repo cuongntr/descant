@@ -195,8 +195,20 @@ const FOUNDER_ROWS: [FounderRow; 4] = [
 #[test]
 fn each_shipped_score_founds_a_team_whose_founder_row_holds() {
     let home = Home::new();
+    // `slp` has work rules: its team is founded inside a Git repository of the test's own.
+    let repo = home.state.parent().unwrap().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(init.success());
     for (score, roles, messages, starts) in FOUNDER_ROWS {
-        home.ok(&["team", "found", score]);
+        let out = home.descant_in(&repo, &["team", "found", score]);
+        assert!(out.status.success(), "{score}: {}", common::stderr(&out));
         for role in roles {
             let said = home.refused(&[
                 "send",
