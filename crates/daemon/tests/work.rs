@@ -3021,7 +3021,7 @@ fn ac_009_ac_011_parallel_writers_under_slp() {
     assert_eq!(done(&answer)["state"], "accepted", "{answer}");
     let (_, details) = world.events(second).pop().unwrap();
     assert_eq!(details["override_covers"], json!(["contested"]));
-    assert!(world.holding().is_empty());
+    assert_eq!(world.holding(), Vec::<(u64, u64, &str)>::new());
 }
 
 /// AC-009 under the shipped `lead-reviewer`, with stand-in writers: the lead, the Human,
@@ -3169,7 +3169,7 @@ fn ac_009_a_writer_at_none_excludes_writers_at_worktree_and_they_it() {
     for a in [src, docs] {
         done(&lead.abandon(&mut c, a));
     }
-    assert!(world.holding().is_empty());
+    assert_eq!(world.holding(), Vec::<(u64, u64, &str)>::new());
     done(&lead.dispatch(&mut c, lib, &solo.to_string()));
     let tests = lead.writable(&mut c, &["tests"]);
     let answer = lead.dispatch(&mut c, tests, &peers[0].to_string());
@@ -3245,7 +3245,11 @@ fn of_concurrent_dispatches_whose_scopes_overlap_exactly_one_wins() {
             "round {round}"
         );
         done(&lead.abandon(&mut c, assignments[winner]));
-        assert!(world.holding().is_empty(), "round {round}");
+        assert_eq!(
+            world.holding(),
+            Vec::<(u64, u64, &str)>::new(),
+            "round {round}"
+        );
     }
     eprintln!("winners over {ROUNDS} rounds: {winners:?}");
 }
