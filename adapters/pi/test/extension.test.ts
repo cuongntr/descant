@@ -11,6 +11,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { plainGit, words } from "../src/extension.ts";
 import { TOOLS } from "../src/generated/control.ts";
 
 const bin = process.env["DESCANT_BIN"];
@@ -201,4 +202,153 @@ test("a refusing role asks before a tool that does more than read, and is blocke
   }
   const { handlers } = await load({ ...env, DESCANT_PERMISSIONS: "allow" });
   assert.equal(handlers.has("tool_call"), false);
+});
+
+/** Git commands a writer refusing permissions runs without asking (FEAT-004/WP-013). */
+const PLAIN_GIT = [
+  "git add src/hello.txt",
+  "git add .",
+  "git add -A",
+  "  git status  ",
+  "git status --porcelain",
+  "git diff",
+  "git diff --cached --stat",
+  "git log --oneline -3",
+  'git commit -m "Add hello"',
+  "git commit -m 'Add hello'",
+  // Inside quotes a shell gives `;`, `|`, `&`, `<`, `>` and `#` no meaning: one message.
+  'git commit -m "a;b"',
+  'git commit -m "fix: a | b && c > d # e"',
+  "git commit -m 'it''s'",
+  'git commit -m "it\'s fine"',
+  "git commit --author=writer -m x",
+  "git\tcommit\t-m\tx",
+];
+
+/** Lookalikes refused: each is asked, and the daemon says no. */
+const NOT_PLAIN_GIT = [
+  "git add . && rm -rf x",
+  "git add .; rm -rf x",
+  "git add . || true",
+  "git add . | cat",
+  "git add . & sleep 1",
+  "git log > /tmp/x",
+  "git log >> x",
+  "git commit -F - < msg",
+  "git add `echo x`",
+  "git add $(echo x)",
+  'git commit -m "$(rm -rf x)"',
+  'git commit -m "`id`"',
+  'git commit -m "$HOME"',
+  "git add ${x}",
+  "git add .\nrm -rf x",
+  "git add .\rrm -rf x",
+  "git add .\\",
+  "git -C /x commit -m x",
+  "git -c core.hooksPath=/x commit -m x",
+  "git --git-dir=/x commit -m x",
+  "git --git-dir /x commit -m x",
+  "git --work-tree=/x add .",
+  "git -p log",
+  "git commit -C HEAD",
+  "git commit -C/x",
+  "git commit -c HEAD",
+  "git commit --git-dir=/x -m x",
+  "git diff --output=/home/x/.bashrc",
+  "git log --output /x",
+  "GIT_DIR=x git commit -m x",
+  "env git commit -m x",
+  "command git add .",
+  "sudo git add .",
+  "/usr/bin/git add .",
+  "'git' add .",
+  '"git" add .',
+  "git 'add' .",
+  "git ad\"d\" .",
+  "gitadd .",
+  "git push",
+  "git checkout main",
+  "git reset --hard",
+  "git rebase -i HEAD~2",
+  "git config core.hooksPath /x",
+  "git",
+  "",
+  "git add 'unterminated",
+  'git commit -m "unterminated',
+  "git add *",
+  "git add src/?.txt",
+  "git add [ab]",
+  "git add ~/x",
+  "git add {a,b}",
+  "git add (x)",
+  "git log # x",
+  "git commit -m !!",
+  "git add .\u0000",
+  "(git add .)",
+  "{ git add .; }",
+];
+
+test("a writer's plain Git commands are told apart from their lookalikes", () => {
+  for (const command of PLAIN_GIT) {
+    assert.equal(plainGit(command), true, command);
+  }
+  for (const command of NOT_PLAIN_GIT) {
+    assert.equal(plainGit(command), false, command);
+  }
+  for (const command of [undefined, null, 1, ["git", "add"], { command: "git add ." }]) {
+    assert.equal(plainGit(command), false, String(command));
+  }
+  assert.deepEqual(words('git commit -m "a;b"'), ["git", "commit", "-m", "a;b"]);
+  assert.deepEqual(words("git commit -m 'it''s'"), ["git", "commit", "-m", "its"]);
+});
+
+test("a writer refusing permissions edits, writes and commits without asking, and is asked for the rest", async () => {
+  const env = { DESCANT_STATE_DIR: "/nowhere", DESCANT_CREDENTIAL_FILE: "/nowhere" };
+  const asked: string[] = [];
+  const ctx = {
+    ui: {
+      confirm: async (_title: string, message: string) => {
+        asked.push(message);
+        return false;
+      },
+    },
+  };
+  type Call = (event: { toolName: string; input?: unknown }, ctx: unknown) => Promise<unknown>;
+  const blocked = (answer: unknown) => (answer as { block?: boolean } | undefined)?.block === true;
+  for (const permissions of [{}, { DESCANT_PERMISSIONS: "refuse" }] as Record<string, string>[]) {
+    const { handlers } = await load({ ...env, ...permissions, DESCANT_WRITER: "1" });
+    const toolCall = handlers.get("tool_call")! as Call;
+    for (const name of ["edit", "write", "read", "ls", "hand_back"]) {
+      assert.equal(await toolCall({ toolName: name, input: {} }, ctx), undefined, name);
+    }
+    for (const command of PLAIN_GIT) {
+      assert.equal(await toolCall({ toolName: "bash", input: { command } }, ctx), undefined, command);
+    }
+    assert.deepEqual(asked, []);
+    for (const command of NOT_PLAIN_GIT) {
+      assert.ok(blocked(await toolCall({ toolName: "bash", input: { command } }, ctx)), command);
+    }
+    assert.ok(blocked(await toolCall({ toolName: "bash" }, ctx)));
+    assert.ok(blocked(await toolCall({ toolName: "bash", input: {} }, ctx)));
+    for (const name of ["powershell", "custom", "constructor"]) {
+      assert.ok(blocked(await toolCall({ toolName: name, input: { command: "git add ." } }, ctx)), name);
+    }
+    assert.equal(asked.length, NOT_PLAIN_GIT.length + 5);
+    assert.ok(asked.every((tool) => ["bash", "powershell", "custom", "constructor"].includes(tool)));
+    asked.length = 0;
+  }
+  // Not a writer: `edit`, `write` and a plain Git command are asked, and refused, as before.
+  for (const writer of [{}, { DESCANT_WRITER: "0" }, { DESCANT_WRITER: "true" }] as Record<string, string>[]) {
+    const { handlers } = await load({ ...env, ...writer });
+    const toolCall = handlers.get("tool_call")! as Call;
+    for (const [name, input] of [
+      ["edit", {}],
+      ["write", {}],
+      ["bash", { command: "git add ." }],
+    ] as const) {
+      assert.ok(blocked(await toolCall({ toolName: name, input }, ctx)), name);
+    }
+    assert.deepEqual(asked, ["edit", "write", "bash"]);
+    asked.length = 0;
+  }
 });

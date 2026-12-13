@@ -150,6 +150,19 @@ pub fn environment(paths: &Paths<'_>, permissions: Permissions) -> Vec<(String, 
     .collect()
 }
 
+/// The variables of a worker of a writing role, in its copy: [`environment`]'s, and
+/// `DESCANT_WRITER=1`, by which Descant's extension lets a writer whose role refuses
+/// permissions edit, write and run one plain `git add`, `commit`, `status`, `diff` or `log`
+/// without asking; every other call is still asked and refused (FEAT-004 design, "A writer's
+/// launch"). The variable is read once, as pi loads the extension, so nothing the worker runs
+/// changes it.
+#[must_use]
+pub fn writer_environment(paths: &Paths<'_>, permissions: Permissions) -> Vec<(String, String)> {
+    let mut env = environment(paths, permissions);
+    env.push(("DESCANT_WRITER".to_owned(), "1".to_owned()));
+    env
+}
+
 /// The id the turn of the prompt written `index`-th (from 0) to one worker process is bound to.
 #[must_use]
 pub fn turn_id(index: u64) -> AgentTurnId {

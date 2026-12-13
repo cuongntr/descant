@@ -663,7 +663,7 @@ participant.
 
 | | Claude Code | Codex | pi |
 |---|---|---|---|
-| `permissions = "refuse"` (default) | `--permission-mode acceptEdits`, with `Bash(git add:*)`, `Bash(git commit:*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)` allowed; other prompts refused as now | sandbox `workspace-write` with the copy's Git directory as its one writable root, approval `never` | as now (pi has no permission system) |
+| `permissions = "refuse"` (default) | `--permission-mode acceptEdits`, with `Bash(git add:*)`, `Bash(git commit:*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)` allowed; other prompts refused as now | sandbox `workspace-write` with the copy's Git directory as its one writable root, approval `never` | Descant's extension, told by `DESCANT_WRITER=1` that the worker writes, runs `edit`, `write`, and a `bash` call that is one plain `git add`, `git commit`, `git status`, `git diff` or `git log`, without asking; other calls are asked and refused as now |
 | `permissions = "allow"` | as now | as now | as now |
 
 A Codex writer's thread names each setting of that sandbox in `thread/start`'s `config`
@@ -671,6 +671,23 @@ A Codex writer's thread names each setting of that sandbox in `thread/start`'s `
 `exclude_slash_tmp` and `exclude_tmpdir_env_var`), so no network and neither `/tmp` nor
 `$TMPDIR` is writable, as for a reader, and none of the Human's configuration widens it; the
 thread starts only when `thread/start`'s answer reports that sandbox exactly.
+
+pi's column at `refuse` is the owner's decision of 2026-12-13: pi itself has no permission
+system, but Descant's extension asks before every call that does more than read (FEAT-002
+design, "Workers"), so "as now" would have left a refusing pi writer unable to commit; a pi
+writer is treated as the Claude Code writer, and a reader is unchanged. The daemon sets
+`DESCANT_WRITER=1` only in a writer's environment, which the extension reads once as pi loads it.
+A plain Git command is `git`, unquoted and first, then one of the five subcommands, unquoted,
+then words of plain characters or quoted text: a pipe, `;`, `&`, a redirect, a parenthesis, a
+brace, a glob, `~` or `#` outside quotes refuses it, `$`, a backtick, a
+backslash, `!` and any control character (a newline included) refuse it anywhere, and so do an
+assignment or any word before `git`, an option of Git's own before the subcommand, and `-c`,
+`-C`, `--git-dir`, `--work-tree`, `--output`, `--exec-path`, `--namespace`, `--config-env` or
+`--super-prefix` after it. A `;`, `|`, `&`, `<` or `>` inside quotes is taken: a shell gives it
+no meaning there, so `git commit -m "a;b"` commits with the message `a;b`. As for Claude Code's
+`acceptEdits`, this narrows a writer's asking, not what it can reach: `edit` and `write` are not
+bound to the copy, and a writer can change its copy's Git directory (Security, "What the levels
+do not prevent").
 
 ## Contracts
 

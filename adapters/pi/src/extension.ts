@@ -8,7 +8,13 @@
 // The daemon gives it, in the worker's environment: DESCANT_STATE_DIR, DESCANT_CREDENTIAL_FILE,
 // DESCANT_TOOLS (the tools it registers, their names joined by commas, chosen from the worker's
 // role at its launch: FEAT-004 design, "Tools and commands"; every tool of the schema's `x-tools`
-// when it is unset), and DESCANT_PERMISSIONS (`refuse` or `allow`; anything else refuses).
+// when it is unset), DESCANT_PERMISSIONS (`refuse` or `allow`; anything else refuses), and
+// DESCANT_WRITER (`1` for a worker of a writing role, in its own copy; unset for any other).
+//
+// A writer refusing permissions commits in its copy without asking (FEAT-004 design, "A
+// writer's launch"): its `edit` and `write` calls, and a `bash` call that is one plain `git add`,
+// `commit`, `status`, `diff` or `log` ([`plainGit`]), go on without the question; every other
+// call is asked, and refused, as for any refusing role.
 //
 // In the Human's own pi session, the loader `descant setup` writes calls it with the state
 // directory and the `descant` binary, and with no worker credential it runs attended
@@ -21,6 +27,94 @@ import { TOOLS } from "./generated/control.ts";
 
 /** pi's own tools that only read: a refusing role runs them without asking. */
 export const READ_ONLY_TOOLS: readonly string[] = ["read", "grep", "find", "ls"];
+
+/** pi's own tools a writer refusing permissions runs without asking, besides `bash` for Git. */
+export const WRITER_TOOLS: readonly string[] = ["edit", "write"];
+
+/** The Git commands a writer refusing permissions runs without asking. */
+export const WRITER_GIT: readonly string[] = ["add", "commit", "status", "diff", "log"];
+
+/** Characters a command may hold outside quotes, besides spaces and tabs between its words. */
+const PLAIN = /^[A-Za-z0-9._\/:@%+,=-]$/;
+
+/** Characters refused anywhere in a command, quoted or not: what expands or escapes in a shell
+ * (`$`, a backtick, a backslash, `!`), and every control character, a newline included. */
+const NEVER = /[$`\\!\u0000-\u001f\u007f]/;
+
+/** Options of a Git subcommand that are refused: they name another repository or working tree,
+ * set configuration, or write a file of their choosing (`--output`). */
+const REFUSED_OPTIONS = [
+  "-c", "-C", "--git-dir", "--work-tree", "--output", "--exec-path", "--namespace",
+  "--config-env", "--super-prefix",
+];
+
+/**
+ * The words of `command` as a shell would split it, when it is one simple command of plain
+ * words: separated by spaces or tabs, each made of plain characters and of quoted parts, in
+ * single or double quotes, whose text is taken as it is. `null` for anything else: an
+ * unterminated quote, or any character a shell gives a meaning outside quotes (a pipe, `;`,
+ * `&`, a redirect, a parenthesis, a brace, a glob, `~`, `#`), or one refused anywhere.
+ *
+ * A quoted `;`, `|`, `&`, `<` or `>` is taken: inside quotes a shell gives them no meaning, so
+ * `git commit -m "a;b"` is one command with the message `a;b`. What would still mean something
+ * inside double quotes (`$`, a backtick, a backslash) is refused everywhere, so no quoted text
+ * expands.
+ */
+export function words(command: string): string[] | null {
+  if (NEVER.test(command.replace(/\t/g, " "))) {
+    return null;
+  }
+  const out: string[] = [];
+  let word: string | null = null;
+  let i = 0;
+  while (i < command.length) {
+    const c = command[i]!;
+    if (c === " " || c === "\t") {
+      if (word !== null) out.push(word);
+      word = null;
+      i += 1;
+    } else if (c === "'" || c === '"') {
+      const end = command.indexOf(c, i + 1);
+      if (end < 0) return null;
+      word = (word ?? "") + command.slice(i + 1, end);
+      i = end + 1;
+    } else if (PLAIN.test(c)) {
+      word = (word ?? "") + c;
+      i += 1;
+    } else {
+      return null;
+    }
+  }
+  if (word !== null) out.push(word);
+  return out;
+}
+
+/**
+ * Whether `command` is one plain Git command a writer runs without asking: `git`, unquoted and
+ * first, so with nothing in front of it (no variable assignment, no option of Git's own such as
+ * `-C`, `-c`, `--git-dir` or `--work-tree`), then one of [`WRITER_GIT`], unquoted, then
+ * arguments none of which is a refused option. Anything this cannot read for sure is not.
+ */
+export function plainGit(command: unknown): boolean {
+  if (typeof command !== "string") return false;
+  const split = words(command);
+  if (split === null || split.length < 2) return false;
+  // The first two as written: neither may be quoted or joined to anything.
+  const [git, sub] = command.trim().split(/[ \t]+/);
+  if (git !== "git" || split[0] !== "git" || sub !== split[1] || !WRITER_GIT.includes(sub!)) {
+    return false;
+  }
+  return split.slice(2).every(
+    (arg) =>
+      !REFUSED_OPTIONS.some(
+        (option) =>
+          arg === option ||
+          arg.startsWith(`${option}=`) ||
+          // A short option joined to its value, as `-C/x` or `-cname=value`.
+          (option.length === 2 && arg.startsWith(option)),
+      ),
+  );
+}
 
 /** The title of the question a refusing role asks; the daemon answers it no. */
 export const PERMISSION_TITLE = "descant: permission";
@@ -46,6 +140,7 @@ export default function descant(pi: ExtensionAPI, options?: AttendedOptions): vo
   }
   const endpoint = endpointFromEnv(process.env);
   const refuse = process.env["DESCANT_PERMISSIONS"] !== "allow";
+  const writer = process.env["DESCANT_WRITER"] === "1";
   const chosen = process.env["DESCANT_TOOLS"]?.split(",");
 
   for (const name of Object.keys(TOOLS) as ToolName[]) {
@@ -80,6 +175,13 @@ export default function descant(pi: ExtensionAPI, options?: AttendedOptions): vo
   if (refuse) {
     pi.on("tool_call", async (event, ctx) => {
       if (READ_ONLY_TOOLS.includes(event.toolName) || Object.hasOwn(TOOLS, event.toolName)) {
+        return undefined;
+      }
+      if (writer && WRITER_TOOLS.includes(event.toolName)) {
+        return undefined;
+      }
+      const input = (event as { input?: { command?: unknown } }).input;
+      if (writer && event.toolName === "bash" && plainGit(input?.command)) {
         return undefined;
       }
       // Only the tool's name goes to the daemon: its input is the agent's text.

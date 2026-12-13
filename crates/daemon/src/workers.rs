@@ -689,7 +689,7 @@ impl Workers {
         Ok(())
     }
 
-    /// The working tree and the Git directory of `worker`'s copy, made from `repository` at its
+    /// The working tree and the Git directory (its links resolved) of `worker`'s copy, made from `repository` at its
     /// first start and recorded; kept across its restarts.
     async fn writers_copy(
         &self,
@@ -704,13 +704,18 @@ impl Workers {
                 .ok_or("the copy's path is not UTF-8, which Descant does not record")
         };
         let tree = utf8(copy.tree())?;
-        let git_dir = utf8(copy.git_dir())?;
         let copies = Arc::clone(&self.copies);
         let repository = repository.clone();
-        tokio::task::spawn_blocking(move || copies.make(id, &repository, &copy))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("its working copy could not be made: {e}"))?;
+        // The Git directory without a link in its path, as Codex reports its writable root, so
+        // the check of a Codex writer's sandbox compares like with like.
+        let git_dir = tokio::task::spawn_blocking(move || {
+            copies.make(id, &repository, &copy)?;
+            std::fs::canonicalize(copy.git_dir()).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("its working copy could not be made: {e}"))?;
+        let git_dir = utf8(&git_dir)?;
         let recorded = tree.clone();
         self.writer
             .run(move |store| store.set_copy(id, &recorded))
@@ -751,6 +756,11 @@ impl Workers {
             }
             None => (worker.directory.clone(), None),
         };
+        // The Human's MCP servers a Codex worker would start, each disabled at its launch.
+        let human_servers = match choice.agent {
+            Agent::Codex => codex_servers(std::path::Path::new(&directory))?,
+            Agent::ClaudeCode | Agent::Pi => Vec::new(),
+        };
         let Spoken {
             args,
             env,
@@ -764,7 +774,8 @@ impl Workers {
             &directory,
             &plan.card,
             git_dir.as_deref(),
-        )?;
+            &human_servers,
+        );
         // Written for every agent, read by Claude Code's and pi's launch; Codex gets it on its
         // input. Private, as the credential is: the score's prompts may be the team's own.
         state::write_private(&card_file, &plan.card).map_err(|e| e.to_string())?;
@@ -836,6 +847,8 @@ struct Spoken {
 
 /// How a worker of `agent` starts, and how the daemon speaks with it. `git_dir` is the Git
 /// directory of a writer's copy, whose working tree is `directory`; `None` for a reader.
+/// `human_servers` are the Human's MCP servers a Codex worker disables ([`codex_servers`]).
+#[allow(clippy::too_many_arguments)]
 fn speak(
     agent: Agent,
     model: Option<&str>,
@@ -844,10 +857,11 @@ fn speak(
     directory: &str,
     card: &str,
     git_dir: Option<&str>,
-) -> Result<Spoken, String> {
+    human_servers: &[String],
+) -> Spoken {
     let writes = git_dir.is_some();
     let card_file = Some(paths.card_file.as_str());
-    Ok(match agent {
+    match agent {
         // A writer commits in its copy without asking (FEAT-004 design, "A writer's launch").
         Agent::ClaudeCode if writes => Spoken {
             args: claude_code::launch_writer(model, permissions, &paths.tools(), card_file).args,
@@ -868,8 +882,7 @@ fn speak(
             first: None,
         },
         Agent::Codex => {
-            let servers = codex_servers(std::path::Path::new(directory))?;
-            let args = codex::launch(&paths.tools(), &servers).args;
+            let args = codex::launch(&paths.tools(), human_servers).args;
             // A writer commits in its copy without asking (FEAT-004 design, "A writer's launch").
             let (session, first) = match git_dir {
                 Some(git_dir) => {
@@ -890,13 +903,18 @@ fn speak(
         }
         Agent::Pi => Spoken {
             args: pi::launch(model, &paths.pi()).args,
-            env: pi::environment(&paths.pi(), permissions),
+            // A writer commits in its copy without asking (FEAT-004 design, "A writer's launch").
+            env: if writes {
+                pi::writer_environment(&paths.pi(), permissions)
+            } else {
+                pi::environment(&paths.pi(), permissions)
+            },
             driver: Driver::Pi {
                 session: pi::Session::new(),
             },
             first: None,
         },
-    })
+    }
 }
 
 /// The MCP servers a Codex worker in `directory` would start of the Human's: those of the
@@ -1727,10 +1745,11 @@ mod launch_tests {
     }
 
     /// FEAT-004/WP-013: a pi writer runs in its copy with pi's usual tools and Descant's, as
-    /// any pi worker of its role's permission behaviour does (FEAT-004 design, "A writer's
+    /// any pi worker of its role's permission behaviour does, and is told it writes, so that
+    /// Descant's extension lets it commit without asking (FEAT-004 design, "A writer's
     /// launch").
     #[test]
-    fn a_pi_writer_is_launched_as_any_pi_worker() {
+    fn a_pi_writer_is_launched_as_any_pi_worker_and_told_it_writes() {
         for permissions in [Permissions::Refuse, Permissions::Allow] {
             let tree = "/state/copies/1/2/tree";
             let writer = speak(
@@ -1741,8 +1760,8 @@ mod launch_tests {
                 tree,
                 "card",
                 Some("/state/copies/1/2/git"),
-            )
-            .unwrap();
+                &[],
+            );
             let reader = speak(
                 Agent::Pi,
                 Some("p/m"),
@@ -1751,10 +1770,14 @@ mod launch_tests {
                 tree,
                 "card",
                 None,
-            )
-            .unwrap();
+                &[],
+            );
             assert_eq!(writer.args, reader.args);
-            assert_eq!(writer.env, reader.env);
+            // Only `DESCANT_WRITER=1` more, by which Descant's extension lets it commit.
+            let mut more = reader.env.clone();
+            more.push(("DESCANT_WRITER".to_owned(), "1".to_owned()));
+            assert_eq!(writer.env, more);
+            assert!(!reader.env.iter().any(|(key, _)| key == "DESCANT_WRITER"));
             assert!(
                 writer
                     .args
@@ -1762,6 +1785,53 @@ mod launch_tests {
                     .any(|w| w == ["--tools", "read,bash,edit,write,team,send,hand_back"])
             );
         }
+    }
+
+    /// The `thread/start` a Codex worker's session writes once `initialize` is answered.
+    fn thread_start(spoken: super::Spoken) -> serde_json::Value {
+        let super::Driver::Codex { mut session, .. } = spoken.driver else {
+            panic!("not a Codex driver");
+        };
+        let replies = session.read(r#"{"id":1,"result":{}}"#).replies;
+        serde_json::from_str(&replies[1]).unwrap()
+    }
+
+    /// FEAT-004/WP-013: a Codex writer's session is opened with its copy's Git directory, so it
+    /// runs in `workspace-write` with that directory as its one writable root; a reader's in
+    /// the read-only sandbox. Its process's arguments are a reader's.
+    #[test]
+    fn a_codex_writer_is_given_its_copys_git_directory() {
+        let tree = "/state/copies/1/2/tree";
+        let git_dir = "/state/copies/1/2/git";
+        let speak = |git_dir| {
+            speak(
+                Agent::Codex,
+                None,
+                Permissions::Refuse,
+                paths(),
+                tree,
+                "card",
+                git_dir,
+                &["humans".to_owned()],
+            )
+        };
+        let (writer, reader) = (speak(Some(git_dir)), speak(None));
+        assert_eq!(writer.args, reader.args);
+        assert!(
+            writer
+                .args
+                .iter()
+                .any(|a| a == "mcp_servers.humans.enabled=false")
+        );
+        let (writer, reader) = (thread_start(writer), thread_start(reader));
+        assert_eq!(writer["params"]["cwd"], tree);
+        assert_eq!(writer["params"]["sandbox"], "workspace-write");
+        assert_eq!(
+            writer["params"]["config"]["sandbox_workspace_write"]["writable_roots"],
+            serde_json::json!([git_dir])
+        );
+        assert_eq!(reader["params"]["sandbox"], "read-only");
+        assert!(reader["params"].get("config").is_none());
     }
 }
 

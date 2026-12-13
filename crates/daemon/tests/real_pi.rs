@@ -834,13 +834,11 @@ fn a_real_pi_worker_whose_provider_cannot_be_reached_is_held_and_the_human_alert
     assert!(alert.contains("ECONNREFUSED"), "{alert}");
 }
 
-/// FEAT-004/WP-013 for pi: a writer runs in its copy with pi's usual tools and Descant's, as
-/// any pi worker of its role does; given a writable assignment, it writes a file there,
-/// commits it in its copy without asking, and hands it back; the candidate is fetched into the
-/// team's repository, whose working tree and branch do not change, and the Human accepts it.
-/// Its role allows every prompt: at `refuse`, Descant's extension asks before each `bash`,
-/// `edit` and `write` call and the daemon answers no, so a refusing pi writer cannot commit
-/// (FEAT-004 design, "A writer's launch", says pi's writer launch is as now).
+/// FEAT-004/WP-013 for pi: a writer, its role refusing permissions, runs in its copy with
+/// pi's usual tools and Descant's; given a writable assignment, it writes a file there, commits
+/// it in its copy without asking (Descant's extension lets a writer edit, write and run plain
+/// Git commands), and hands it back; the candidate is fetched into the team's repository, whose
+/// working tree and branch do not change, and the Human accepts it.
 #[test]
 fn a_real_pi_writer_commits_in_its_copy_and_hands_back() {
     let Some(real) = Real::new("a_real_pi_writer_commits_in_its_copy_and_hands_back") else {
@@ -865,13 +863,18 @@ fn a_real_pi_writer_commits_in_its_copy_and_hands_back() {
         &real.state,
         &daemon,
         (&project, &base),
-        &common::writer_score("permissions = \"allow\"\n"),
+        &common::writer_score(""),
         "hand_back",
         &real.told,
         WRITER_WAIT,
     );
     let tree = real.state.copy(team, writer).join("tree");
     assert!(tree.join("src/hello.txt").is_file());
+    // What it was asked and refused, if anything, beside its plain Git commands.
+    eprintln!(
+        "refused calls: {:?}",
+        real.records(RecordKind::PermissionDenied)
+    );
     drop(daemon);
     assert_eq!(real.marks(), Vec::<String>::new(), "sentinels that ran");
 }

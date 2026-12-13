@@ -1450,6 +1450,64 @@ function found(options, caller, args) {
 
 // src/extension.ts
 var READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
+var WRITER_TOOLS = ["edit", "write"];
+var WRITER_GIT = ["add", "commit", "status", "diff", "log"];
+var PLAIN = /^[A-Za-z0-9._\/:@%+,=-]$/;
+var NEVER = /[$`\\!\u0000-\u001f\u007f]/;
+var REFUSED_OPTIONS = [
+  "-c",
+  "-C",
+  "--git-dir",
+  "--work-tree",
+  "--output",
+  "--exec-path",
+  "--namespace",
+  "--config-env",
+  "--super-prefix"
+];
+function words(command) {
+  if (NEVER.test(command.replace(/\t/g, " "))) {
+    return null;
+  }
+  const out = [];
+  let word = null;
+  let i = 0;
+  while (i < command.length) {
+    const c = command[i];
+    if (c === " " || c === "	") {
+      if (word !== null) out.push(word);
+      word = null;
+      i += 1;
+    } else if (c === "'" || c === '"') {
+      const end = command.indexOf(c, i + 1);
+      if (end < 0) return null;
+      word = (word ?? "") + command.slice(i + 1, end);
+      i = end + 1;
+    } else if (PLAIN.test(c)) {
+      word = (word ?? "") + c;
+      i += 1;
+    } else {
+      return null;
+    }
+  }
+  if (word !== null) out.push(word);
+  return out;
+}
+function plainGit(command) {
+  if (typeof command !== "string") return false;
+  const split = words(command);
+  if (split === null || split.length < 2) return false;
+  const [git, sub] = command.trim().split(/[ \t]+/);
+  if (git !== "git" || split[0] !== "git" || sub !== split[1] || !WRITER_GIT.includes(sub)) {
+    return false;
+  }
+  return split.slice(2).every(
+    (arg) => !REFUSED_OPTIONS.some(
+      (option) => arg === option || arg.startsWith(`${option}=`) || // A short option joined to its value, as `-C/x` or `-cname=value`.
+      option.length === 2 && arg.startsWith(option)
+    )
+  );
+}
 var PERMISSION_TITLE = "descant: permission";
 function answer2(value, isError) {
   return {
@@ -1467,6 +1525,7 @@ function descant(pi, options) {
   }
   const endpoint = endpointFromEnv(process.env);
   const refuse = process.env["DESCANT_PERMISSIONS"] !== "allow";
+  const writer = process.env["DESCANT_WRITER"] === "1";
   const chosen = process.env["DESCANT_TOOLS"]?.split(",");
   for (const name of Object.keys(TOOLS)) {
     if (chosen !== void 0 && !chosen.includes(name)) {
@@ -1500,6 +1559,13 @@ function descant(pi, options) {
       if (READ_ONLY_TOOLS.includes(event.toolName) || Object.hasOwn(TOOLS, event.toolName)) {
         return void 0;
       }
+      if (writer && WRITER_TOOLS.includes(event.toolName)) {
+        return void 0;
+      }
+      const input = event.input;
+      if (writer && event.toolName === "bash" && plainGit(input?.command)) {
+        return void 0;
+      }
       const allowed = await ctx.ui.confirm(PERMISSION_TITLE, event.toolName);
       if (allowed) {
         return void 0;
@@ -1514,5 +1580,9 @@ function descant(pi, options) {
 export {
   PERMISSION_TITLE,
   READ_ONLY_TOOLS,
-  descant as default
+  WRITER_GIT,
+  WRITER_TOOLS,
+  descant as default,
+  plainGit,
+  words
 };

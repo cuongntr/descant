@@ -467,6 +467,17 @@ fn the_worker_runs_none_of_the_humans_configuration_and_descants_extension() {
     assert_eq!(pi::tools(&none), pi::OWN_TOOLS);
 }
 
+/// FEAT-004/WP-013: a writer's environment is a worker's and `DESCANT_WRITER=1`, by which
+/// Descant's extension lets a writer refusing permissions commit without asking.
+#[test]
+fn a_writers_environment_says_it_writes() {
+    for permissions in [Permissions::Refuse, Permissions::Allow] {
+        let mut expected = pi::environment(&PATHS, permissions);
+        expected.push(("DESCANT_WRITER".to_owned(), "1".to_owned()));
+        assert_eq!(pi::writer_environment(&PATHS, permissions), expected);
+    }
+}
+
 #[test]
 fn the_extension_is_embedded_and_registers_the_tools() {
     assert!(pi::EXTENSION.starts_with("// Descant's extension for pi"));
