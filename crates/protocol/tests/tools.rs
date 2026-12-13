@@ -22,6 +22,7 @@ fn a_workers_tools_are_team_send_start_retry_and_the_work_tools_and_a_sessions_f
         "ask",
         "answer",
         "hand_back",
+        "verify",
         "decide",
         "abandon",
         "assignments",
@@ -106,6 +107,7 @@ fn a_workers_tools_are_chosen_from_its_role() {
             "ask",
             "answer",
             "hand_back",
+            "verify",
             "decide",
             "abandon",
             "assignments"
@@ -133,7 +135,14 @@ fn a_workers_tools_are_chosen_from_its_role() {
     assert_eq!(names(Tool::of_role(&lead_reviewer, &name("peer"))), peer);
     assert_eq!(
         names(Tool::of_role(&lead_reviewer, &name("reviewer"))),
-        with(&["ask", "hand_back", "decide", "abandon", "assignments"])
+        with(&[
+            "ask",
+            "hand_back",
+            "verify",
+            "decide",
+            "abandon",
+            "assignments"
+        ])
     );
     let talk = score_of(&[("lead", &[]), ("peer", &[])]);
     for role in ["lead", "peer"] {
@@ -323,6 +332,10 @@ fn each_tool_makes_its_call_as_the_worker_with_no_team() {
         )),
         json!({"method": "assignments", "params": {"credential": "ab", "assignment": 3, "all": true}})
     );
+    assert_eq!(
+        wire(call(Tool::Verify, json!({"assignment": 3}))),
+        json!({"method": "verify", "params": {"credential": "ab", "assignment": 3}})
+    );
     for (tool, method) in [
         (Tool::Ask, "ask"),
         (Tool::Answer, "answer"),
@@ -501,6 +514,7 @@ fn the_committed_schema_names_each_tool_and_its_method() {
         "send",
         "start",
         "team",
+        "verify",
     ];
     assert_eq!(listed("x-tools"), worker);
     let mut attended = [&worker[..], &["attend", "found"]].concat();

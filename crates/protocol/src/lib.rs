@@ -179,6 +179,12 @@ pub enum Call {
     /// (FEAT-004). Answered with [`Transitioned`].
     #[serde(rename = "hand_back")]
     HandBack(Authenticated<HandBackArgs>),
+    /// Queues a run of the team's verification on a handed-back assignment's latest candidate,
+    /// as the work right `verify` allows. Runs go one at a time per team, in order; the
+    /// caller gets the result as a notice of kind `note`, bound to the candidate's commit
+    /// (FEAT-004). Answered with [`VerificationQueued`].
+    #[serde(rename = "verify")]
+    Verify(Authenticated<VerifyArgs>),
     /// Accepts, sends back or abandons a handed-back assignment, as the work right `decide`
     /// allows. Its assignee and dispatcher get a notice, of kind `rework` for a send back and
     /// `note` otherwise (FEAT-004). Answered with [`Transitioned`].
@@ -189,6 +195,10 @@ pub enum Call {
     /// `note` (FEAT-004). Answered with [`Transitioned`].
     #[serde(rename = "abandon")]
     Abandon(Authenticated<AbandonArgs>),
+    /// A verification run: its commit, its result, and where its log is, for the Human to read.
+    /// The Human only (FEAT-004). Answered with [`VerificationRun`].
+    #[serde(rename = "verification.log")]
+    VerificationLog(Authenticated<VerificationLogArgs>),
 }
 
 impl Call {
@@ -223,8 +233,10 @@ impl Call {
             Self::Ask(_) => "ask",
             Self::Answer(_) => "answer",
             Self::HandBack(_) => "hand_back",
+            Self::Verify(_) => "verify",
             Self::Decide(_) => "decide",
             Self::Abandon(_) => "abandon",
+            Self::VerificationLog(_) => "verification.log",
         }
     }
 
@@ -237,7 +249,8 @@ impl Call {
             | Self::Health(_)
             | Self::Inbox(_)
             | Self::Status(_)
-            | Self::View(_) => Action::Daemon(DaemonAction::Inspect),
+            | Self::View(_)
+            | Self::VerificationLog(_) => Action::Daemon(DaemonAction::Inspect),
             Self::TeamClose(_) => Action::Daemon(DaemonAction::CloseTeam),
             Self::DaemonStop(_) => Action::Daemon(DaemonAction::Stop),
             Self::TeamFound(_) => Action::Daemon(DaemonAction::FoundTeam),
@@ -297,6 +310,7 @@ impl Call {
             Self::Ask(call) => on_assignment(call.args.team.as_deref(), Act::Ask),
             Self::Answer(call) => on_assignment(call.args.team.as_deref(), Act::Answer),
             Self::HandBack(call) => on_assignment(call.args.team.as_deref(), Act::HandBack),
+            Self::Verify(call) => on_assignment(call.args.team.as_deref(), Act::Verify),
             Self::Decide(call) => on_assignment(call.args.team.as_deref(), Act::Decide),
             Self::Abandon(call) => on_assignment(call.args.team.as_deref(), Act::Abandon),
         }
@@ -332,8 +346,10 @@ impl Call {
             Self::Assignments(call) => call.caller(),
             Self::Ask(call) | Self::Answer(call) => call.caller(),
             Self::HandBack(call) => call.caller(),
+            Self::Verify(call) => call.caller(),
             Self::Decide(call) => call.caller(),
             Self::Abandon(call) => call.caller(),
+            Self::VerificationLog(call) => call.caller(),
         }
     }
 }
@@ -780,6 +796,65 @@ pub struct HandBackArgs {
     pub commit: Option<String>,
 }
 
+/// The params of `verify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VerifyArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The handed-back assignment's id; its latest candidate is verified.
+    pub assignment: u64,
+}
+
+/// The result of `verify`: the run queued, and the commit it will run on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VerificationQueued {
+    /// The assignment's id.
+    pub assignment: u64,
+    /// The run's id, which its result and `descant verification log` name.
+    pub run: u64,
+    /// The full id of the commit it runs on: the assignment's latest candidate.
+    pub commit: String,
+    /// The id of the event recorded in the assignment's history.
+    pub event: u64,
+}
+
+/// The params of `verification.log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VerificationLogArgs {
+    /// The run's id.
+    pub run: u64,
+}
+
+/// One verification run, with the commit it ran on: a result is never given without it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VerificationRun {
+    /// The run's id.
+    pub run: u64,
+    /// The assignment whose candidate it runs on.
+    pub assignment: u64,
+    /// The full id of the commit it runs on.
+    pub commit: String,
+    /// `queued`, `running`, or how it ended: `passed` (the command exited 0), `failed` (any
+    /// other exit), `untrustworthy` (killed at its timeout, ended by a signal, its log over the
+    /// cap, or cut short by the daemon), `undefined` (no verification file at the base, or one
+    /// that does not parse), or `cancelled`.
+    pub state: String,
+    /// The command's exit code, when it exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Whether ignored files were kept in the verification copy, once it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_ignored: Option<bool>,
+    /// Why it is undefined or untrustworthy, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The file its output went to, once it ran: in the state directory, readable by the Human
+    /// alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
 /// What a decision on a handed-back assignment is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -908,6 +983,10 @@ pub struct AssignmentStatus {
     /// Every event, oldest first, when this one assignment was asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<AssignmentEvent>,
+    /// Its verification runs, oldest first, each with the commit it ran on, when this one
+    /// assignment was asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verifications: Vec<VerificationRun>,
 }
 
 /// Where an assignment is.

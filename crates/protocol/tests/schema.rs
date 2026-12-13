@@ -88,8 +88,10 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "ask",
         "answer",
         "hand_back",
+        "verify",
         "decide",
         "abandon",
+        "verification.log",
     ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
@@ -132,7 +134,9 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::Ask(_)
         | Call::Answer(_)
         | Call::HandBack(_)
+        | Call::Verify(_)
         | Call::Decide(_)
-        | Call::Abandon(_) => {}
+        | Call::Abandon(_)
+        | Call::VerificationLog(_) => {}
     };
 }

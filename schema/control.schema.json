@@ -279,6 +279,13 @@
           "$ref": "#/$defs/AssignmentState",
           "description": "Where it is in its lifecycle."
         },
+        "verifications": {
+          "description": "Its verification runs, oldest first, each with the commit it ran on, when this one\nassignment was asked for.",
+          "items": {
+            "$ref": "#/$defs/VerificationRun"
+          },
+          "type": "array"
+        },
         "writable": {
           "description": "Whether its assignee writes commits.",
           "type": "boolean"
@@ -1233,6 +1240,87 @@
       },
       "required": [
         "agent_turn"
+      ],
+      "type": "object"
+    },
+    "Authenticated_VerificationLogArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "run": {
+          "description": "The run's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "Authenticated_VerifyArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "assignment": {
+          "description": "The handed-back assignment's id; its latest candidate is verified.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "assignment"
       ],
       "type": "object"
     },
@@ -2801,6 +2889,23 @@
           "type": "object"
         },
         {
+          "description": "Queues a run of the team's verification on a handed-back assignment's latest candidate,\nas the work right `verify` allows. Runs go one at a time per team, in order; the\ncaller gets the result as a notice of kind `note`, bound to the candidate's commit\n(FEAT-004). Answered with [`VerificationQueued`].",
+          "properties": {
+            "method": {
+              "const": "verify",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_VerifyArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Accepts, sends back or abandons a handed-back assignment, as the work right `decide`\nallows. Its assignee and dispatcher get a notice, of kind `rework` for a send back and\n`note` otherwise (FEAT-004). Answered with [`Transitioned`].",
           "properties": {
             "method": {
@@ -2826,6 +2931,23 @@
             },
             "params": {
               "$ref": "#/$defs/Authenticated_AbandonArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A verification run: its commit, its result, and where its log is, for the Human to read.\nThe Human only (FEAT-004). Answered with [`VerificationRun`].",
+          "properties": {
+            "method": {
+              "const": "verification.log",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_VerificationLogArgs"
             }
           },
           "required": [
@@ -3516,6 +3638,117 @@
       },
       "type": "object"
     },
+    "VerificationQueued": {
+      "description": "The result of `verify`: the run queued, and the commit it will run on.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "commit": {
+          "description": "The full id of the commit it runs on: the assignment's latest candidate.",
+          "type": "string"
+        },
+        "event": {
+          "description": "The id of the event recorded in the assignment's history.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run": {
+          "description": "The run's id, which its result and `descant verification log` name.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "assignment",
+        "run",
+        "commit",
+        "event"
+      ],
+      "type": "object"
+    },
+    "VerificationRun": {
+      "description": "One verification run, with the commit it ran on: a result is never given without it.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment whose candidate it runs on.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "commit": {
+          "description": "The full id of the commit it runs on.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Why it is undefined or untrustworthy, in words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "description": "The command's exit code, when it exited.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "keep_ignored": {
+          "description": "Whether ignored files were kept in the verification copy, once it ran.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log": {
+          "description": "The file its output went to, once it ran: in the state directory, readable by the Human\nalone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "description": "The run's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`queued`, `running`, or how it ended: `passed` (the command exited 0), `failed` (any\nother exit), `untrustworthy` (killed at its timeout, ended by a signal, its log over the\ncap, or cut short by the daemon), `undefined` (no verification file at the base, or one\nthat does not parse), or `cancelled`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "assignment",
+        "commit",
+        "state"
+      ],
+      "type": "object"
+    },
+    "VerifyParams": {
+      "additionalProperties": false,
+      "description": "The params of the `verify` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the handed-back assignment whose latest candidate is to be verified.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "assignment"
+      ],
+      "type": "object"
+    },
     "View": {
       "description": "The result of `view`.",
       "properties": {
@@ -3709,6 +3942,13 @@
       "params": {
         "$ref": "#/$defs/TeamParams"
       }
+    },
+    "verify": {
+      "description": "Have Descant run the verification of a handed-back assignment's latest candidate in your team, if your role has the work right `verify`: the command its repository names in `.descant/verification.toml` at the assignment's base, run in a copy of Descant's own at the candidate's commit. Runs go one at a time per team; you get the result as a notice naming the commit it ran on: `passed`, `failed`, `untrustworthy` or `undefined`.",
+      "method": "verify",
+      "params": {
+        "$ref": "#/$defs/VerifyParams"
+      }
     }
   },
   "x-protocol": 5,
@@ -3796,6 +4036,12 @@
     },
     "team.found": {
       "$ref": "#/$defs/FoundResult"
+    },
+    "verification.log": {
+      "$ref": "#/$defs/VerificationRun"
+    },
+    "verify": {
+      "$ref": "#/$defs/VerificationQueued"
     },
     "view": {
       "$ref": "#/$defs/View"
@@ -3887,6 +4133,13 @@
       "method": "team.describe",
       "params": {
         "$ref": "#/$defs/TeamParams"
+      }
+    },
+    "verify": {
+      "description": "Have Descant run the verification of a handed-back assignment's latest candidate in your team, if your role has the work right `verify`: the command its repository names in `.descant/verification.toml` at the assignment's base, run in a copy of Descant's own at the candidate's commit. Runs go one at a time per team; you get the result as a notice naming the commit it ran on: `passed`, `failed`, `untrustworthy` or `undefined`.",
+      "method": "verify",
+      "params": {
+        "$ref": "#/$defs/VerifyParams"
       }
     }
   }

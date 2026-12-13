@@ -27,7 +27,7 @@ use crate::{
     AbandonArgs, AssignmentText, AssignmentsArgs, AttendArgs, Authenticated, Call,
     CreateAssignmentArgs, Credential, DecideArgs, DecisionKind, DispatchArgs, FoundArgs,
     HandBackArgs, MailKind, MailText, ReadScore, Refusal, SendArgs, SessionCaller, StartArgs,
-    StopArgs, TeamArgs,
+    StopArgs, TeamArgs, VerifyArgs,
 };
 
 /// What Descant's MCP server tells an agent at `initialize`: Descant's own text, the same for
@@ -140,6 +140,14 @@ pub struct HandBackParams {
     /// on the assignment's branch; left out, `HEAD` is taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+}
+
+/// The params of the `verify` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyParams {
+    /// The id of the handed-back assignment whose latest candidate is to be verified.
+    pub assignment: u64,
 }
 
 /// The params of the `decide` tool.
@@ -269,6 +277,8 @@ pub enum Tool {
     Answer,
     /// `hand_back`.
     HandBack,
+    /// `verify`.
+    Verify,
     /// `decide`.
     Decide,
     /// `abandon`.
@@ -284,7 +294,7 @@ pub enum Tool {
 impl Tool {
     /// Every tool a worker may be given, in the design's order: [`Tool::BASE`], then the work
     /// tools. A worker lists those of [`Tool::of_role`].
-    pub const WORKER: [Self; 12] = [
+    pub const WORKER: [Self; 13] = [
         Self::Team,
         Self::Send,
         Self::Start,
@@ -294,6 +304,7 @@ impl Tool {
         Self::Ask,
         Self::Answer,
         Self::HandBack,
+        Self::Verify,
         Self::Decide,
         Self::Abandon,
         Self::Assignments,
@@ -304,7 +315,7 @@ impl Tool {
 
     /// An attended session's tools, the same on every agent (REQ-006): every worker's tool, and
     /// `found` and `attend`.
-    pub const ATTENDED: [Self; 14] = [
+    pub const ATTENDED: [Self; 15] = [
         Self::Team,
         Self::Send,
         Self::Start,
@@ -314,6 +325,7 @@ impl Tool {
         Self::Ask,
         Self::Answer,
         Self::HandBack,
+        Self::Verify,
         Self::Decide,
         Self::Abandon,
         Self::Assignments,
@@ -330,6 +342,7 @@ impl Tool {
             Self::Ask => Some(Act::Ask),
             Self::Answer => Some(Act::Answer),
             Self::HandBack => Some(Act::HandBack),
+            Self::Verify => Some(Act::Verify),
             Self::Decide => Some(Act::Decide),
             Self::Abandon => Some(Act::Abandon),
             Self::Assignments => Some(Act::List),
@@ -393,6 +406,7 @@ impl Tool {
             Self::Ask => "ask",
             Self::Answer => "answer",
             Self::HandBack => "hand_back",
+            Self::Verify => "verify",
             Self::Decide => "decide",
             Self::Abandon => "abandon",
             Self::Assignments => "assignments",
@@ -461,6 +475,14 @@ impl Tool {
                  participants who may decide get a notice of kind `handback`, to accept it, send \
                  it back or abandon it."
             }
+            Self::Verify => {
+                "Have Descant run the verification of a handed-back assignment's latest \
+                 candidate in your team, if your role has the work right `verify`: the command \
+                 its repository names in `.descant/verification.toml` at the assignment's base, \
+                 run in a copy of Descant's own at the candidate's commit. Runs go one at a time \
+                 per team; you get the result as a notice naming the commit it ran on: \
+                 `passed`, `failed`, `untrustworthy` or `undefined`."
+            }
             Self::Decide => {
                 "Decide on a handed-back assignment in your team in Descant, if your role has the \
                  work right `decide`: `accept` it, naming a writable one's latest candidate, \
@@ -508,6 +530,7 @@ impl Tool {
             Self::Ask => "ask",
             Self::Answer => "answer",
             Self::HandBack => "hand_back",
+            Self::Verify => "verify",
             Self::Decide => "decide",
             Self::Abandon => "abandon",
             Self::Assignments => "assignments",
@@ -542,6 +565,7 @@ impl Tool {
             Self::Ask => generator.root_schema_for::<AskParams>(),
             Self::Answer => generator.root_schema_for::<AnswerParams>(),
             Self::HandBack => generator.root_schema_for::<HandBackParams>(),
+            Self::Verify => generator.root_schema_for::<VerifyParams>(),
             Self::Decide => generator.root_schema_for::<DecideParams>(),
             Self::Abandon => generator.root_schema_for::<AbandonParams>(),
             Self::Assignments => generator.root_schema_for::<AssignmentsParams>(),
@@ -652,6 +676,13 @@ impl Tool {
                     commit: params.commit,
                 }))
             }
+            Self::Verify => {
+                let params: VerifyParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Verify(by.authenticated(VerifyArgs {
+                    team: None,
+                    assignment: params.assignment,
+                }))
+            }
             Self::Decide => {
                 let params: DecideParams = serde_json::from_value(arguments).map_err(fault)?;
                 Call::Decide(by.authenticated(DecideArgs {
@@ -723,6 +754,7 @@ pub(crate) fn document(generator: &mut SchemaGenerator, set: &[Tool]) -> Value {
             Tool::Ask => generator.subschema_for::<AskParams>(),
             Tool::Answer => generator.subschema_for::<AnswerParams>(),
             Tool::HandBack => generator.subschema_for::<HandBackParams>(),
+            Tool::Verify => generator.subschema_for::<VerifyParams>(),
             Tool::Decide => generator.subschema_for::<DecideParams>(),
             Tool::Abandon => generator.subschema_for::<AbandonParams>(),
             Tool::Assignments => generator.subschema_for::<AssignmentsParams>(),

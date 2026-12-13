@@ -34,6 +34,10 @@ mod procargs;
 /// The environment variable every process of a worker carries; its value is the worker's tag.
 pub const WORKER_ENV: &str = "DESCANT_WORKER";
 
+/// The environment variable every process of a verification run carries; its value is the
+/// run's tag (FEAT-004 design, "Verification").
+pub const VERIFICATION_ENV: &str = "DESCANT_VERIFICATION";
+
 /// How long [`sweep`] lists processes again while each listing still finds one of the workers'
 /// it has not stopped: a process may start another just before it is stopped.
 const SWEEP_WAIT: Duration = Duration::from_secs(2);
@@ -63,16 +67,24 @@ struct Facts {
     stopped: bool,
 }
 
-/// The value of every `WORKER_ENV=` entry among `entries`.
+/// Every `WORKER_ENV=` and `VERIFICATION_ENV=` entry among `entries`, whole, its name with its
+/// value.
 fn tags_in<'a>(entries: impl Iterator<Item = &'a [u8]>) -> Vec<Vec<u8>> {
     entries
-        .filter_map(|entry| {
-            entry
-                .strip_prefix(WORKER_ENV.as_bytes())?
-                .strip_prefix(b"=")
+        .filter(|entry| {
+            [WORKER_ENV, VERIFICATION_ENV].iter().any(|name| {
+                entry
+                    .strip_prefix(name.as_bytes())
+                    .is_some_and(|rest| rest.starts_with(b"="))
+            })
         })
         .map(<[u8]>::to_vec)
         .collect()
+}
+
+/// The entry a process of `name`'s kind carries for `tag`: `<name>=<tag>`.
+fn entry(name: &str, tag: &str) -> Vec<u8> {
+    format!("{name}={tag}").into_bytes()
 }
 
 /// What the daemon keeps of a worker so it can find its processes again, after a stop or after
@@ -212,6 +224,139 @@ pub fn start(mut command: Command, tag: &str) -> io::Result<Worker> {
     Ok(worker)
 }
 
+/// A started verification run (FEAT-004 design, "Verification"): its command in a session of
+/// its own, every process of it carrying [`VERIFICATION_ENV`]. Its leader is not reaped until
+/// [`Verification::stop`], so its pid keeps naming its group until then. Dropping it stops it.
+#[derive(Debug)]
+pub struct Verification {
+    child: Child,
+    tag: String,
+    leader: Identity,
+    stopped: bool,
+}
+
+/// How a [`Verification::stop`] went: the leader's exit status, and what the sweep after the
+/// kill found or could not check.
+#[derive(Debug)]
+pub struct Stopped {
+    /// The leader's exit status: its own when it had ended, else the kill's.
+    pub status: io::Result<ExitStatus>,
+    /// The sweep for the run's processes that left its group.
+    pub swept: Result<Vec<Identity>, SweepError>,
+}
+
+/// Starts `command` as a verification run tagged `tag`: in a new session, with
+/// [`VERIFICATION_ENV`] set, no worker's tag, and no input. The caller sets its arguments,
+/// working directory, environment and output.
+///
+/// # Errors
+///
+/// When the program cannot be started or the system cannot be asked about it.
+pub fn start_verification(mut command: Command, tag: &str) -> io::Result<Verification> {
+    command
+        .env(VERIFICATION_ENV, tag)
+        .env_remove(WORKER_ENV)
+        .stdin(Stdio::null());
+    // SAFETY: as in `start`: `setsid` is async-signal-safe.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    // The command, and with it the caller's ends of the output, is dropped here.
+    drop(command);
+    let leader = identity_of(child.id()).and_then(|leader| {
+        leader.ok_or_else(|| io::Error::other("the verification was gone as soon as it started"))
+    });
+    match leader {
+        Ok(leader) => Ok(Verification {
+            child,
+            tag: tag.to_owned(),
+            leader,
+            stopped: false,
+        }),
+        Err(e) => {
+            if kill_leader(&mut child).is_ok() {
+                let _ = child.wait();
+            }
+            Err(e)
+        }
+    }
+}
+
+impl Verification {
+    /// The process that was started.
+    #[must_use]
+    pub fn leader(&self) -> Identity {
+        self.leader
+    }
+
+    /// Whether the run's leader has ended. It is not reaped here.
+    ///
+    /// # Errors
+    ///
+    /// When the system cannot be asked.
+    pub fn ended(&self) -> io::Result<bool> {
+        leader_ended(&self.child)
+    }
+
+    /// Kills the run's process group, then each of its processes that left the group, found by
+    /// its session or its tag, then reaps the leader. A leader that had ended keeps its own
+    /// exit status.
+    #[must_use]
+    pub fn stop(mut self) -> Stopped {
+        self.stopped = true;
+        if let Err(e) = kill_leader(&mut self.child) {
+            return Stopped {
+                status: Err(e),
+                swept: Ok(Vec::new()),
+            };
+        }
+        let swept = self.sweep();
+        Stopped {
+            status: self.child.wait(),
+            swept,
+        }
+    }
+
+    fn sweep(&self) -> Result<Vec<Identity>, SweepError> {
+        sweep_for(&Search {
+            me: std::process::id(),
+            boot: self.leader.boot,
+            first_start: self.leader.start,
+            entries: HashSet::from([entry(VERIFICATION_ENV, &self.tag)]),
+            prefixes: Vec::new(),
+            leaders: vec![self.leader],
+        })
+    }
+}
+
+impl Drop for Verification {
+    fn drop(&mut self) {
+        if !self.stopped && kill_leader(&mut self.child).is_ok() {
+            let _ = self.sweep();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Whether `child`'s process has ended, without reaping it.
+fn leader_ended(child: &Child) -> io::Result<bool> {
+    let Some(pid) = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return Ok(false);
+    };
+    let options = rustix::process::WaitIdOptions::EXITED
+        | rustix::process::WaitIdOptions::NOHANG
+        | rustix::process::WaitIdOptions::NOWAIT;
+    let status = rustix::process::waitid(rustix::process::WaitId::Pid(pid), options)?;
+    Ok(status.is_some())
+}
+
 /// Kills the group of `child`, which this process started and has not reaped, so that its pid
 /// still names its group; then `child` itself, since the group's signal succeeds when it
 /// reaches any one process of the group. An error means `child` may still run and must not be
@@ -299,6 +444,15 @@ pub struct SweepError {
 }
 
 impl SweepError {
+    /// The sweep could not begin, for `e`.
+    fn of(e: io::Error) -> Self {
+        Self {
+            killed: Vec::new(),
+            failures: vec![e],
+            unchecked: Vec::new(),
+        }
+    }
+
     /// Whether everything wrong is processes it could not check: nothing it knew to be a
     /// worker's escaped it.
     #[must_use]
@@ -383,17 +537,7 @@ impl Worker {
     ///
     /// When the system cannot be asked.
     pub fn leader_ended(&self) -> io::Result<bool> {
-        let Some(pid) = i32::try_from(self.child.id())
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-        else {
-            return Ok(false);
-        };
-        let options = rustix::process::WaitIdOptions::EXITED
-            | rustix::process::WaitIdOptions::NOHANG
-            | rustix::process::WaitIdOptions::NOWAIT;
-        let status = rustix::process::waitid(rustix::process::WaitId::Pid(pid), options)?;
-        Ok(status.is_some())
+        leader_ended(&self.child)
     }
 
     /// Kills the worker's process group, then each of its processes that left the group
@@ -511,27 +655,49 @@ fn wait_writable(stdin: &ChildStdin, left: Duration) -> io::Result<()> {
 /// When a process could not be read or signalled, or processes of the workers kept appearing;
 /// the sweep goes on past each such process, and the error lists them with what was killed.
 pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
-    let boot = os::boot().map_err(|e| SweepError {
-        killed: Vec::new(),
-        failures: vec![e],
-        unchecked: Vec::new(),
-    })?;
+    let boot = os::boot().map_err(SweepError::of)?;
     let workers: Vec<&Recorded> = workers.iter().filter(|w| w.leader.boot == boot).collect();
     if workers.is_empty() {
         return Ok(Vec::new());
     }
-    let search = Search {
+    sweep_for(&Search {
         me: std::process::id(),
         boot,
         // A process this user started before every worker cannot be one of theirs.
         first_start: workers.iter().map(|w| w.leader.start).min().unwrap_or(0),
-        tags: workers.iter().map(|w| w.tag.as_bytes()).collect(),
-        workers,
-    };
+        entries: workers.iter().map(|w| entry(WORKER_ENV, &w.tag)).collect(),
+        prefixes: Vec::new(),
+        leaders: workers.iter().map(|w| w.leader).collect(),
+    })
+}
+
+/// Kills every process of this user that carries a [`VERIFICATION_ENV`] tag starting with
+/// `prefix`, as [`sweep`] does for workers, and returns them: at daemon start, before any
+/// queued run starts, every process of a run the killed daemon left (FEAT-004 design,
+/// "Verification"). No leader is known, so a process is found by its tag alone, and every
+/// process of this user whose environment cannot be read is named as unchecked.
+///
+/// # Errors
+///
+/// As [`sweep`].
+pub fn sweep_verifications(prefix: &str) -> Result<Vec<Identity>, SweepError> {
+    let boot = os::boot().map_err(SweepError::of)?;
+    sweep_for(&Search {
+        me: std::process::id(),
+        boot,
+        first_start: 0,
+        entries: HashSet::new(),
+        prefixes: vec![entry(VERIFICATION_ENV, prefix)],
+        leaders: Vec::new(),
+    })
+}
+
+/// The sweep of [`sweep`], for what `search` looks for.
+fn sweep_for(search: &Search) -> Result<Vec<Identity>, SweepError> {
     let present_at_start: Vec<Identity> = search
-        .workers
+        .leaders
         .iter()
-        .map(|w| w.leader)
+        .copied()
         .filter(|leader| leader_present(leader).unwrap_or(false))
         .collect();
     let mut failures = Vec::new();
@@ -601,16 +767,20 @@ pub fn sweep(workers: &[Recorded]) -> Result<Vec<Identity>, SweepError> {
 }
 
 /// What a [`sweep`] looks for, among the processes of this user other than `me`.
-struct Search<'a> {
+struct Search {
     me: u32,
     boot: u128,
     /// The earliest start of the workers' leaders.
     first_start: u64,
-    tags: HashSet<&'a [u8]>,
-    workers: Vec<&'a Recorded>,
+    /// The tag entries, whole (`<name>=<tag>`), that make a process one of those looked for.
+    entries: HashSet<Vec<u8>>,
+    /// The starts of tag entries that do.
+    prefixes: Vec<Vec<u8>>,
+    /// The leaders whose sessions are looked for.
+    leaders: Vec<Identity>,
 }
 
-impl Search<'_> {
+impl Search {
     /// Every process that belongs to one of the workers and is not in `seen`; `None` when the
     /// processes cannot be listed.
     fn list(
@@ -666,8 +836,8 @@ impl Search<'_> {
             return Ok(None);
         }
         // Its session was read above; the leader looked for now was there then too.
-        if let Some(worker) = self.workers.iter().find(|w| w.leader.pid == facts.session)
-            && leader_present(&worker.leader)?
+        if let Some(leader) = self.leaders.iter().find(|l| l.pid == facts.session)
+            && leader_present(leader)?
         {
             return Ok(Some((identity, pinned)));
         }
@@ -679,7 +849,9 @@ impl Search<'_> {
             }
             return Ok(None);
         };
-        let carries = tags.iter().any(|tag| self.tags.contains(tag.as_slice()));
+        let carries = tags.iter().any(|tag| {
+            self.entries.contains(tag) || self.prefixes.iter().any(|p| tag.starts_with(p))
+        });
         Ok(carries.then_some((identity, pinned)))
     }
 }
@@ -727,6 +899,18 @@ mod tests {
             b"DESCANT_WORKER",
             b"DESCANT_WORKER=",
         ];
-        assert_eq!(tags_in(entries.into_iter()), [b"w-1".to_vec(), Vec::new()]);
+        assert_eq!(
+            tags_in(entries.into_iter()),
+            [b"DESCANT_WORKER=w-1".to_vec(), b"DESCANT_WORKER=".to_vec()]
+        );
+        let entries: [&[u8]; 3] = [
+            b"DESCANT_VERIFICATION=s-1",
+            b"DESCANT_VERIFICATIONS=no",
+            b"DESCANT_VERIFICATION",
+        ];
+        assert_eq!(
+            tags_in(entries.into_iter()),
+            [b"DESCANT_VERIFICATION=s-1".to_vec()]
+        );
     }
 }

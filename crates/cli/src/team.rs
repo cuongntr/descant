@@ -15,10 +15,13 @@ use crate::daemon;
 /// Starts the daemon when none runs.
 pub(crate) fn found(state: &StateDir, score: &str, name: Option<String>) -> Result<(), String> {
     let (read, files) = read(score)?;
-    if let Err(findings) = descant_score::check_with(&read.text, &files) {
-        crate::print_findings(score, &findings);
-        return Err(format!("score `{score}` has {} finding(s)", findings.len()));
-    }
+    let checked = match descant_score::check_with(&read.text, &files) {
+        Ok(checked) => checked,
+        Err(findings) => {
+            crate::print_findings(score, &findings);
+            return Err(format!("score `{score}` has {} finding(s)", findings.len()));
+        }
+    };
     if let Err(e) = Client::connect(state, "cli")
         && e.refusal() == Some(Refusal::DaemonUnreachable)
     {
@@ -42,8 +45,18 @@ pub(crate) fn found(state: &StateDir, score: &str, name: Option<String>) -> Resu
         founded.participant,
         founded.role
     );
+    if checked.score.has_work_rules() {
+        println!("{VERIFICATION_TRUST}");
+    }
     Ok(())
 }
+
+/// What `team found` says of verification for a team with work rules (FEAT-004 design,
+/// "Security"): its command is the repository's code, run as the Human.
+pub(crate) const VERIFICATION_TRUST: &str = "verification runs the command this repository \
+     names in .descant/verification.toml, read at each assignment's base commit, as you and with \
+     your rights, as if you ran it by hand: reading it at the base keeps a writer from choosing \
+     it, not the command from doing harm";
 
 /// Closes `team`: its workers stop, and it takes no call from then on.
 pub(crate) fn close(state: &StateDir, team: &str) -> Result<(), String> {

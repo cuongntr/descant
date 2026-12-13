@@ -2,7 +2,8 @@
 //! (FEAT-004/WP-006, WP-007): `descant team found` refuses a score with work rules outside a Git
 //! repository, and `descant assignment create|dispatch|answer|decide|abandon|list|show` and the
 //! work tools of `descant mcp` carry read-only assignments through their lifecycle, refused with
-//! the same codes; a writable one is dispatched (WP-008).
+//! the same codes; a writable one is dispatched (WP-008); `descant assignment verify` queues a
+//! run and `descant verification log` prints its result, with its commit, and its log (WP-010).
 
 #![allow(clippy::too_many_lines)]
 
@@ -63,7 +64,7 @@ fn repository(home: &Home) -> (PathBuf, PathBuf) {
 
 /// Every tool a worker may list: a server serving them all shows what the daemon itself refuses.
 const ALL_TOOLS: &str = "team,send,start,retry,create_assignment,dispatch,ask,answer,hand_back,\
-                         decide,abandon,assignments";
+                         verify,decide,abandon,assignments";
 
 /// A worker's `descant mcp`, with its credential file, serving `tools`.
 fn serve(home: &Home, worker: u64, tools: &str) -> Mcp {
@@ -390,4 +391,92 @@ fn the_human_accepts_a_writers_candidate_by_its_number() {
         "{shown}"
     );
     assert!(shown.contains(r#""paths":["src/parse.rs"]"#), "{shown}");
+}
+
+/// `descant assignment verify` queues a run of the latest candidate; `descant verification log`
+/// prints its result with the commit it ran on, then its log; `descant assignment show` lists
+/// each run with its commit (FEAT-004/WP-010, AC-005).
+#[test]
+fn the_human_verifies_a_candidate_and_reads_its_log() {
+    let home = Home::new();
+    let (repo, score) = repository(&home);
+    std::fs::write(
+        &score,
+        SCORE.replace(
+            r#"work = ["create", "dispatch", "answer", "decide"]"#,
+            r#"work = ["create", "dispatch", "answer", "decide", "verify"]"#,
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir(repo.join(".descant")).unwrap();
+    std::fs::write(
+        repo.join(".descant/verification.toml"),
+        "command = [\"sh\", \"-c\", \"echo hello-from-the-log\"]\n",
+    )
+    .unwrap();
+    git(&repo, &["add", ".descant"]);
+    git(&repo, &["commit", "--quiet", "--message=verification"]);
+    let out = home.descant_in(&repo, &["team", "found", score.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // The trust it asks for is said as the team is founded (design, "Security").
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("verification runs the command this repository names")
+            && said.contains("as you"),
+        "{said}"
+    );
+    let peer = home.start(&["peer"]);
+    home.ok(&[
+        "assignment",
+        "create",
+        "--writable",
+        "--scope",
+        ".",
+        "Add b.",
+    ]);
+    home.ok(&["assignment", "dispatch", "1", "--to", "peer"]);
+    let tree = home.state.join(format!("copies/1/{peer}/tree"));
+    std::fs::write(tree.join("b.txt"), "b\n").unwrap();
+    git(&tree, &["add", "b.txt"]);
+    git(&tree, &["commit", "--quiet", "--message=b"]);
+    let commit = git(&tree, &["rev-parse", "HEAD"]);
+    let mut tools = serve(
+        &home,
+        peer,
+        "team,send,start,retry,ask,hand_back,assignments",
+    );
+    tools.call("hand_back", &json!({"assignment": 1})).unwrap();
+
+    assert_eq!(
+        home.ok(&["assignment", "verify", "1"]),
+        format!(
+            "verification run 1 of assignment 1 queued, on commit {commit}; the result comes as \
+             a notice\n"
+        )
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let log = loop {
+        let log = home.ok(&["verification", "log", "1"]);
+        if !log.contains(": queued") && !log.contains(": running") {
+            break log;
+        }
+        assert!(std::time::Instant::now() < deadline, "{log}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(
+        log,
+        format!(
+            "run 1 on commit {commit}: passed, exit code 0, ignored files removed\n--- log ---\n\
+             hello-from-the-log\n"
+        )
+    );
+    let shown = home.ok(&["assignment", "show", "1"]);
+    assert!(
+        shown.contains(&format!(
+            "verifications:\n    run 1 on commit {commit}: passed"
+        )),
+        "{shown}"
+    );
+    let said = home.refused(&["verification", "log", "9"]);
+    assert!(said.contains("no verification run 9"), "{said}");
 }

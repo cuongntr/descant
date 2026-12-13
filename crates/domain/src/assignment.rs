@@ -714,9 +714,16 @@ impl Event {
             Self::VerificationQueued { .. } => {
                 format!("A verification of assignment {a} is queued.")
             }
-            Self::Verified { outcome, .. } => {
+            // Sent from the requester to itself (D-014): the text says whose result it is.
+            Self::Verified {
+                run,
+                commit,
+                outcome,
+            } => {
                 format!(
-                    "The verification of assignment {a} ended: {}.",
+                    "Descant's verification run {} of assignment {a}, on commit {commit}, \
+                     ended: {}.",
+                    run.get(),
                     outcome.name()
                 )
             }

@@ -541,3 +541,65 @@ fn the_users_processes_running_a_program_are_found() {
         Vec::<u32>::new()
     );
 }
+
+/// What a sweep killed, whether or not it found processes of the user it could not check.
+fn killed_by(swept: Result<Vec<Identity>, descant_supervisor::SweepError>) -> Vec<Identity> {
+    match swept {
+        Ok(killed) => killed,
+        Err(e) if e.only_unchecked() => e.killed,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// A process tagged as verification run `tag` would be, started apart from any run.
+fn tagged_sleep(tag: &str) -> Child {
+    Command::new("sleep")
+        .arg("300")
+        .env(descant_supervisor::VERIFICATION_ENV, tag)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// FEAT-004's verification runs: a run is stopped whole, a process it left in a session of its
+/// own included, and keeps the exit status of a leader that had ended; at daemon start the
+/// processes of a killed daemon's runs are found by their tag alone and killed, and a process
+/// of another state directory's runs is left.
+#[test]
+fn a_verification_is_stopped_whole_and_its_orphans_are_found_by_their_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("left");
+    let mut command = Command::new("sh");
+    command.args([
+        "-c",
+        "setsid sleep 300 & echo $! > \"$1\"; exit 3",
+        "sh",
+        out.to_str().unwrap(),
+    ]);
+    let run = descant_supervisor::start_verification(command, &tag()).unwrap();
+    let left = identity(wait_for(&out).trim().parse().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !run.ended().unwrap() {
+        assert!(Instant::now() < deadline, "the run never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(running(left));
+    let stopped = run.stop();
+    assert_eq!(stopped.status.unwrap().code(), Some(3));
+    assert!(killed_by(stopped.swept).contains(&left));
+    assert!(gone(left));
+
+    let scope = tag();
+    let mut orphan = tagged_sleep(&format!("{scope}-7"));
+    let mut other = tagged_sleep(&format!("{scope}x-7"));
+    let (orphan_id, other_id) = (identity(orphan.id()), identity(other.id()));
+    let killed = killed_by(descant_supervisor::sweep_verifications(&format!(
+        "{scope}-"
+    )));
+    assert_eq!(killed, [orphan_id]);
+    let _ = orphan.wait();
+    assert!(running(other_id));
+    other.kill().unwrap();
+    let _ = other.wait();
+}

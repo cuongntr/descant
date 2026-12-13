@@ -317,7 +317,7 @@ impl ToolPaths {
 /// What names this state directory's workers among the user's processes: the start of the
 /// SHA-256 of its path. Worker ids are unique only within one state directory, and a stop or
 /// sweep kills every process of the user that carries the tag.
-fn scope(state: &StateDir) -> String {
+pub(crate) fn scope(state: &StateDir) -> String {
     let root = std::fs::canonicalize(state.root()).unwrap_or_else(|_| state.root().to_owned());
     let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
     digest[..8]

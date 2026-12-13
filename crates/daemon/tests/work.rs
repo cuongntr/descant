@@ -1254,8 +1254,8 @@ fn ac_001_a_workers_tools_are_chosen_from_its_role_and_a_conversation_only_team_
     };
     assert_eq!(
         tools(lead_id),
-        "team,send,start,retry,create_assignment,dispatch,ask,answer,hand_back,decide,abandon,\
-         assignments"
+        "team,send,start,retry,create_assignment,dispatch,ask,answer,hand_back,verify,decide,\
+         abandon,assignments"
     );
     assert_eq!(
         tools(peer_id),

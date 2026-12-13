@@ -37,7 +37,8 @@ pub use read::{
 pub use schema::{Schema, Upgrade, VERSION};
 pub use session::{Joined, NewSession, Session};
 pub use work::{
-    ASSIGNMENT_PAGE, AssignmentEntry, EventEntry, NewAssignment, NewTeam, Run, RunEnd, Write,
+    ASSIGNMENT_PAGE, AssignmentEntry, EventEntry, NewAssignment, NewTeam, Run, RunEnd, RunEntry,
+    Write,
 };
 
 /// The state database.

@@ -46,6 +46,8 @@ pub(crate) enum Served {
     Prepare(work::Preparing),
     /// Check the copy of a writable handback and fetch its commit, then record it.
     HandBack(work::Handing),
+    /// A verification run was queued in `team`: answer, and have the team's queue take it up.
+    Verify { response: Response, team: TeamId },
     /// `health` of the daemon and its teams: answer it once the agents are added.
     Health(u64, Health),
     /// `status` of the teams: answer it once the running workers are added.
@@ -363,6 +365,17 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
                 .collect();
             Ok(Response::result(id, &Inbox { mails }))
         }
+        Call::VerificationLog(log) => {
+            let run = descant_domain::ids::RunId::new(log.args.run);
+            Ok(match store.run(run)? {
+                Some(entry) => Response::result(id, &work::run_status(entry)),
+                None => Response::fault(
+                    Some(id),
+                    rpc_error::INVALID_PARAMS,
+                    format!("there is no verification run {}", log.args.run),
+                ),
+            })
+        }
         Call::Health(_) | Call::Status(_) | Call::TeamClose(_) | Call::View(_) => {
             unreachable!("served by `decide`, which hands the rest to `workers`")
         }
@@ -386,6 +399,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         | Call::Ask(_)
         | Call::Answer(_)
         | Call::HandBack(_)
+        | Call::Verify(_)
         | Call::Decide(_)
         | Call::Abandon(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
@@ -705,6 +719,7 @@ fn team_call(
                 Call::Ask(ask) => work::ask(store, &work, &ask.args),
                 Call::Answer(answer) => work::answer(store, &work, &answer.args),
                 Call::HandBack(hand_back) => work::hand_back(store, &work, &hand_back.args),
+                Call::Verify(verify) => work::verify(store, &work, &verify.args),
                 Call::Decide(decide) => work::decide(store, &work, &decide.args),
                 Call::Abandon(abandon) => work::abandon(store, &work, &abandon.args),
                 _ => unreachable!("`Call::action` maps only the acts on one assignment here"),

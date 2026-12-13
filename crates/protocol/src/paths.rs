@@ -248,6 +248,25 @@ impl StateDir {
             .join(participant.to_string())
     }
 
+    /// The directory of a team's verification copy (FEAT-004 design, "Verification"):
+    /// `copies/<team>/verify`, holding `git` and `tree` as a writer's copy does.
+    #[must_use]
+    pub fn verification_copy(&self, team: u64) -> PathBuf {
+        self.copies().join(team.to_string()).join("verify")
+    }
+
+    /// The logs of verification runs, each run's output alone: `verification/`.
+    #[must_use]
+    pub fn verification(&self) -> PathBuf {
+        self.root.join("verification")
+    }
+
+    /// The log of verification run `run`: `verification/<run>.log`, 0600.
+    #[must_use]
+    pub fn verification_log(&self, run: u64) -> PathBuf {
+        self.verification().join(format!("{run}.log"))
+    }
+
     /// Descant's extension for pi, written from the daemon's binary as it starts; pi workers
     /// load it.
     #[must_use]

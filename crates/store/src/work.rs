@@ -141,6 +141,25 @@ pub struct Run {
     pub state: String,
 }
 
+/// A verification run whole, as `assignments` and `verification.log` show it: its result never
+/// without its commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunEntry {
+    /// What the queue reads of it.
+    pub run: Run,
+    /// The command's exit code, when it exited.
+    pub exit_code: Option<i32>,
+    /// Whether ignored files were kept, once it ran.
+    pub keep_ignored: Option<bool>,
+    /// The file its output went to, once it ran.
+    pub log: Option<String>,
+    /// Why it is undefined or untrustworthy, in words.
+    pub detail: Option<String>,
+}
+
+/// The most runs an assignment's view gives.
+const RUN_PAGE: u32 = 1_000;
+
 impl Store {
     /// Founds a team as [`Store::found_team_with_prompts`] does, recording the repository a team
     /// with work rules works in: its top directory and common Git directory, in the same
@@ -646,6 +665,41 @@ impl Store {
     /// As [`Store::assignment`].
     pub fn running_runs(&self) -> Result<Vec<Run>, StoreError> {
         runs(&self.conn, "WHERE v.state = 'running'", None)
+    }
+
+    /// The teams with a queued run, for the queue to take up at daemon start.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn teams_with_queued_runs(&self) -> Result<Vec<TeamId>, StoreError> {
+        all(
+            &self.conn,
+            "SELECT DISTINCT team FROM verification WHERE state IN ('queued', 'running')
+             ORDER BY team",
+            [],
+            |row| Ok(TeamId::new(codec::id(row.get(0)?)?)),
+        )
+    }
+
+    /// An assignment's runs, oldest first, at most [`RUN_PAGE`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::assignment`].
+    pub fn runs_of(&self, assignment: AssignmentId) -> Result<Vec<RunEntry>, StoreError> {
+        let query = format!("{RUN_ENTRY} WHERE c.assignment = ?1 ORDER BY v.id LIMIT {RUN_PAGE}");
+        all(&self.conn, &query, [sql(assignment.get())?], run_entry)
+    }
+
+    /// One run, whatever its team.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::assignment`].
+    pub fn run(&self, run: RunId) -> Result<Option<RunEntry>, StoreError> {
+        let query = format!("{RUN_ENTRY} WHERE v.id = ?1");
+        first(&self.conn, &query, [sql(run.get())?], run_entry)
     }
 
     /// Marks a queued run running.
@@ -1213,6 +1267,28 @@ fn lease_by_id(conn: &Connection, id: LeaseId) -> Result<Lease, StoreError> {
         level: Isolation::named(&level)
             .ok_or_else(|| StoreError::Corrupt(format!("lease level {level:?}")))?,
         state: lease_state_from_sql(&state)?,
+    })
+}
+
+/// The query of a [`RunEntry`], before its filter.
+const RUN_ENTRY: &str = "SELECT v.id, v.team, c.assignment, v.commit_id, v.requester, v.state,
+     v.exit_code, v.keep_ignored, v.log, v.detail
+     FROM verification v JOIN candidate c ON c.id = v.candidate";
+
+fn run_entry(row: &rusqlite::Row<'_>) -> Result<RunEntry, StoreError> {
+    Ok(RunEntry {
+        run: Run {
+            id: RunId::new(codec::id(row.get(0)?)?),
+            team: TeamId::new(codec::id(row.get(1)?)?),
+            assignment: AssignmentId::new(codec::id(row.get(2)?)?),
+            commit: commit_from_sql(&row.get::<_, String>(3)?)?,
+            requester: ParticipantId::new(codec::id(row.get(4)?)?),
+            state: row.get(5)?,
+        },
+        exit_code: row.get(6)?,
+        keep_ignored: row.get(7)?,
+        log: row.get(8)?,
+        detail: row.get(9)?,
     })
 }
 

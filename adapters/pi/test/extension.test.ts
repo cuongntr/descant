@@ -100,6 +100,7 @@ test("the tools are the schema's, and each calls the daemon", { skip: !bin && "D
       "send",
       "start",
       "team",
+      "verify",
     ],
   );
   assert.deepEqual(

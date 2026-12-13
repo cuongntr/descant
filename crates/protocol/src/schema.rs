@@ -13,7 +13,7 @@ use crate::{
     AssignmentCreated, Assignments, CloseResult, DaemonStatus, Dispatched, Faulted, FoundResult,
     Health, HelloResult, Inbox, PROTOCOL_VERSION, Request, Response, RetryResult, SendResult,
     SessionState, StartResult, Status, StopResult, Stopping, TeamDescription, Transitioned,
-    TurnEnded, TurnStarted, View, Waited, tools,
+    TurnEnded, TurnStarted, VerificationQueued, VerificationRun, View, Waited, tools,
 };
 
 /// Each method's result schema, by method name, in the order given.
@@ -60,8 +60,10 @@ pub fn document() -> Value {
         "ask" => Transitioned,
         "answer" => Transitioned,
         "hand_back" => Transitioned,
+        "verify" => VerificationQueued,
         "decide" => Transitioned,
         "abandon" => Transitioned,
+        "verification.log" => VerificationRun,
     );
     let tools = tools::document(&mut generator, &tools::Tool::WORKER);
     let attended_tools = tools::document(&mut generator, &tools::Tool::ATTENDED);

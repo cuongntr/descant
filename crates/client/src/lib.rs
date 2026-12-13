@@ -16,7 +16,8 @@ use descant_protocol::{
     DispatchArgs, Dispatched, FoundArgs, FoundResult, Health, Hello, HelloResult, Inbox, JsonRpc,
     MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, RetryResult,
     SendArgs, SendResult, StartArgs, StartResult, StateDir, Status, StopArgs, StopResult, Stopping,
-    Transitioned, UnsafeState, View, ViewArgs,
+    Transitioned, UnsafeState, VerificationLogArgs, VerificationQueued, VerificationRun,
+    VerifyArgs, View, ViewArgs,
 };
 use serde::de::DeserializeOwned;
 
@@ -396,6 +397,35 @@ impl Client {
         args: DecideArgs,
     ) -> Result<Transitioned, ClientError> {
         self.call(Call::Decide(authenticated(credential, args)))
+    }
+
+    /// `verify` (FEAT-004).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn verify(
+        &mut self,
+        credential: &Credential,
+        args: VerifyArgs,
+    ) -> Result<VerificationQueued, ClientError> {
+        self.call(Call::Verify(authenticated(credential, args)))
+    }
+
+    /// `verification.log` (FEAT-004): the Human only.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn verification_log(
+        &mut self,
+        credential: &Credential,
+        run: u64,
+    ) -> Result<VerificationRun, ClientError> {
+        self.call(Call::VerificationLog(authenticated(
+            credential,
+            VerificationLogArgs { run },
+        )))
     }
 
     /// `abandon` (FEAT-004).

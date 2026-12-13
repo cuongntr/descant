@@ -21,7 +21,14 @@ use crate::work::{Fetched, NotFetched};
 #[derive(Debug)]
 pub(crate) struct Copies {
     state: StateDir,
-    queues: Mutex<HashMap<ParticipantId, Arc<Mutex<()>>>>,
+    queues: Mutex<HashMap<Key, Arc<Mutex<()>>>>,
+}
+
+/// Which copy a queue is for: a writer's, or a team's verification copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    Writer(ParticipantId),
+    Verification(TeamId),
 }
 
 /// The most uncommitted paths a `copy_dirty` refusal names.
@@ -41,7 +48,16 @@ impl Copies {
 
     /// Where the copy of `participant` in `team` is, whether or not it was made.
     pub(crate) fn of(&self, team: TeamId, participant: ParticipantId) -> WorkingCopy {
-        let dir = self.state.copy(team.get(), participant.get());
+        Self::at(self.state.copy(team.get(), participant.get()))
+    }
+
+    /// Where `team`'s verification copy is, whether or not it was made.
+    pub(crate) fn verification_copy(&self, team: TeamId) -> WorkingCopy {
+        Self::at(self.state.verification_copy(team.get()))
+    }
+
+    /// The copy whose `git` and `tree` are in `dir`, made absolute.
+    fn at(dir: PathBuf) -> WorkingCopy {
         let dir = if dir.is_absolute() {
             dir
         } else {
@@ -55,8 +71,46 @@ impl Copies {
 
     /// The queue of `participant`'s copy.
     fn queue(&self, participant: ParticipantId) -> Arc<Mutex<()>> {
+        self.queue_of(Key::Writer(participant))
+    }
+
+    fn queue_of(&self, key: Key) -> Arc<Mutex<()>> {
         let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(queues.entry(participant).or_default())
+        Arc::clone(queues.entry(key).or_default())
+    }
+
+    /// Puts `team`'s verification copy at `commit` for a run (FEAT-004 design, "Verification",
+    /// step 2): made as a writer's copy is if it is not there, whatever is uncommitted
+    /// discarded, `commit` checked out detached, and every untracked file removed, ignored ones
+    /// too unless `keep_ignored`. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// What failed, in words.
+    pub(crate) fn prepare_verification(
+        &self,
+        team: TeamId,
+        repository: &Repository,
+        commit: &CommitId,
+        keep_ignored: bool,
+    ) -> Result<WorkingCopy, String> {
+        let queue = self.queue_of(Key::Verification(team));
+        let _turn = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let copy = self.verification_copy(team);
+        let git = Git::default();
+        let put = || -> Result<(), Error> {
+            make_whole(repository, &copy)?;
+            if git.resolve_in_copy(&copy, "HEAD")?.is_some() {
+                git.reset_hard(&copy)?;
+            }
+            // Untracked files are removed before the checkout, which they could stand in the
+            // way of, and after it, in case the candidate's own ignore rules differ.
+            git.clean(&copy, keep_ignored)?;
+            git.checkout_detached(&copy, commit)?;
+            git.clean(&copy, keep_ignored)
+        };
+        put().map_err(|e| e.to_string())?;
+        Ok(copy)
     }
 
     /// Makes `participant`'s copy from `repository` unless it was made whole: a clone with no

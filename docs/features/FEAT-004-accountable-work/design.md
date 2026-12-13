@@ -295,11 +295,28 @@ a restart. A run:
 4. records `passed` (exit 0), `failed` (any other exit), or `untrustworthy`: killed at its
    timeout, ended by a signal, its log over the cap, or found `running` when the daemon starts.
 
+A definition parses when it has a `command` that is a non-empty list of strings whose first is
+not empty, a `timeout_minutes` that is a whole number of at least 1, a `keep_ignored` that is a
+boolean, and no other key; any other file is `undefined`, its reason naming the key or the TOML
+error. A run Descant itself could not carry out (Git failing on the verification copy, the
+command not starting, its log not written) is `untrustworthy`, its reason saying which. Once the
+command's first process ends, every other process of its group or carrying its tag is killed,
+so a run leaves nothing running; output still held open by a process that escaped makes the run
+`untrustworthy`. A daemon that stops while a run runs kills it and records it `untrustworthy`;
+queued runs stay queued. The verification copy has its own queue, as a writer's copy has. The
+start's sweep finds a run's processes by their tag alone, since no run records its first
+process; the tag's scope is the state directory's, as for workers.
+
 At daemon start, before any queued run starts, the sweep kills every process carrying a
 verification tag, as it does for workers, and each run found `running` is recorded
 untrustworthy (AC-017). The result is an event bound to the candidate's commit id; every view
 shows a result with that commit, and acceptance looks only for a `passed` run of the accepted
 commit (AC-005, AC-007). `descant verification log <run>` prints the log to the Human.
+
+`verify` answers with the run's id and the commit it will run on; `assignments`, given one
+assignment, lists its runs, each with its commit. `descant verification log` asks the daemon,
+through `verification.log`, which only the Human may call, for the run's result and commit, then
+reads the log from the state directory itself: a log's text never crosses the control channel.
 
 ### Acceptance
 
@@ -315,8 +332,8 @@ any override (G-004).
 the override's reason in `reason`; `override` without a reason is invalid params, and a reason
 given to an acceptance without `override` is not recorded. A `candidate` given to the
 acceptance of a read-only assignment is refused `not_latest`, since it has no candidate. The check for a `passed` run under
-`require_verification` is in force from WP-009, so until WP-010 runs verifications every
-acceptance by such a role needs an override; the record's `verified` is false until then.
+`require_verification` is in force from WP-009; from WP-010, a passed run of the accepted commit
+makes the record's `verified` true.
 
 ### Reclaim and the old holder
 

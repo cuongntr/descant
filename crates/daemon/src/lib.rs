@@ -14,6 +14,7 @@ mod server;
 mod sessions;
 mod state;
 mod status;
+mod verification;
 mod waking;
 mod work;
 mod workers;
@@ -123,6 +124,20 @@ pub(crate) fn quiet_second() -> std::time::Duration {
         return std::time::Duration::from_millis(ms);
     }
     std::time::Duration::from_secs(1)
+}
+
+/// How long counts as one minute of a verification run's timeout: shorter in a test that sets
+/// `DESCANT_TEST_MINUTE_MS`, only in a build with the `test-hooks` feature, so a run is killed
+/// at its timeout without waiting minutes.
+pub(crate) fn verification_minute() -> std::time::Duration {
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) = std::env::var("DESCANT_TEST_MINUTE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return std::time::Duration::from_millis(ms);
+    }
+    std::time::Duration::from_secs(60)
 }
 
 /// A version of Claude Code a test lists as breaking with `DESCANT_TEST_BREAKING=<version>`,

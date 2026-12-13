@@ -24,6 +24,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use crate::calls::Served;
 use crate::sessions::{self, Attended};
 use crate::state::Prepared;
+use crate::verification::Verifier;
 use crate::workers::Workers;
 use crate::writer::Writer;
 use crate::{DaemonError, calls, crash_point, status, waking, work};
@@ -52,6 +53,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 struct Shared {
     writer: Writer,
     workers: Arc<Workers>,
+    /// The queue of verification runs.
+    verifier: Arc<Verifier>,
     human: [u8; 32],
     /// What the daemon keeps of attended sessions beside the store.
     attended: Arc<Attended>,
@@ -104,10 +107,28 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
     let (writer, writer_thread) = Writer::start(store);
     let attended = Arc::new(Attended::new(state.attended_key()));
     let workers = Workers::new(writer.clone(), state.clone(), Arc::clone(&attended));
+    let verifier = Verifier::new(
+        writer.clone(),
+        Arc::clone(&workers),
+        Arc::clone(&attended),
+        state.clone(),
+    );
+    // The runs a stopped daemon left queued; those it left running were recorded before.
+    let queued = writer.run(|store| store.teams_with_queued_runs()).await;
+    match queued {
+        Some(Ok(teams)) => {
+            for team in teams {
+                verifier.kick(team);
+            }
+        }
+        Some(Err(e)) => eprintln!("descant daemon: reading the queued verification runs: {e}"),
+        None => {}
+    }
     let (stop, mut stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
         writer,
         workers: Arc::clone(&workers),
+        verifier: Arc::clone(&verifier),
         human,
         attended,
         waiters: Arc::new(Semaphore::new(MAX_WAITERS)),
@@ -143,6 +164,8 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
     // No new call is served, then every worker is stopped while the store still takes writes.
     drop(listener);
     workers.stop_all().await;
+    // A running run is killed and recorded while the store still takes writes.
+    verifier.stop_all().await;
     // The socket file stays until the store is closed: `daemon stop` waits for it to go.
     drop(shared);
     drop(workers);
@@ -429,26 +452,17 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
                 },
             )
         }
-        Served::Start { id, plan } => {
-            let isolation = plan.isolation.name().to_owned();
-            match shared.workers.start(plan).await {
-                Ok(started) => Response::result(
-                    id,
-                    &StartResult {
-                        participant: started.id.get(),
-                        isolation,
-                        warning: started.warning,
-                    },
-                ),
-                Err(e) => calls::internal(id, &format!("the worker did not start: {e}")),
-            }
-        }
+        Served::Start { id, plan } => start_worker(id, plan, shared).await,
         Served::Stop { id, worker } => {
             shared.workers.stop(worker).await;
             Response::result(id, &StopResult {})
         }
         Served::Prepare(preparing) => prepare_copy(preparing, shared).await,
         Served::HandBack(handing) => hand_back_copy(handing, shared).await,
+        Served::Verify { response, team } => {
+            shared.verifier.kick(team);
+            response
+        }
     };
     let after = if stop && matches!(response.outcome, Outcome::Result(_)) {
         After::StopDaemon
@@ -456,6 +470,22 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
         After::Continue
     };
     Reply::Now(response, after)
+}
+
+/// Starts a worker of `plan`, and answers with its id, or why it did not start.
+async fn start_worker(id: u64, plan: crate::workers::StartPlan, shared: &Shared) -> Response {
+    let isolation = plan.isolation.name().to_owned();
+    match shared.workers.start(plan).await {
+        Ok(started) => Response::result(
+            id,
+            &StartResult {
+                participant: started.id.get(),
+                isolation,
+                warning: started.warning,
+            },
+        ),
+        Err(e) => calls::internal(id, &format!("the worker did not start: {e}")),
+    }
 }
 
 /// A writable handback (FEAT-004 design, "Handback and candidates"): its assignee's copy is

@@ -1,5 +1,6 @@
-//! `descant assignment create|dispatch|answer|decide|abandon|list|show`: the work methods for
-//! the Human's participant (FEAT-004 design, "Tools and commands").
+//! `descant assignment create|dispatch|answer|verify|decide|abandon|list|show` and `descant
+//! verification log`: the work methods for the Human's participant (FEAT-004 design, "Tools
+//! and commands").
 
 use std::fmt::Write as _;
 
@@ -7,6 +8,7 @@ use clap::{Subcommand, ValueEnum};
 use descant_protocol::{
     AbandonArgs, AssignmentState, AssignmentStatus, AssignmentText, AssignmentsArgs,
     CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs, MailText, StateDir, Transitioned,
+    VerificationRun, VerifyArgs,
 };
 
 use descant_client::Client;
@@ -56,6 +58,16 @@ pub(crate) enum Action {
         assignment: u64,
         /// The answer, in words.
         text: String,
+    },
+    /// Have Descant run the verification of a handed-back assignment's latest candidate, as the
+    /// Human's role allows: the command `.descant/verification.toml` names at the assignment's
+    /// base, run in Descant's own copy at the candidate. The result comes as a notice.
+    Verify {
+        /// The team; may be left out when exactly one team is open.
+        #[arg(long)]
+        team: Option<String>,
+        /// The assignment's id.
+        assignment: u64,
     },
     /// Decide on a handed-back assignment, as the Human's role allows: accept it, send it back
     /// with a reason to be done again, or abandon it with a reason. Its assignee and dispatcher
@@ -107,6 +119,17 @@ pub(crate) enum Action {
         team: Option<String>,
         /// The assignment's id.
         assignment: u64,
+    },
+}
+
+/// `descant verification`.
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub(crate) enum VerificationAction {
+    /// Print a verification run's result, with the commit it ran on, then its log: the
+    /// command's output, kept in the state directory for the Human alone.
+    Log {
+        /// The run's id, as `verify` and its notice name it.
+        run: u64,
     },
 }
 
@@ -199,6 +222,16 @@ pub(crate) fn run(state: &StateDir, action: Action) -> Result<(), String> {
             println!(
                 "assignment {} dispatched to participant {}{notice}",
                 dispatched.assignment, dispatched.to
+            );
+        }
+        Action::Verify { team, assignment } => {
+            let queued = client
+                .verify(&credential, VerifyArgs { team, assignment })
+                .map_err(|e| e.to_string())?;
+            println!(
+                "verification run {} of assignment {} queued, on commit {}; the result comes as \
+                 a notice",
+                queued.run, queued.assignment, queued.commit
             );
         }
         action @ (Action::Answer { .. } | Action::Decide { .. } | Action::Abandon { .. }) => {
@@ -299,6 +332,7 @@ fn transition(
             .map_err(|e| e.to_string())?,
         Action::Create { .. }
         | Action::Dispatch { .. }
+        | Action::Verify { .. }
         | Action::List { .. }
         | Action::Show { .. } => unreachable!("only the transitions on one assignment come here"),
     })
@@ -350,6 +384,12 @@ fn show(a: &AssignmentStatus, now: i64) -> String {
     for text in a.outcome.as_str().lines() {
         let _ = writeln!(out, "    {text}");
     }
+    if !a.verifications.is_empty() {
+        let _ = writeln!(out, "  verifications:");
+        for run in &a.verifications {
+            let _ = writeln!(out, "    {}", run_line(run));
+        }
+    }
     let _ = writeln!(out, "  history:");
     for e in &a.history {
         let by = e
@@ -365,4 +405,53 @@ fn show(a: &AssignmentStatus, now: i64) -> String {
         );
     }
     out
+}
+
+/// A run on one line: its result is never shown without its commit (AC-005).
+fn run_line(run: &VerificationRun) -> String {
+    let mut text = format!("run {} on commit {}: {}", run.run, run.commit, run.state);
+    if let Some(code) = run.exit_code {
+        let _ = write!(text, ", exit code {code}");
+    }
+    if let Some(keep) = run.keep_ignored {
+        let _ = write!(
+            text,
+            ", {}",
+            if keep {
+                "ignored files kept"
+            } else {
+                "ignored files removed"
+            }
+        );
+    }
+    if let Some(detail) = &run.detail {
+        let _ = write!(text, " ({detail})");
+    }
+    text
+}
+
+/// `descant verification log <run>`: the run's result with its commit, then its log, as the
+/// Human only may read it.
+pub(crate) fn verification(state: &StateDir, action: VerificationAction) -> Result<(), String> {
+    let VerificationAction::Log { run } = action;
+    let (mut client, credential) = daemon::as_human(state)?;
+    let found = client
+        .verification_log(&credential, run)
+        .map_err(|e| e.to_string())?;
+    println!("{}", run_line(&found));
+    // The log is in the state directory, which is the Human's: read from where this state
+    // directory keeps it, not from a path the answer names.
+    let path = state.verification_log(found.run);
+    let mut file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("(no log: the run has not started its command, or never did)");
+            return Ok(());
+        }
+        Err(e) => return Err(format!("reading {}: {e}", path.display())),
+    };
+    println!("--- log ---");
+    let mut out = std::io::stdout().lock();
+    std::io::copy(&mut file, &mut out).map_err(|e| format!("printing {}: {e}", path.display()))?;
+    Ok(())
 }

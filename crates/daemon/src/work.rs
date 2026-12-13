@@ -1,6 +1,6 @@
 //! The work calls (FEAT-004 design, "The assignment lifecycle", "Tools and commands"):
-//! `create_assignment`, `dispatch`, `ask`, `answer`, `hand_back`, `decide`, `abandon` and
-//! `assignments`, on the writer's thread.
+//! `create_assignment`, `dispatch`, `ask`, `answer`, `hand_back`, `verify`, `decide`, `abandon`
+//! and `assignments`, on the writer's thread.
 //!
 //! Each is decided in `domain::assignment` against the team's score and members (INV-003), and
 //! each transition is written with its notices in one store transaction; a refusal is appended
@@ -24,11 +24,12 @@ use descant_domain::score::{Isolation, Right, Score};
 use descant_protocol::{
     AbandonArgs, AssignmentCreated, AssignmentEvent, AssignmentStatus, AssignmentText, Assignments,
     AssignmentsArgs, Call, CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs,
-    Dispatched, HandBackArgs, MailText, NoticeSent, Response, Transitioned, rpc_error,
+    Dispatched, HandBackArgs, MailText, NoticeSent, Response, Transitioned, VerificationQueued,
+    VerificationRun, VerifyArgs, rpc_error,
 };
 use descant_repo::{Git, Repository};
 use descant_store::{
-    ASSIGNMENT_PAGE, AssignmentEntry, NewAssignment, RecordKind, Store, StoreError, Write,
+    ASSIGNMENT_PAGE, AssignmentEntry, NewAssignment, RecordKind, RunEntry, Store, StoreError, Write,
 };
 
 use crate::calls::{Served, internal};
@@ -860,6 +861,69 @@ pub(crate) fn finish_hand_back(
     transitioned(store, h.id, a.id, &transition, event, candidate)
 }
 
+/// `verify`, by a role with the right: queues a run of the handed-back assignment's latest
+/// candidate, recorded as an event of the assignment with the run (design, "Verification").
+/// The queue takes it up once the call is answered.
+pub(crate) fn verify(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    args: &VerifyArgs,
+) -> Result<Served, StoreError> {
+    let actor = work.actor();
+    if let Err(refusal) = assignment::may_act(work.team(), &actor, Act::Verify) {
+        return work.refuse(store, &refusal);
+    }
+    let team = work.membership.team;
+    let Some(a) = store.assignment(team, AssignmentId::new(args.assignment))? else {
+        return work.refuse(store, &WorkRefusal::UnknownAssignment(args.assignment));
+    };
+    let run = store.next_run_id()?;
+    let transition = match assignment::verify(work.team(), &actor, &a, run) {
+        Ok(transition) => transition,
+        Err(refusal) => return work.refuse(store, &refusal),
+    };
+    let event = store.write_transition(&Write {
+        team,
+        assignment: a.id,
+        actor: Some(actor.id),
+        sender: None,
+        read: a.state,
+        transition: &transition,
+        lease: None,
+        reference: None,
+        run_end: None,
+    })?;
+    // A kill here leaves the run queued with its event: the next start takes it up.
+    crash_point("verify");
+    let Event::VerificationQueued { commit, .. } = &transition.event else {
+        unreachable!("`assignment::verify` queues a run");
+    };
+    let response = Response::result(
+        work.id,
+        &VerificationQueued {
+            assignment: a.id.get(),
+            run: run.get(),
+            commit: commit.as_str().to_owned(),
+            event: event.get(),
+        },
+    );
+    Ok(Served::Verify { response, team })
+}
+
+/// A run as the control channel shows it: its result with its commit.
+pub(crate) fn run_status(entry: RunEntry) -> VerificationRun {
+    VerificationRun {
+        run: entry.run.id.get(),
+        assignment: entry.run.assignment.get(),
+        commit: entry.run.commit.as_str().to_owned(),
+        state: entry.run.state,
+        exit_code: entry.exit_code,
+        keep_ignored: entry.keep_ignored,
+        detail: entry.detail,
+        log: entry.log,
+    }
+}
+
 /// `decide` on a handed-back assignment, by a role with the right. Accepting a writable one
 /// names its latest candidate, and is judged on that candidate's contested paths and on
 /// whether a run of its commit passed; it writes the store only (design, "Acceptance").
@@ -976,7 +1040,14 @@ pub(crate) fn list(
                     details: MailText::new(e.details.as_str()),
                 })
                 .collect();
-            vec![status_of(entry, history)]
+            let runs = store
+                .runs_of(entry.assignment.id)?
+                .into_iter()
+                .map(run_status)
+                .collect();
+            let mut status = status_of(entry, history);
+            status.verifications = runs;
+            vec![status]
         }
         None => store
             .assignments(team, !args.all, ASSIGNMENT_PAGE)?
@@ -1008,6 +1079,7 @@ fn status_of(entry: AssignmentEntry, history: Vec<AssignmentEvent>) -> Assignmen
         dispatcher: a.dispatcher.map(ParticipantId::get),
         created_at: entry.created_at,
         history,
+        verifications: Vec::new(),
     }
 }
 

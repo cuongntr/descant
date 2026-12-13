@@ -220,6 +220,7 @@ test("with no daemon ever started, the session has the attended tools and `found
       "send",
       "start",
       "team",
+      "verify",
     ],
   );
   const team = await pi.tool("team", {});

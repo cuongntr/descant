@@ -13,8 +13,9 @@ publish.workspace = true
 # (`DESCANT_TEST_VERSION_WAIT_MS`), or name the `descant` its workers run as their tools
 # (`DESCANT_TEST_DESCANT`), or add a migration (`DESCANT_TEST_MIGRATION`) and hold the daemon
 # before it runs (`DESCANT_TEST_HOLD_MIGRATION`), or count a silent turn in shorter seconds
-# (`DESCANT_TEST_SECOND_MS`), or hold a dispatch at its copy's preparation (`DESCANT_TEST_HOLD_PREPARE`);
-# never in a release build.
+# (`DESCANT_TEST_SECOND_MS`), or hold a dispatch at its copy's preparation (`DESCANT_TEST_HOLD_PREPARE`),
+# or count a verification's timeout in shorter minutes (`DESCANT_TEST_MINUTE_MS`); never in a release
+# build.
 test-hooks = []
 
 [dependencies]
@@ -30,6 +31,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "signal", "macros", "time", "process"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
 descant-daemon = { path = ".", features = ["test-hooks"] }

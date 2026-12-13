@@ -83,11 +83,16 @@ enum Command {
         /// The held worker's participant id.
         participant: u64,
     },
-    /// Create, dispatch, list and show assignments, as the Human's role in the team's score
-    /// allows.
+    /// Create, dispatch, verify, decide, list and show assignments, as the Human's role in the
+    /// team's score allows.
     Assignment {
         #[command(subcommand)]
         action: assignment::Action,
+    },
+    /// Read verification runs.
+    Verification {
+        #[command(subcommand)]
+        action: assignment::VerificationAction,
     },
     /// Show the mail sent to you in every open team; reading it changes nothing.
     Inbox,
@@ -362,6 +367,7 @@ fn run(command: Command) -> Result<(), String> {
         }
         Command::Inbox => inbox(&state),
         Command::Assignment { action } => assignment::run(&state, action),
+        Command::Verification { action } => assignment::verification(&state, action),
         Command::Team {
             action: TeamAction::Found { score, name },
         } => team::found(&state, &score, name),

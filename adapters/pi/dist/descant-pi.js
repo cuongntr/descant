@@ -403,6 +403,26 @@ var TOOLS = {
       "description": "The params of the `team` tool: none.",
       "type": "object"
     }
+  },
+  "verify": {
+    "description": "Have Descant run the verification of a handed-back assignment's latest candidate in your team, if your role has the work right `verify`: the command its repository names in `.descant/verification.toml` at the assignment's base, run in a copy of Descant's own at the candidate's commit. Runs go one at a time per team; you get the result as a notice naming the commit it ran on: `passed`, `failed`, `untrustworthy` or `undefined`.",
+    "method": "verify",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `verify` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the handed-back assignment whose latest candidate is to be verified.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "assignment"
+      ],
+      "type": "object"
+    }
   }
 };
 var ATTENDED_TOOLS = {
@@ -836,6 +856,26 @@ var ATTENDED_TOOLS = {
     "parameters": {
       "additionalProperties": false,
       "description": "The params of the `team` tool: none.",
+      "type": "object"
+    }
+  },
+  "verify": {
+    "description": "Have Descant run the verification of a handed-back assignment's latest candidate in your team, if your role has the work right `verify`: the command its repository names in `.descant/verification.toml` at the assignment's base, run in a copy of Descant's own at the candidate's commit. Runs go one at a time per team; you get the result as a notice naming the commit it ran on: `passed`, `failed`, `untrustworthy` or `undefined`.",
+    "method": "verify",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `verify` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the handed-back assignment whose latest candidate is to be verified.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "assignment"
+      ],
       "type": "object"
     }
   }
