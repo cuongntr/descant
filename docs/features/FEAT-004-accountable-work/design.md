@@ -204,8 +204,9 @@ clone --shared --no-checkout --separate-git-dir <state>/copies/<team>/<participa
 <repository> <state>/copies/<team>/<participant>/tree`, then a detached checkout of the team
 repository's `HEAD`. The copy is kept across the worker's restarts, and its process starts in
 `tree` (Q-102: the process and its conversation stay across dispatches). The copy reads the
-team's objects through Git's alternates, so the base needs no fetch. A worker whose copy cannot
-be made does not start, and says why; a dispatch to a writer whose copy is missing makes it in
+team's objects through Git's alternates, so the base needs no fetch. A copy counts as made once its
+checkout succeeded: what an interrupted making left is removed and the copy made again. A worker
+whose copy cannot be made does not start, and says why; a dispatch to a writer whose copy is missing makes it in
 step 2.
 
 A **lease** is (assignment, holder, scope, level, state: preparing, live, released, superseded).

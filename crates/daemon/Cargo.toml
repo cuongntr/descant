@@ -13,7 +13,8 @@ publish.workspace = true
 # (`DESCANT_TEST_VERSION_WAIT_MS`), or name the `descant` its workers run as their tools
 # (`DESCANT_TEST_DESCANT`), or add a migration (`DESCANT_TEST_MIGRATION`) and hold the daemon
 # before it runs (`DESCANT_TEST_HOLD_MIGRATION`), or count a silent turn in shorter seconds
-# (`DESCANT_TEST_SECOND_MS`); never in a release build.
+# (`DESCANT_TEST_SECOND_MS`), or hold a dispatch at its copy's preparation (`DESCANT_TEST_HOLD_PREPARE`);
+# never in a release build.
 test-hooks = []
 
 [dependencies]

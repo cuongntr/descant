@@ -54,9 +54,10 @@ impl Copies {
         Arc::clone(queues.entry(participant).or_default())
     }
 
-    /// Makes `participant`'s copy from `repository` unless it was made: a clone with no
+    /// Makes `participant`'s copy from `repository` unless it was made whole: a clone with no
     /// checkout, then the repository's `HEAD` checked out detached (none for a repository with
-    /// no commit yet). Blocking.
+    /// no commit yet). A copy counts as made once both steps succeeded; what an interrupted or
+    /// failed making left is removed and the copy made again. Blocking.
     ///
     /// # Errors
     ///
@@ -69,10 +70,7 @@ impl Copies {
     ) -> Result<(), String> {
         let queue = self.queue(participant);
         let _turn = queue.lock().unwrap_or_else(PoisonError::into_inner);
-        if copy.git_dir().exists() {
-            return Ok(());
-        }
-        make(repository, copy).map_err(|e| e.to_string())
+        make_whole(repository, copy).map_err(|e| e.to_string())
     }
 
     /// Prepares `participant`'s copy for a dispatch (design, step 2): whatever is uncommitted is
@@ -93,24 +91,29 @@ impl Copies {
     ) -> Result<Vec<String>, WorkRefusal> {
         let queue = self.queue(participant);
         let _turn = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::test_hold_prepare();
         let git = Git::default();
         let refusal = |e: Error| match e {
             Error::CopyTampered(what) => WorkRefusal::CopyTampered(what.to_string()),
             e => WorkRefusal::CopyUnusable(e.to_string()),
         };
-        if !copy.git_dir().exists() {
-            make(repository, copy).map_err(refusal)?;
-        }
+        make_whole(repository, copy).map_err(refusal)?;
+        // The status names what is discarded; ignored files, which it does not list, go too.
         let discarded: Vec<String> = git
             .status(copy)
             .map_err(refusal)?
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        if !discarded.is_empty() {
+        // A copy of a repository that had no commit has no `HEAD` to reset to.
+        if git
+            .resolve_in_copy(copy, "HEAD")
+            .map_err(refusal)?
+            .is_some()
+        {
             git.reset_hard(copy).map_err(refusal)?;
-            git.clean(copy, false).map_err(refusal)?;
         }
+        git.clean(copy, false).map_err(refusal)?;
         git.checkout_branch(copy, branch, base).map_err(refusal)?;
         Ok(discarded)
     }
@@ -135,12 +138,34 @@ impl Copies {
     }
 }
 
-/// Clones `repository` into `copy` and checks out its `HEAD` detached.
-fn make(repository: &Repository, copy: &WorkingCopy) -> Result<(), Error> {
+/// The file beside a copy's `git` and `tree` that says it was made whole.
+const MADE: &str = "made";
+
+/// Makes `copy` from `repository` unless [`MADE`] says it was: removes what an earlier making
+/// left, clones, checks out the repository's `HEAD` detached, and only then writes [`MADE`].
+fn make_whole(repository: &Repository, copy: &WorkingCopy) -> Result<(), Error> {
+    let made = copy
+        .git_dir()
+        .parent()
+        .expect("a copy's Git directory is in its own directory")
+        .join(MADE);
+    if made.exists() {
+        return Ok(());
+    }
+    for dir in [copy.git_dir(), copy.tree()] {
+        // Not followed: a symbolic link in the tree is removed, not what it names.
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::Io(e)),
+        }
+    }
     let git = Git::default();
     git.make_copy(repository, copy)?;
+    // A kill here leaves a clone with no checkout, which the next making removes.
+    crate::crash_point("clone");
     if let Some(head) = git.resolve(repository, "HEAD")? {
         git.checkout_detached(copy, &head)?;
     }
-    Ok(())
+    std::fs::write(&made, "").map_err(Error::Io)
 }

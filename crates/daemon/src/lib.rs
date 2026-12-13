@@ -169,6 +169,19 @@ pub(crate) fn test_hold_migration() {
     }
 }
 
+/// Waits, at the start of a dispatch's preparation of a copy, until the file a test names with
+/// `DESCANT_TEST_HOLD_PREPARE` exists, so that the test can act meanwhile; only in a build with
+/// the `test-hooks` feature.
+pub(crate) fn test_hold_prepare() {
+    #[cfg(feature = "test-hooks")]
+    if let Some(file) = std::env::var_os("DESCANT_TEST_HOLD_PREPARE") {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !std::path::Path::new(&file).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
 /// The pids of the Human's processes running `program`, found as the daemon finds its workers'
 /// processes: `descant setup` warns while the agent it changes runs.
 ///

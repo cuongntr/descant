@@ -1999,3 +1999,198 @@ fn ac_003_a_daemon_killed_at_each_step_of_a_writable_dispatch_leaves_both_or_nei
         drop(c);
     }
 }
+
+/// A copy counts as made only once whole: the daemon killed between the clone and the checkout
+/// leaves a clone with an empty tree, which the worker's next start removes and makes again, so
+/// it runs at the repository's `HEAD` and its first dispatch discards nothing.
+#[test]
+fn a_copy_whose_making_was_interrupted_is_made_again_at_the_next_start() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_CRASH_AFTER", "clone")]);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let start = json!({"role": "peer"});
+    assert_eq!(lead.try_call(&mut c, "start", start), None);
+    daemon.wait_crashed();
+    let peer = 2;
+    let tree = world.tree(peer);
+    assert!(world.copy_git(peer).join("HEAD").exists(), "cloned");
+    assert!(!tree.join("a.txt").exists(), "not checked out");
+
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    lead.start_again(&mut c, peer);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), world.head());
+    assert_eq!(branch_of(&tree), "HEAD");
+    eventually("the worker started", || {
+        common::started(&world.state, peer).is_some()
+    });
+    assert_eq!(common::started(&world.state, peer).unwrap().1, tree);
+    let a = lead.writable(&mut c, &["src"]);
+    assert!(lead.dispatch(&mut c, a, "peer").get("result").is_some());
+    let (kind, details) = world.events(a).pop().unwrap();
+    assert_eq!(kind, "dispatched");
+    assert!(details.get("discarded").is_none(), "{details}");
+}
+
+/// A dispatch removes the files Git ignores too (`git clean -ffdx`): a copy holding only
+/// ignored files, which its status does not list, is emptied of them, and its event names
+/// nothing discarded.
+#[test]
+fn a_dispatch_removes_ignored_files_from_the_copy() {
+    let world = World::new();
+    std::fs::write(world.project.join(".gitignore"), "build/\n.env\n").unwrap();
+    git(&world.project, &["add", ".gitignore"]);
+    git(&world.project, &["commit", "--quiet", "--message=ignore"]);
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peer = lead.start(&mut c, "peer");
+    let tree = world.tree(peer);
+    std::fs::create_dir(tree.join("build")).unwrap();
+    std::fs::write(tree.join("build/out.o"), "stale\n").unwrap();
+    std::fs::write(tree.join(".env"), "SECRET=1\n").unwrap();
+    assert_eq!(
+        git(&tree, &["status", "--porcelain"]),
+        "",
+        "only ignored files"
+    );
+    let a = lead.writable(&mut c, &["src"]);
+    assert!(lead.dispatch(&mut c, a, "peer").get("result").is_some());
+    assert!(!tree.join("build").exists());
+    assert!(!tree.join(".env").exists());
+    assert!(tree.join(".gitignore").exists());
+    let (kind, details) = world.events(a).pop().unwrap();
+    assert_eq!(kind, "dispatched");
+    assert!(details.get("discarded").is_none(), "{details}");
+}
+
+/// An assignment abandoned while its copy is prepared: the dispatch's last transaction finds it
+/// moved and is refused `wrong_state`; the abandonment released the lease, and no notice of a
+/// dispatch is sent.
+#[test]
+fn a_dispatch_whose_assignment_is_abandoned_during_its_preparation_is_refused() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let hold = world.outside.join("go");
+    let daemon = Daemon::start_with(
+        &world.state,
+        &[("DESCANT_TEST_HOLD_PREPARE", hold.to_str().unwrap())],
+    );
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peer = lead.start(&mut c, "peer");
+    let a = lead.writable(&mut c, &["src"]);
+    let state = world.state.clone();
+    let credential = lead.credential.clone();
+    let dispatching = std::thread::spawn(move || {
+        let mut c = common::connect_to(&state);
+        c.call(
+            "dispatch",
+            &json!({"credential": credential, "team": "crew", "assignment": a, "to": "peer"}),
+        )
+    });
+    eventually("the lease preparing", || {
+        world.holding() == [(a, peer, "preparing")]
+    });
+    let answer = lead.call(
+        &mut c,
+        "abandon",
+        json!({"assignment": a, "reason": "Not needed."}),
+    );
+    assert!(answer.get("result").is_some(), "{answer}");
+    std::fs::write(&hold, "").unwrap();
+    let answer = dispatching.join().unwrap();
+    assert_eq!(refusal(&answer), "wrong_state", "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("abandoned"),
+        "{answer}"
+    );
+    let kinds: Vec<String> = world.events(a).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(kinds, ["created", "abandoned"]);
+    assert_eq!(world.holding(), []);
+    let lease = world
+        .store()
+        .latest_lease(AssignmentId::new(a), ParticipantId::new(peer))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lease.state.name(), "released");
+    assert_eq!(mails(&world).len(), 0);
+    let refusals = world.records(RecordKind::Refusal);
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.starts_with("wrong_state: dispatch: ")),
+        "{refusals:?}"
+    );
+}
+
+/// AC-003 for a refused preparation: the daemon killed inside the transaction that releases the
+/// lease leaves it preparing, released by the next start; killed after it, the lease stays
+/// released with its cause. Either way no notice is sent, and the assignment is then
+/// dispatched once the copy is usable.
+#[test]
+fn ac_003_a_daemon_killed_as_a_refused_preparation_releases_the_lease() {
+    for (variable, point, cause) in [
+        (
+            "DESCANT_TEST_CRASH_POINT",
+            "lease",
+            "the daemon stopped before the dispatch finished",
+        ),
+        (
+            "DESCANT_CRASH_AFTER",
+            "released",
+            "the writer's copy could not be prepared",
+        ),
+    ] {
+        let world = World::new();
+        plan_roles(&world.state, &[("peer", "completed")]);
+        let daemon = Daemon::start(&world.state);
+        let mut c = daemon.connect();
+        assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+        let lead = human(&daemon);
+        let peer = lead.start(&mut c, "peer");
+        let a = lead.writable(&mut c, &["src"]);
+        let guard = world.copy_git(peer).join("index.lock");
+        std::fs::write(&guard, "").unwrap();
+        drop(c);
+        daemon.kill();
+
+        let daemon = Daemon::start_with(&world.state, &[(variable, point)]);
+        let mut c = daemon.connect();
+        lead.start_again(&mut c, peer);
+        let dispatch = json!({"assignment": a, "to": "peer"});
+        assert_eq!(lead.try_call(&mut c, "dispatch", dispatch), None, "{point}");
+        daemon.wait_crashed();
+
+        let daemon = Daemon::start(&world.state);
+        let mut c = daemon.connect();
+        let mut events = world.events(a);
+        let (kind, details) = events.pop().unwrap();
+        assert_eq!(kind, "lease_released", "{point}");
+        assert!(
+            details["cause"].as_str().unwrap().starts_with(cause),
+            "{point}: {details}"
+        );
+        assert_eq!(events.len(), 1, "{point}: created, then the release");
+        assert_eq!(world.holding(), [], "{point}");
+        assert_eq!(mails(&world).len(), 0, "{point}");
+        let _ = std::fs::remove_file(&guard);
+        lead.start_again(&mut c, peer);
+        let answer = lead.dispatch(&mut c, a, "peer");
+        assert!(answer.get("result").is_some(), "{point}: {answer}");
+        assert_eq!(world.holding(), [(a, peer, "live")], "{point}");
+    }
+}
