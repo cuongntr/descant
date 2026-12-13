@@ -365,3 +365,37 @@ FINDINGS:
   2. assignments listable without the tool — nit, design wording; left
   3. --tools accepts empty entries — nit, safe; left
 ```
+
+```text
+ITEM: FEAT-004/WP-008
+RESULT: ready to accept
+COMMIT: 5b3426d (5043fbf, 23ef991, 5b3426d)
+TREE: f158a4988f21ee6f0900c22ad262a6a136bc4304
+VERIFIED: full — cargo xtask verify on the branch — pass on 23ef991 (second run; the first failed two supervisor tests in supervise.rs, untouched, which passed three times alone: environment) and pass on 5b3426d at its first run; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  writer's copy — pass — daemon work.rs ac_001_… and ac_008_… (a writing role's worker starts in its own copy under the state dir); a_copy_whose_making_was_interrupted_is_made_again_at_the_next_start
+  AC-008 — pass — ac_008_a_second_writable_dispatch_at_none_is_refused_and_the_teams_repository_is_unchanged (writer_busy; the team's Git directory, config, hooks, packed-refs, index, HEAD and working tree unchanged but for objects/, refs/descant/, logs/refs/descant/, also after the writer commits)
+  a refused dispatch moves no copy — pass — same test
+  dirty copy reset with discarded paths in its event — pass — a_copy_left_dirty_by_an_abandoned_writer_is_reset_at_the_next_dispatch; a_dispatch_removes_ignored_files_from_the_copy
+  copy_unusable releases the lease — pass — a_copy_that_cannot_be_prepared_releases_the_lease (and copy_tampered); a_dispatch_whose_assignment_is_abandoned_during_its_preparation_is_refused (wrong_state, lease released, no notice)
+  RISK-001 — pass — risk_001_a_dispatch_to_a_writer_in_a_turn_moves_its_copy_and_the_next_turn_gets_the_notice
+  AC-003 — pass — ac_003_a_daemon_killed_at_each_step_of_a_writable_dispatch_leaves_both_or_neither (store points take_lease, state, event, notice; kills after the lease, the copy, the dispatch; preparing leases released at the next start, stale index.lock removed); ac_003_a_daemon_killed_as_a_refused_preparation_releases_the_lease (points lease and released)
+  Claude Code writer's launch — pass — agents claude_code.rs a_writer_accepts_edits_and_its_git_commands_and_refuses_every_other_prompt
+OUTSIDE THE PACKAGE: none beyond the daemon's new copies module and test hooks (DESCANT_TEST_HOLD_PREPARE, crash points clone and released)
+DECISIONS: design gaps decided and written into design.md: branch descant/<team id>/<a>; a copy failing the security check at dispatch is refused copy_tampered; a change during step 2 releases the lease and refuses wrong_state; a worker whose copy cannot be made does not start, a copy counts as made only whole (marker after clone and checkout); paths discarded by a crashed step 2 are named in no event; index.lock cleanup only for holders of released preparing leases
+NOT DONE: Codex and pi writer launches (WP-013 by the plan): until then a Codex worker of a writing role runs in its copy but cannot commit there; concurrent overlapping dispatches (WP-011)
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-008
+CHECK: PASS
+ROUND: 2
+BY: Claude Sonnet, independent subagents without the implementer's context
+TREE: round 1 on 23ef991 (SEND BACK), round 2 on 5b3426d; verification reused; round 2 ran the four new work tests
+FINDINGS:
+  1. a half-made copy used at the next start — blocking, fixed (marker; remade)
+  2. ignored files survived the reset — blocking, fixed (always reset and clean)
+  3. step-2 stale path, released crash point untested — fixed with tests
+  4. take_lease concurrency — nit, WP-011
+  round 2 nits: copies without a marker are remade (none exist before WP-008); a line wrap in design.md
+CAUSE: code-error (round 1)
+```
