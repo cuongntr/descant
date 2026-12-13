@@ -367,6 +367,29 @@ impl Git {
         }
     }
 
+    /// The object format of `repository`: `sha1`, or `sha256`, which a team's repository may
+    /// not have in this phase (FEAT-004 design, "Security").
+    ///
+    /// # Errors
+    /// The call's own.
+    pub fn object_format(&self, repository: &Repository) -> Result<String, Error> {
+        let mut command = self.on_repository(repository);
+        command.args(["rev-parse", "--show-object-format"]);
+        let out = self.run(command)?;
+        if !out.status.success() {
+            return Err(Error::Failed {
+                call: "rev-parse",
+                code: out.status.code(),
+                stderr: stderr_of(&out),
+            });
+        }
+        let format = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if format.is_empty() || !format.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(unexpected("rev-parse", &out.stdout));
+        }
+        Ok(format)
+    }
+
     /// Makes `copy` from `repository`: `git clone --shared --no-checkout --separate-git-dir`,
     /// so the copy borrows the repository's objects through its alternates and its working tree
     /// stays empty until a checkout. The parents of both of the copy's paths are made as needed.

@@ -94,22 +94,20 @@ fn repository(store: &Store, team: TeamId) -> Result<Option<Repository>, StoreEr
         .and_then(|(top, git_dir)| Repository::new(top, git_dir).ok()))
 }
 
-/// Keeps `base` reachable by assignment `a`'s ref; a failure is reported, not fatal: the
-/// assignment stands, and the next dispatch keeps the ref again.
-fn keep_base(repository: &Repository, team: TeamId, a: AssignmentId, base: &CommitId) {
-    let kept = descant_repo::CommitId::parse(base.as_str())
+/// Keeps `base` reachable by assignment `a`'s ref, or says why it could not.
+fn keep_base(
+    repository: &Repository,
+    team: TeamId,
+    a: AssignmentId,
+    base: &CommitId,
+) -> Result<(), String> {
+    descant_repo::CommitId::parse(base.as_str())
         .ok_or_else(|| "not a commit id".to_owned())
         .and_then(|commit| {
             Git::default()
                 .keep_ref(repository, &base_ref(team, a), &commit)
                 .map_err(|e| e.to_string())
-        });
-    if let Err(e) = kept {
-        eprintln!(
-            "descant daemon: keeping the base of assignment {} in the team's repository: {e}",
-            a.get()
-        );
-    }
+        })
 }
 
 /// `create_assignment`.
@@ -141,6 +139,13 @@ pub(crate) fn create(
             "a read-only assignment takes no scope; set `writable` for one that changes paths",
         ));
     };
+    // A revision is one line of text: a control character, a NUL among them, names nothing
+    // and is not given to Git.
+    if args.base.is_empty() || args.base.chars().any(char::is_control) {
+        return Ok(
+            work.invalid("`base` must be a revision the team's repository resolves to a commit")
+        );
+    }
     let base = match Git::default().resolve(&repository, &args.base) {
         Ok(Some(commit)) => commit,
         Ok(None) => {
@@ -174,7 +179,13 @@ pub(crate) fn create(
     // A kill here leaves the assignment and its event, written together, and no ref yet: the
     // dispatch keeps it.
     crash_point("create");
-    keep_base(&repository, team, a, &base);
+    // Not fatal here: the assignment stands, and its dispatch keeps the ref, or is refused.
+    if let Err(e) = keep_base(&repository, team, a, &base) {
+        eprintln!(
+            "descant daemon: keeping the base of assignment {} in the team's repository: {e}",
+            a.get()
+        );
+    }
     Ok(Served::Answer(Response::result(
         work.id,
         &AssignmentCreated {
@@ -220,8 +231,19 @@ pub(crate) fn dispatch(
         };
         return work.refuse(store, &refusal);
     }
-    if let Some(repository) = repository(store, team)? {
-        keep_base(&repository, team, a.id, &a.base);
+    // A dispatched assignment's base must stay reachable (RISK-003): without its ref, no
+    // dispatch.
+    if let Some(repository) = repository(store, team)?
+        && let Err(e) = keep_base(&repository, team, a.id, &a.base)
+    {
+        return Ok(Served::Answer(Response::fault(
+            Some(work.id),
+            rpc_error::INTERNAL,
+            format!(
+                "the base of assignment {} could not be kept in the team's repository: {e}",
+                a.id.get()
+            ),
+        )));
     }
     let event = store.write_transition(&Write {
         team,
@@ -343,6 +365,29 @@ pub(crate) fn found_in(id: u64, directory: &str) -> Result<(String, String), Res
             ));
         }
     };
+    // A SHA-256 repository cannot be a team's in this phase: refused here, naming its format,
+    // rather than failing later at a writer's copy (design, "Security").
+    match git.object_format(&repository) {
+        Ok(format) if format == "sha1" => {}
+        Ok(format) => {
+            let refusal = WorkRefusal::NotARepository;
+            return Err(Response::refused(
+                Some(id),
+                (&refusal).into(),
+                format!(
+                    "{refusal}: the repository's object format is {format}, and only sha1 \
+                     repositories can hold a team's work in this phase"
+                ),
+            ));
+        }
+        Err(e) => {
+            return Err(Response::fault(
+                Some(id),
+                rpc_error::INVALID_PARAMS,
+                format!("reading the object format of the repository of {directory}: {e}"),
+            ));
+        }
+    }
     let text = |path: &Path| path.to_str().map(str::to_owned);
     match (text(repository.toplevel()), text(repository.git_dir())) {
         (Some(top), Some(git_dir)) => Ok((top, git_dir)),

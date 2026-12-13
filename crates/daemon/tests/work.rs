@@ -291,6 +291,27 @@ fn a_team_with_work_rules_is_founded_only_inside_a_repository_and_records_it() {
     );
 }
 
+/// A SHA-256 repository cannot hold a team's work in this phase: its found is refused as
+/// `not_a_repository`, naming its object format, and nothing of the team is kept (design,
+/// "Security").
+#[test]
+fn a_team_with_work_rules_is_not_founded_in_a_sha256_repository() {
+    let world = World::new();
+    let sha256 = world.outside.join("sha256");
+    std::fs::create_dir(&sha256).unwrap();
+    git(&sha256, &["init", "--quiet", "--object-format=sha256"]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let slp = descant_score::shipped("slp").unwrap();
+    let answer = found(&mut c, &daemon, "slp", slp, &sha256);
+    assert_eq!(refusal(&answer), "not_a_repository", "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("object format is sha256"), "{answer}");
+    drop(c);
+    drop(daemon);
+    assert_eq!(world.store().teams().unwrap(), Vec::new());
+}
+
 /// AC-002 and AC-025 for create and dispatch under the shipped `slp`: the lead creates and
 /// dispatches to a peer, whose next turn gets the notice, of kind `task`, and acknowledges it by
 /// completing; `assignments` lists the assignment with its history; the supervisor and the peer,
@@ -459,6 +480,14 @@ fn a_writable_assignment_is_created_and_its_dispatch_refused_for_now() {
     );
     for args in [
         json!({"outcome": "x", "base": "no-such-branch"}),
+        // An option, a path, a tree, a blob, a control character: none names a commit.
+        json!({"outcome": "x", "base": "--all"}),
+        json!({"outcome": "x", "base": "a.txt"}),
+        json!({"outcome": "x", "base": "HEAD^{tree}"}),
+        json!({"outcome": "x", "base": "HEAD:a.txt"}),
+        json!({"outcome": "x", "base": "HEAD\u{0}"}),
+        json!({"outcome": "x", "base": "HEAD\nmain"}),
+        json!({"outcome": "x", "base": ""}),
         json!({"outcome": "x", "base": "HEAD", "scope": ["src"]}),
         json!({"outcome": "x", "base": "HEAD", "writable": true}),
         json!({"outcome": "x", "base": "HEAD", "writable": true, "scope": ["../up"]}),
