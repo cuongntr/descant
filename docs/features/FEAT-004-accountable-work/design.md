@@ -165,8 +165,10 @@ created --dispatch--> dispatched --hand_back--> handed_back --decide(accept)--> 
   repository, recorded as its full id and kept reachable by `refs/descant/<team>/<a>/base`),
   `writable`, and for a writable one a `scope`: repository-relative paths, each a file or a
   directory, `.` for all, checked to be normal relative paths.
-- **dispatch** to a participant (below for a writable one). An assignment has one assignee at a
-  time.
+- **dispatch** to a participant whose role has at least one work right, a possible assignee
+  (below for a writable one); a dispatch to a role with none is refused `work_not_allowed`, so
+  under `slp` the Supervisor is never an assignee (AC-014). An assignment has one assignee at a
+  time. A participant may dispatch to itself; as the actor it gets no notice of it.
 - **ask** (assignee) and **answer** (`answer` right) leave the state as it is; each is an event
   and a notice.
 - **hand_back** (assignee, live lease for a writable one): a candidate for a writable one
@@ -317,7 +319,8 @@ The work tools, in `protocol` (D-005), the same for the three agents: `create_as
 `assignments` (the caller's view of the team's assignments, or one with its history).
 
 - **Workers.** A worker's tools are fixed at its launch from its role: the work tools its rights
-  and its being a possible assignee can use, none for a role without rights. `descant mcp`
+  and its being a possible assignee (a role with at least one work right, which may then `ask`
+  and `hand_back`) can use, none for a role without rights. `descant mcp`
   takes the set as an argument and the pi extension as configuration, both written by the
   daemon at launch.
 - **Attended sessions.** A session's tools are listed when its agent starts it, before it
