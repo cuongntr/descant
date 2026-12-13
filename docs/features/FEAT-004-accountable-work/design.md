@@ -204,7 +204,9 @@ clone --shared --no-checkout --separate-git-dir <state>/copies/<team>/<participa
 <repository> <state>/copies/<team>/<participant>/tree`, then a detached checkout of the team
 repository's `HEAD`. The copy is kept across the worker's restarts, and its process starts in
 `tree` (Q-102: the process and its conversation stay across dispatches). The copy reads the
-team's objects through Git's alternates, so the base needs no fetch.
+team's objects through Git's alternates, so the base needs no fetch. A worker whose copy cannot
+be made does not start, and says why; a dispatch to a writer whose copy is missing makes it in
+step 2.
 
 A **lease** is (assignment, holder, scope, level, state: preparing, live, released, superseded).
 A participant holds at most one lease that is preparing or live, so a copy carries at most one
@@ -224,15 +226,20 @@ idle behind the `decide` roles. A writable dispatch:
    on it goes, one at a time. A copy whose worker holds no lease is Descant's: whatever is
    uncommitted in it (`git status --porcelain=v1 -z --untracked-files=all`) is discarded with
    `git reset --hard` and `git clean -ffdx`, and the discarded paths are recorded in the
-   dispatch's event; then `git checkout -B descant/<team>/<assignment> <base>`. Any failure of
-   this step releases the lease in a transaction with an event naming the cause, and the
-   dispatch is refused as `copy_unusable` with it.
+   dispatch's event; then `git checkout -B descant/<team>/<assignment> <base>`, `<team>` being
+   the team's id as in its refs. Any failure of this step releases the lease in a transaction
+   with an event naming the cause, and the dispatch is refused as `copy_unusable` with it, or
+   as `copy_tampered` when the copy's settings failed the check of [Security](#security).
 3. **Makes the lease live** and the assignment dispatched, with the notice, in one transaction
-   that checks the lease is still preparing.
+   that checks the lease is still preparing. When the assignment moved meanwhile, as when it was
+   abandoned during step 2, the lease is released if it is still preparing and the dispatch is
+   refused `wrong_state`.
 
 A crash before step 3 leaves a preparing lease: at daemon start each is released with an event,
-and the stale index guard file a killed Git leaves in a copy whose worker is not running is removed; the next dispatch
-resets the copy whatever state the crash left it in. The
+and the stale index guard file a killed Git leaves in a copy whose worker is not running is removed
+(the copy of each such lease's holder); the next dispatch
+resets the copy whatever state the crash left it in, and its event names what it discarded, so
+paths a crashed step 2 discarded are named in no event. The
 worker is not stopped; its next turn gets the dispatch notice, which names its branch and scope.
 A lease is released by accept or abandon, kept by send back, superseded by reclaim.
 
