@@ -67,6 +67,9 @@ pub(crate) enum Served {
         waiter: u64,
         answer: waking::Answer,
     },
+    /// A dispatch whose team was closed while its copy was prepared: remove the team's copies,
+    /// then answer with `response`, its `team_closed` refusal.
+    DispatchClosed { response: Response, team: TeamId },
     /// A team was closed, with its work: stop these workers and its running verification run,
     /// remove its copies, then answer.
     Close {
@@ -516,7 +519,7 @@ fn status(store: &Store, attended: &Attended) -> Result<Vec<TeamFacts>, StoreErr
 
 /// What the waiting view needs of the work of `team`, a team with work rules.
 fn work_facts(store: &Store, team: TeamId) -> Result<WorkFacts, StoreError> {
-    let (assignments, leases) = store.work_waiting(team, descant_store::ASSIGNMENT_PAGE)?;
+    let (assignments, leases) = store.work_waiting(team)?;
     // A score that no longer checks names no role: `health` says why.
     let roles = match team_rules(store, team)? {
         Ok(checked) => Right::ALL

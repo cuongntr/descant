@@ -362,7 +362,11 @@ The running run is recorded untrustworthy inside the closing transaction, with a
 notice, and killed after it, so its record does not wait on the kill; a cancelled run is
 recorded `cancelled` with the reason; a run's log is named in its record when it starts, so a
 run the closing ends keeps it. The removal takes each copy's queue, and removes nothing when
-`copies/` itself is not a directory of its own.
+`copies/` itself is not a directory of its own; it opens every directory without following a
+link and removes what is in it relative to that handle. The copy of a worker the store still
+records as running, as after a failed stop, is left, and logged, for the sweep at a later start
+once the worker has ended. A dispatch whose team closed while its copy was prepared is refused
+as a call naming a closed team, and removes that team's copies itself.
 
 ### Tools and commands
 

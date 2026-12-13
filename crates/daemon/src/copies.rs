@@ -6,7 +6,9 @@
 //! mutex per copy, so that two calls on one copy never run at once; each is blocking, and is run
 //! off the async threads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString};
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,6 +16,8 @@ use descant_domain::assignment::{CommitId as DomainCommit, WorkRefusal};
 use descant_domain::ids::{ParticipantId, TeamId};
 use descant_protocol::StateDir;
 use descant_repo::{CommitId, Error, Git, Repository, WorkingCopy};
+use rustix::fs::{AtFlags, Dir, Mode, OFlags};
+use rustix::io::Errno;
 
 use crate::work::{Fetched, NotFetched};
 
@@ -267,52 +271,79 @@ impl Copies {
 
     /// Removes every copy of `team`, a closed team, with `copies/<team>/` itself (FEAT-004
     /// design, "Closing a team with work"), each in its queue, so that no Git call on it runs
-    /// meanwhile. The removal follows no symbolic link and never leaves the state directory:
-    /// `copies/` must be a directory of its own, not a link; a link in a copy is removed, not
-    /// what it names. Blocking.
+    /// meanwhile; the copy of each worker in `kept`, one the store still records as running, is
+    /// left, with `copies/<team>/`, for the sweep at the next start. The removal follows no
+    /// symbolic link at any level and never leaves the state directory: every directory is
+    /// opened without following a link, and everything in it is removed relative to that handle;
+    /// a link is removed, not what it names. Blocking.
     ///
     /// # Errors
     ///
     /// What could not be removed, in words; what was removed stays removed.
-    pub(crate) fn remove_team(&self, team: TeamId) -> Result<(), String> {
+    pub(crate) fn remove_team(
+        &self,
+        team: TeamId,
+        kept: &HashSet<ParticipantId>,
+    ) -> Result<(), String> {
         let copies = self.state.copies();
-        match std::fs::symlink_metadata(&copies) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => {
+        let shown = |e: Errno| format!("{}: {e}", copies.display());
+        let copies_fd = match rustix::fs::open(&copies, dir_flags(), Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(()),
+            Err(Errno::NOTDIR | Errno::LOOP) => {
                 return Err(format!(
                     "{} is not a directory of its own, so nothing in it is removed",
                     copies.display()
                 ));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(format!("{}: {e}", copies.display())),
-        }
-        let dir = copies.join(team.get().to_string());
-        let meta = match std::fs::symlink_metadata(&dir) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(format!("{}: {e}", dir.display())),
+            Err(e) => return Err(shown(e)),
         };
-        if !meta.is_dir() {
+        let name = CString::new(team.get().to_string()).expect("a number has no NUL");
+        let dir = copies.join(team.get().to_string());
+        let shown = |e: Errno| format!("{}: {e}", dir.display());
+        let team_fd = match rustix::fs::openat(&copies_fd, &name, dir_flags(), Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(()),
             // A link, or a file, where the team's directory would be: only it goes.
-            return std::fs::remove_file(&dir).map_err(|e| format!("{}: {e}", dir.display()));
-        }
-        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
-            let name = entry.file_name();
-            let key = match name.to_str() {
-                Some("verify") => Some(Key::Verification(team)),
-                Some(n) => n.parse().ok().map(|p| Key::Writer(ParticipantId::new(p))),
-                None => None,
+            Err(Errno::NOTDIR | Errno::LOOP) => {
+                return unlink(&copies_fd, &name, AtFlags::empty()).map_err(shown);
+            }
+            Err(e) => return Err(shown(e)),
+        };
+        let mut left = false;
+        for entry in names(&team_fd).map_err(shown)? {
+            let key = match entry.to_str() {
+                Ok("verify") => Some(Key::Verification(team)),
+                Ok(n) => n.parse().ok().map(|p| Key::Writer(ParticipantId::new(p))),
+                Err(_) => None,
             };
+            if let Some(Key::Writer(p)) = key
+                && kept.contains(&p)
+            {
+                eprintln!(
+                    "descant daemon: the copy of worker {} of closed team {} is kept: the worker \
+                     is still recorded as running; the next start removes it",
+                    p.get(),
+                    team.get()
+                );
+                left = true;
+                continue;
+            }
             let queue = key.map(|key| self.queue_of(key));
             let _turn = queue
                 .as_ref()
                 .map(|q| q.lock().unwrap_or_else(PoisonError::into_inner));
-            remove_unfollowed(&entry.path())?;
+            remove_at(&team_fd, &entry).map_err(|e| {
+                format!(
+                    "removing {}: {e}",
+                    dir.join(entry.to_string_lossy().as_ref()).display()
+                )
+            })?;
         }
-        remove_unfollowed(&dir)
+        if left {
+            return Ok(());
+        }
+        unlink(&copies_fd, &name, AtFlags::REMOVEDIR).map_err(shown)
     }
 
     /// Removes the index guard a killed Git left in the copy of a worker that is not running,
@@ -335,17 +366,46 @@ impl Copies {
     }
 }
 
-/// Removes `path`: a directory with everything in it, following no symbolic link (`std`'s
-/// removal opens each directory without following one, and removes a link itself), or a file
-/// or a link alone.
-fn remove_unfollowed(path: &std::path::Path) -> Result<(), String> {
-    let removed = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+/// How every directory in a removal is opened: as a directory, and never through a link.
+fn dir_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+/// The names in the directory `dir`, without `.` and `..`.
+fn names(dir: &OwnedFd) -> Result<Vec<CString>, Errno> {
+    let mut names = Vec::new();
+    for entry in Dir::read_from(dir)? {
+        let name = entry?.file_name().to_owned();
+        if name.as_bytes() != b"." && name.as_bytes() != b".." {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Removes `name` in the directory `dir`; an entry that no longer exists counts as removed.
+fn unlink(dir: &OwnedFd, name: &CStr, flags: AtFlags) -> Result<(), Errno> {
+    match rustix::fs::unlinkat(dir, name, flags) {
+        Err(Errno::NOENT) => Ok(()),
+        done => done,
+    }
+}
+
+/// Removes `name` in the directory `dir`: a directory with everything in it, each opened
+/// without following a link and emptied relative to its own handle, or a file or a link alone.
+fn remove_at(dir: &OwnedFd, name: &CStr) -> Result<(), Errno> {
+    match rustix::fs::openat(dir, name, dir_flags(), Mode::empty()) {
+        Ok(inner) => {
+            for entry in names(&inner)? {
+                remove_at(&inner, &entry)?;
+            }
+            drop(inner);
+            unlink(dir, name, AtFlags::REMOVEDIR)
+        }
+        Err(Errno::NOENT) => Ok(()),
+        Err(Errno::NOTDIR | Errno::LOOP) => unlink(dir, name, AtFlags::empty()),
         Err(e) => Err(e),
-    };
-    removed.map_err(|e| format!("removing {}: {e}", path.display()))
+    }
 }
 
 /// The file beside a copy's `git` and `tree` that says it was made whole.
@@ -378,4 +438,100 @@ fn make_whole(repository: &Repository, copy: &WorkingCopy) -> Result<(), Error> 
         git.checkout_detached(copy, &head)?;
     }
     std::fs::write(&made, "").map_err(Error::Io)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use super::*;
+
+    /// A state directory and a directory beside it, outside it, with a file in it.
+    fn world() -> (tempfile::TempDir, Copies, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let state = StateDir::at(root.path().join("state"));
+        std::fs::create_dir_all(state.copies()).unwrap();
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(outside.join("inner")).unwrap();
+        std::fs::write(outside.join("keep.txt"), "keep\n").unwrap();
+        std::fs::write(outside.join("inner/keep.txt"), "keep\n").unwrap();
+        (root, Copies::new(state), outside)
+    }
+
+    fn untouched(outside: &Path) {
+        for file in ["keep.txt", "inner/keep.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(outside.join(file)).unwrap(),
+                "keep\n"
+            );
+        }
+    }
+
+    fn team(copies: &Copies) -> PathBuf {
+        copies.state.copies().join("7")
+    }
+
+    #[test]
+    fn a_removal_follows_no_link_at_any_level() {
+        let (_root, copies, outside) = world();
+        let team_dir = team(&copies);
+        let tree = team_dir.join("5/tree");
+        std::fs::create_dir_all(tree.join("sub/deeper")).unwrap();
+        std::fs::write(tree.join("sub/deeper/file"), "x").unwrap();
+        // A link in a tree, a link where a copy's Git directory is, a link where a copy is,
+        // and a link to a file.
+        symlink(&outside, tree.join("sub/out")).unwrap();
+        symlink(&outside, team_dir.join("5/git")).unwrap();
+        symlink(&outside, team_dir.join("6")).unwrap();
+        symlink(outside.join("keep.txt"), tree.join("file-link")).unwrap();
+        std::fs::create_dir_all(team_dir.join("verify/tree")).unwrap();
+        symlink(outside.join("inner"), team_dir.join("verify/tree/in")).unwrap();
+
+        copies.remove_team(TeamId::new(7), &HashSet::new()).unwrap();
+        assert!(std::fs::symlink_metadata(&team_dir).is_err());
+        assert!(copies.state.copies().is_dir());
+        untouched(&outside);
+    }
+
+    #[test]
+    fn a_link_where_the_team_directory_is_goes_alone() {
+        let (_root, copies, outside) = world();
+        symlink(&outside, team(&copies)).unwrap();
+        copies.remove_team(TeamId::new(7), &HashSet::new()).unwrap();
+        assert!(std::fs::symlink_metadata(team(&copies)).is_err());
+        untouched(&outside);
+    }
+
+    #[test]
+    fn copies_that_are_a_link_are_left_and_named() {
+        let (root, _copies, outside) = world();
+        let state = StateDir::at(root.path().join("other"));
+        std::fs::create_dir_all(state.root()).unwrap();
+        std::fs::create_dir_all(outside.join("7/5")).unwrap();
+        symlink(&outside, state.copies()).unwrap();
+        let copies = Copies::new(state);
+        let refused = copies.remove_team(TeamId::new(7), &HashSet::new());
+        assert!(refused.unwrap_err().contains("not a directory of its own"));
+        assert!(outside.join("7/5").is_dir());
+        untouched(&outside);
+    }
+
+    #[test]
+    fn the_copy_of_a_worker_still_running_is_kept_with_its_team_directory() {
+        let (_root, copies, _outside) = world();
+        let team_dir = team(&copies);
+        for copy in ["5/tree", "6/tree", "verify/tree"] {
+            std::fs::create_dir_all(team_dir.join(copy)).unwrap();
+            std::fs::write(team_dir.join(copy).join("f"), "x").unwrap();
+        }
+        let kept = HashSet::from([ParticipantId::new(5)]);
+        copies.remove_team(TeamId::new(7), &kept).unwrap();
+        assert!(team_dir.join("5/tree/f").is_file());
+        assert!(std::fs::symlink_metadata(team_dir.join("6")).is_err());
+        assert!(std::fs::symlink_metadata(team_dir.join("verify")).is_err());
+        // The next start's sweep, the worker ended.
+        copies.remove_team(TeamId::new(7), &HashSet::new()).unwrap();
+        assert!(std::fs::symlink_metadata(&team_dir).is_err());
+    }
 }

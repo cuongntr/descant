@@ -3620,6 +3620,70 @@ fn ac_013_ac_017_a_killed_daemon_restarts_with_its_work_as_it_was() {
     assert!(item.get("lease").is_none(), "{item}");
 }
 
+/// A dispatch whose writer's copy is still being made when its team closes: the close finds no
+/// copy to remove, and the dispatch, once its copy is made, is refused as a call naming a closed
+/// team, not answered with an internal error, and removes the copies of the closed team itself.
+#[test]
+fn a_dispatch_preparing_when_its_team_closes_is_refused_and_removes_its_copy() {
+    let world = World::new();
+    let hold = world.outside.join("go");
+    std::fs::write(&hold, "").unwrap();
+    let daemon = Daemon::start_with(
+        &world.state,
+        &[("DESCANT_TEST_HOLD_PREPARE", hold.to_str().unwrap())],
+    );
+    let mut c = daemon.connect();
+    let score = WORKTREE_SCORE;
+    assert!(found(&mut c, &daemon, "work", score, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peer = lead.start_at(&mut c, "peer", "worktree");
+    let a = lead.writable(&mut c, &["src"]);
+    let team = world.store().teams().unwrap()[0].id.get();
+    let copies = world.state.copies().join(team.to_string());
+    // The copy not made yet when the dispatch takes its queue, as at a first dispatch.
+    std::fs::remove_dir_all(world.state.copy(team, peer)).unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    let state = world.state.clone();
+    let credential = lead.credential.clone();
+    let dispatching = std::thread::spawn(move || {
+        let mut c = common::connect_to(&state);
+        c.try_call(
+            "dispatch",
+            &json!({"credential": credential, "team": "crew", "assignment": a,
+                    "to": peer.to_string()}),
+        )
+    });
+    eventually("the lease preparing", || {
+        world.holding().contains(&(a, peer, "preparing"))
+    });
+
+    let closed = lead.call(&mut c, "team.close", json!({}));
+    assert!(closed.get("result").is_some(), "{closed}");
+    assert!(world.store().teams().unwrap()[0].closed);
+    std::fs::write(&hold, "").unwrap();
+    let answer = dispatching
+        .join()
+        .unwrap()
+        .expect("the dispatch is answered");
+    // The refusal of a call naming a closed team: its code is `not_a_member`, its words say
+    // the team is closed.
+    assert_eq!(refusal(&answer), "not_a_member", "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("is closed"),
+        "{answer}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&copies).is_err(),
+        "the closed team's copies are removed"
+    );
+    assert_eq!(world.holding(), []);
+    let (kind, _) = world.events(a).pop().unwrap();
+    assert_eq!(kind, "abandoned");
+}
+
 impl Caller {
     fn reclaim(&self, c: &mut Connection, assignment: u64) -> Value {
         self.call(c, "reclaim", json!({"assignment": assignment}))

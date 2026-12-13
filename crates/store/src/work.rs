@@ -753,8 +753,9 @@ impl Store {
         }
     }
 
-    /// What the waiting view needs of a team's open assignments, at most `limit`, and of its
-    /// holding leases.
+    /// What the waiting view needs of every open assignment of a team, however many, and of its
+    /// holding leases: the view names each non-final one (REQ-024), so it reads them all, from
+    /// the partial index of open assignments.
     ///
     /// # Errors
     ///
@@ -762,7 +763,6 @@ impl Store {
     pub fn work_waiting(
         &self,
         team: TeamId,
-        limit: u32,
     ) -> Result<(Vec<AssignmentFacts>, Vec<LeaseFacts>), StoreError> {
         let assignments = all(
             &self.conn,
@@ -778,8 +778,8 @@ impl Store {
                             WHERE c.assignment = a.id AND v.state IN ('queued', 'running'))
              FROM assignment a INDEXED BY assignment_open
                  LEFT JOIN participant p ON p.id = a.assignee
-             WHERE a.team = ?1 AND a.closed_at IS NULL ORDER BY a.id LIMIT ?2",
-            (sql(team.get())?, limit),
+             WHERE a.team = ?1 AND a.closed_at IS NULL ORDER BY a.id",
+            [sql(team.get())?],
             |row| {
                 let assignee = row
                     .get::<_, Option<i64>>(2)?

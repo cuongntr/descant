@@ -367,6 +367,20 @@ pub(crate) fn finish_dispatch(
     p: &Preparing,
     prepared: Result<Vec<String>, WorkRefusal>,
 ) -> Result<Served, StoreError> {
+    // The team closed while the copy was prepared: its closing released the lease and abandoned
+    // the assignment, and the copy, made perhaps after the closing's removal looked, goes now.
+    if let Some(team) = store
+        .teams()?
+        .into_iter()
+        .find(|t| t.id == p.team && t.closed)
+    {
+        let refusal = descant_domain::authorize::Refusal::TeamClosed(team.name);
+        let response = Response::refused(Some(p.id), (&refusal).into(), refusal.to_string());
+        return Ok(Served::DispatchClosed {
+            response,
+            team: p.team,
+        });
+    }
     let discarded = match prepared {
         Ok(discarded) => discarded,
         Err(refusal) => {

@@ -225,7 +225,7 @@ fn verify_passed(f: &mut Fixture, a: AssignmentId, read: &descant_domain::assign
     let t = assignment::verify(f.team(), &f.lead(), read, run).unwrap();
     f.write(a, lead, &t, None, None).unwrap();
     assert_eq!(f.store.pending_runs(f.team).unwrap().len(), 1);
-    assert!(f.store.work_waiting(f.team, 100).unwrap().0[0].verifying);
+    assert!(f.store.work_waiting(f.team).unwrap().0[0].verifying);
     f.store.start_run(run, "/state/verification/1.log").unwrap();
     assert_eq!(f.store.running_runs().unwrap()[0].id, run);
     let t = assignment::verified(read, lead, run, commit(1), Outcome::Passed);
@@ -295,11 +295,11 @@ fn a_whole_writable_lifecycle_is_written_with_its_events_leases_candidates_runs_
     let read = f.store.assignment(f.team, a).unwrap().unwrap();
     let asked = assignment::ask(f.team(), &Actor::from(f.peer(0)), &read, Body::new("?")).unwrap();
     f.write(a, peer, &asked, None, None).unwrap();
-    let (waiting, _) = f.store.work_waiting(f.team, 100).unwrap();
+    let (waiting, _) = f.store.work_waiting(f.team).unwrap();
     assert!(waiting[0].question_open);
     let answered = assignment::answer(f.team(), &f.lead(), &read, Body::new("!")).unwrap();
     f.write(a, lead, &answered, None, None).unwrap();
-    let (waiting, _) = f.store.work_waiting(f.team, 100).unwrap();
+    let (waiting, _) = f.store.work_waiting(f.team).unwrap();
     assert!(!waiting[0].question_open);
 
     // Hand back: candidate 1 with its path and ref.
@@ -680,23 +680,21 @@ fn ac_018_the_work_reads_stay_within_100_ms_over_a_long_history() {
     f.store
         .record_history(f.team, human, peer, 100_000)
         .unwrap();
+    // 250 open: more than a page, every one of which the waiting view names.
     f.store
-        .record_assignments(f.team, human, peer, 5_000, 25)
+        .record_assignments(f.team, human, peer, 5_000, 20)
         .unwrap();
     let started = Instant::now();
     let open = f
         .store
         .assignments(f.team, true, descant_store::ASSIGNMENT_PAGE)
         .unwrap();
-    let (waiting, leases) = f
-        .store
-        .work_waiting(f.team, descant_store::ASSIGNMENT_PAGE)
-        .unwrap();
+    let (waiting, leases) = f.store.work_waiting(f.team).unwrap();
     let held = f.store.holding_leases(f.team).unwrap();
     let pending = f.store.pending_runs(f.team).unwrap();
     let elapsed = started.elapsed();
     assert_eq!(open.len(), 200);
-    assert_eq!(waiting.len(), 200);
+    assert_eq!(waiting.len(), 250);
     assert_eq!((leases.len(), held.len(), pending.len()), (0, 0, 0));
     assert!(
         elapsed < Duration::from_millis(100),
@@ -722,10 +720,7 @@ fn a_conversation_only_team_has_no_repository_and_no_work() {
         .unwrap();
     assert_eq!(store.team_repository(team).unwrap(), None);
     assert_eq!(store.assignments(team, false, 10).unwrap().len(), 0);
-    assert_eq!(
-        store.work_waiting(team, 10).unwrap(),
-        (Vec::new(), Vec::new())
-    );
+    assert_eq!(store.work_waiting(team).unwrap(), (Vec::new(), Vec::new()));
     drop(store);
     let conn = Connection::open(&path).unwrap();
     for table in [

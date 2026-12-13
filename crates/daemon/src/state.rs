@@ -80,10 +80,18 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     let copies = Copies::new(state.clone());
     work::release_preparing(&mut store, &copies)?;
     // A daemon killed between a team's closing and the removal of its copies: finished here.
+    let running = store.running_workers()?;
     for team in store.teams()?.into_iter().filter(|t| t.closed) {
         let dir = state.copies().join(team.id.get().to_string());
         if std::fs::symlink_metadata(dir).is_ok() {
-            match copies.remove_team(team.id) {
+            // A worker still running after the reconciling above keeps its copy until a start
+            // finds it ended.
+            let kept: std::collections::HashSet<_> = running
+                .iter()
+                .filter(|w| w.team == team.id)
+                .map(|w| w.id)
+                .collect();
+            match copies.remove_team(team.id, &kept) {
                 Ok(()) => eprintln!(
                     "descant daemon: removed the copies of closed team {}",
                     team.id.get()

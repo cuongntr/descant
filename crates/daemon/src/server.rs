@@ -461,6 +461,10 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
             Response::result(id, &StopResult {})
         }
         Served::Prepare(preparing) => prepare_copy(preparing, shared).await,
+        Served::DispatchClosed { response, team } => {
+            remove_copies(team, shared).await;
+            response
+        }
         Served::HandBack(handing) => hand_back_copy(handing, shared).await,
         Served::Verify { response, team } => {
             shared.verifier.kick(team);
@@ -475,11 +479,32 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
     Reply::Now(response, after)
 }
 
-/// Removes the copies of `team`, just closed, off the async threads; a failure is the daemon's
-/// to report, and the next start tries again.
+/// Removes the copies of `team`, just closed, off the async threads, but for the copy of a
+/// worker the store still records as running, as after a failed stop; a failure is the
+/// daemon's to report, and the next start tries again.
 async fn remove_copies(team: descant_domain::ids::TeamId, shared: &Shared) {
+    let running = shared
+        .writer
+        .run(move |store| store.running_workers())
+        .await;
+    let kept: std::collections::HashSet<_> = match running {
+        Some(Ok(workers)) => workers
+            .into_iter()
+            .filter(|w| w.team == team)
+            .map(|w| w.id)
+            .collect(),
+        Some(Err(e)) => {
+            eprintln!(
+                "descant daemon: the copies of closed team {} are kept for the next start: \
+                 the state database: {e}",
+                team.get()
+            );
+            return;
+        }
+        None => return,
+    };
     let copies = Arc::clone(&shared.workers.copies);
-    let removed = tokio::task::spawn_blocking(move || copies.remove_team(team))
+    let removed = tokio::task::spawn_blocking(move || copies.remove_team(team, &kept))
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
     if let Err(e) = removed {
@@ -588,6 +613,10 @@ async fn prepare_copy(preparing: work::Preparing, shared: &Shared) -> Response {
             response
         }
         Some(Ok(Served::Answer(response))) => response,
+        Some(Ok(Served::DispatchClosed { response, team })) => {
+            remove_copies(team, shared).await;
+            response
+        }
         Some(Ok(_)) => unreachable!("a dispatch is answered, or answered and delivered"),
     }
 }
