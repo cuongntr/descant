@@ -717,7 +717,11 @@ fn record(root: &Path, ran: &Ran) -> String {
         }
         text.push_str("```\n");
     }
-    text
+    // The record names no one's home: paths under the repository are written from it.
+    match std::fs::canonicalize(root) {
+        Ok(full) => text.replace(&format!("{}/", full.display()), ""),
+        Err(_) => text,
+    }
 }
 
 /// Each feature's criteria, each with the targets that prove it and their result.
