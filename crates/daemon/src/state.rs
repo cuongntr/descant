@@ -201,10 +201,15 @@ pub(crate) fn write_private(path: &Path, text: &str) -> Result<(), DaemonError> 
         .mode(0o600)
         .open(&partial)
         .map_err(DaemonError::io(doing()))?;
-    file.write_all(text.as_bytes())
+    let written = file
+        .write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&partial, path))
-        .map_err(DaemonError::io(doing()))
+        .and_then(|()| fs::rename(&partial, path));
+    if written.is_err() {
+        // A card's or a credential's text is not left behind.
+        let _ = fs::remove_file(&partial);
+    }
+    written.map_err(DaemonError::io(doing()))
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {

@@ -50,6 +50,15 @@ pub struct Holder<'a> {
     pub role: &'a RoleName,
 }
 
+/// The score's name as the client gave it, which nothing else checks: on one line, at most 64
+/// characters, without a backtick, so it cannot pass for Descant's own text.
+fn one_line(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_control() || c == '`' { ' ' } else { c })
+        .take(64)
+        .collect()
+}
+
 /// Descant's team text for `holder` under `score`, with each role's description where the
 /// score gives one.
 #[must_use]
@@ -66,7 +75,7 @@ pub fn team_text(
         holder.participant.get(),
         holder.role,
         holder.team,
-        holder.score_name,
+        one_line(holder.score_name),
     );
     if let Some(mine) = descriptions.get(holder.role) {
         let _ = writeln!(text, "Your role: {mine}");
