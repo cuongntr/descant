@@ -606,10 +606,22 @@ fn real_a_council_of_three_agents_deliberates_without_any_work_rule() {
         journey.ok(&room, &["team", "close", "council"]),
     ];
     descants_words.extend(Tool::BASE.iter().map(|tool| tool.description().to_owned()));
+    // Whole words: the members' mail in `status` and `inbox` may say "please". The `start`
+    // tool names the isolation levels, `none` and `worktree`, as every view of a worker does
+    // (FEAT-004 AC-010), so `worktree` alone is not a work word.
     for words in &descants_words {
-        let words = words.to_lowercase();
-        for unsaid in ["assignment", "lease", "working copy", "worktree"] {
-            assert!(!words.contains(unsaid), "{unsaid:?} in {words}");
+        let words: Vec<String> = words
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for unsaid in [&["assignment"][..], &["lease"], &["working", "copy"]] {
+            assert!(
+                !words.windows(unsaid.len()).any(|w| w == unsaid),
+                "{unsaid:?} in {}",
+                words.join(" ")
+            );
         }
     }
     let made: Vec<String> = std::fs::read_dir(&room)
@@ -630,12 +642,25 @@ fn real_a_copied_score_with_a_reviewer_is_checked_fixed_and_run() {
     };
     let repo = journey.directory("repo", true);
     let shipped = include_str!("../../../scores/lead-peer.toml");
+    // The score's role cards are copied with it, as the person copies the score's directory.
+    let cards = repo.join("cards/lead-peer");
+    std::fs::create_dir_all(&cards).unwrap();
+    std::fs::write(
+        cards.join("lead.md"),
+        include_str!("../../../scores/cards/lead-peer/lead.md"),
+    )
+    .unwrap();
+    std::fs::write(
+        cards.join("peer.md"),
+        include_str!("../../../scores/cards/lead-peer/peer.md"),
+    )
+    .unwrap();
     let with_reviewer = |route: &str| {
-        shipped
+        let copied = shipped
             .replace(
-                "[roles.lead]\nmay_message = [\"peer\"]\nmay_start = [\"peer\"]",
+                "may_message = [\"peer\"]\nmay_start = [\"peer\"]",
                 &format!(
-                    "[roles.lead]\nmay_message = [\"peer\", \"{route}\"]\n\
+                    "may_message = [\"peer\", \"{route}\"]\n\
                      may_start = [\"peer\", \"reviewer\"]"
                 ),
             )
@@ -643,7 +668,12 @@ fn real_a_copied_score_with_a_reviewer_is_checked_fixed_and_run() {
                 "may_message = [\"lead\", \"peer\"]",
                 "may_message = [\"lead\", \"peer\", \"reviewer\"]",
             )
-            + "\n[roles.reviewer]\nmay_message = [\"lead\", \"peer\"]\npermissions = \"refuse\"\n"
+            + "\n[roles.reviewer]\nmay_message = [\"lead\", \"peer\"]\npermissions = \"refuse\"\n";
+        assert_ne!(
+            copied, shipped,
+            "the shipped lead-peer changed: the copy edits nothing"
+        );
+        copied
     };
     let score = repo.join("reviewed.toml");
     std::fs::write(&score, with_reviewer("reviewr")).unwrap();
