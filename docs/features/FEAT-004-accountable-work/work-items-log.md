@@ -379,7 +379,7 @@ ACCEPTANCE:
   dirty copy reset with discarded paths in its event — pass — a_copy_left_dirty_by_an_abandoned_writer_is_reset_at_the_next_dispatch; a_dispatch_removes_ignored_files_from_the_copy
   copy_unusable releases the lease — pass — a_copy_that_cannot_be_prepared_releases_the_lease (and copy_tampered); a_dispatch_whose_assignment_is_abandoned_during_its_preparation_is_refused (wrong_state, lease released, no notice)
   RISK-001 — pass — risk_001_a_dispatch_to_a_writer_in_a_turn_moves_its_copy_and_the_next_turn_gets_the_notice
-  AC-003 — pass — ac_003_a_daemon_killed_at_each_step_of_a_writable_dispatch_leaves_both_or_neither (store points take_lease, state, event, notice; kills after the lease, the copy, the dispatch; preparing leases released at the next start, stale index.lock removed); ac_003_a_daemon_killed_as_a_refused_preparation_releases_the_lease (points lease and released)
+  AC-003 — pass — ac_003_a_daemon_killed_at_each_step_of_a_writable_dispatch_leaves_both_or_neither (store points take_lease, state, event, notice; kills after the lease, the copy, the dispatch; preparing leases released at the next start, stale Git index files removed); ac_003_a_daemon_killed_as_a_refused_preparation_releases_the_lease (points lease and released)
   Claude Code writer's launch — pass — agents claude_code.rs a_writer_accepts_edits_and_its_git_commands_and_refuses_every_other_prompt
 OUTSIDE THE PACKAGE: none beyond the daemon's new copies module and test hooks (DESCANT_TEST_HOLD_PREPARE, crash points clone and released)
 DECISIONS: design gaps decided and written into design.md: branch descant/<team id>/<a>; a copy failing the security check at dispatch is refused copy_tampered; a change during step 2 releases the lease and refuses wrong_state; a worker whose copy cannot be made does not start, a copy counts as made only whole (marker after clone and checkout); paths discarded by a crashed step 2 are named in no event; cleanup of stale Git index files only for holders of released preparing leases
@@ -398,4 +398,35 @@ FINDINGS:
   4. take_lease concurrency — nit, WP-011
   round 2 nits: copies without a marker are remade (none exist before WP-008); a line wrap in design.md
 CAUSE: code-error (round 1)
+```
+
+```text
+ITEM: FEAT-004/WP-009
+RESULT: ready to accept
+COMMIT: 7b688d6 (ee900c7, 9246def, 7b688d6)
+TREE: 238c0c30fffc43b1c181bad8ec9a8474a0673c0f
+VERIFIED: full — cargo xtask verify on the branch — pass on 9246def's first version (tree 3f733fe0) and pass on 7b688d6 after the rebase onto 45f32f0; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  AC-004 refusals — pass — daemon work.rs ac_004_each_refusal_of_a_writable_handback_names_its_cause (copy_dirty naming ten of thirteen paths, wrong_branch detached and on another branch, not_head, not_descendant after a real rebase --onto, no_change for the base and the previous candidate, wrong_state after a handback)
+  AC-004 paths — pass — ac_004_ac_006_paths_are_gits_own_and_acceptance_changes_no_branch_index_or_tree (equal to git diff --name-only -z --no-renames; rename as both paths; deletion, space, non-ASCII); paths_that_are_not_utf8_and_read_alike_are_recorded_once
+  AC-006 — pass — same test (team repository and both writers' copies unchanged after accept; not_latest; record candidate, actor, verified false; lease released)
+  contested paths, override — pass — contested_paths_are_reported_and_acceptance_needs_an_override_with_a_reason
+  retried handback writes the same ref and one candidate; AC-003 for handback — pass — ac_003_a_daemon_killed_at_each_step_of_a_writable_handback_leaves_both_or_neither; ac_003_a_daemon_killed_at_each_step_of_an_acceptance_leaves_both_or_neither
+  RISK-003 — pass — risk_003_a_pruned_repository_keeps_what_a_handback_needs (branch deleted, reflogs expired, gc --prune=now)
+  real Claude Code writer commits and hands back — pass — real_claude_code.rs a_real_writer_commits_in_its_copy_and_hands_back, 3 of 3 with the neutral prompt after the dispatch notice's Git sentence (before it: 3 of 4, the failure a git -C refused by the writer's narrow permission)
+  CLI — pass — cli work.rs the_human_accepts_a_writers_candidate_by_its_number
+OUTSIDE THE PACKAGE: none
+DECISIONS: design gaps decided and written into design.md: a writable handback takes commit and no text, a read-only one text and no commit; an abbreviated commit is resolved in the copy, one naming nothing is not_head; copy_dirty names the first ten paths in Git's status order; other Git failures answer an internal fault and record nothing; non-UTF-8 paths recorded lossily, read-alike ones once; the handback answer carries the candidate number; decide takes candidate, override and reason, override without reason is invalid params; require_verification is enforced from WP-009, so until WP-010 such a role's acceptance needs an override; candidate on a read-only accept is not_latest; a writable dispatch's notice tells the writer to run plain git add and git commit from its directory (the permission boundary unchanged, no git -C)
+NOT DONE: lease_superseded on handback end to end (reclaim is WP-012)
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-009
+CHECK: PASS
+ROUND: 1
+BY: Claude Sonnet, independent subagent without the implementer's context
+TREE: 3f733fe0 (before the fixes); the two findings fixed in 7b688d6 with a test, verification rerun
+FINDINGS:
+  1. two non-UTF-8 paths collapse into one and fail the primary key — non-blocking, fixed (deduplicated, test)
+  2. candidate on a read-only accept refused not_latest unstated in design — nit, fixed
+CAUSE: none
 ```
