@@ -25,7 +25,16 @@ fn an_old_git_is_refused_naming_its_version() {
     let fake = dir.path().join("git");
     write(&fake, "#!/bin/sh\necho 'git version 2.31.8'\n");
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let err = Git::new(&fake).check_version().unwrap_err();
+    // Another test's thread may fork while the script is still open for writing, which makes
+    // it busy for a moment: ask again then.
+    let err = loop {
+        match Git::new(&fake).check_version().unwrap_err() {
+            Error::Io(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            err => break err,
+        }
+    };
     let Error::TooOld { found } = err else {
         panic!("{err:?}");
     };
