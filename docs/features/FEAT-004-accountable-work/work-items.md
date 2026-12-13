@@ -23,7 +23,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-007 | done | ec8a057 — full verification pass at tree d51330f95398 — check: PASS by Sonnet subagent |
 | WP-008 | done | 5b3426d — full verification pass at tree f158a4988f21 — check: PASS by Sonnet subagent, round 2 |
 | WP-009 | done | 7b688d6 — full verification pass at tree 238c0c30fffc — check: PASS by Sonnet subagent |
-| WP-010 | doing |  |
+| WP-010 | done | 324ea46 — full verification pass at tree 2fe440bc4816 — check: PASS by Sonnet subagent, round 2 |
 | WP-011 | todo |  |
 | WP-012 | todo |  |
 | WP-013 | todo |  |

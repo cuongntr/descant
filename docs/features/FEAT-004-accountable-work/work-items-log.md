@@ -430,3 +430,38 @@ FINDINGS:
   2. candidate on a read-only accept refused not_latest unstated in design — nit, fixed
 CAUSE: none
 ```
+
+```text
+ITEM: FEAT-004/WP-010
+RESULT: ready to accept
+COMMIT: 324ea46 (2c34b5d, b1a887a, fba1711, 324ea46)
+TREE: 2fe440bc4816e8015bc9a0ea535fd8fc38e1fd79
+VERIFIED: full — cargo xtask verify on the branch — on fba1711 all steps passed but the offline scenarios, where one existing worker test failed on a foreign systemd coredump helper read in the sweep (passed rerun alone and cargo xtask offline then passed: environment, follow-up below); on 324ea46 every step passed at the first run; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  AC-005 result with its commit — pass — daemon verification.rs ac_005_a_run_passes_or_fails_by_its_exit_and_its_result_is_shown_with_its_commit; cli work.rs the_human_verifies_a_candidate_and_reads_its_log
+  AC-005 untrustworthy — pass — ac_005_a_run_killed_at_its_timeout_or_over_the_log_cap_is_untrustworthy; signal in the AC-007 test
+  AC-005 definition at the base; undefined without or with a broken file — pass — ac_005_the_definition_is_read_at_the_base_and_a_missing_or_broken_one_is_undefined
+  AC-007 — pass — ac_007_acceptance_needs_a_passed_run_of_that_exact_commit_or_an_override
+  AC-017 for verification — pass — ac_017_a_run_cut_by_a_killed_daemon_is_untrustworthy_and_its_orphan_dies_first; a_daemon_that_stops_kills_its_run_and_keeps_the_queued_ones
+  AC-003 — pass — ac_003_a_daemon_killed_at_each_step_of_a_runs_record_leaves_both_or_neither
+  keep_ignored recorded — pass — keep_ignored_keeps_ignored_files_between_runs_and_is_recorded
+  one run per team in order — pass — a_teams_runs_go_one_at_a_time_in_order
+  tagged and swept like a worker — pass — supervisor supervise.rs a_verification_is_stopped_whole_and_its_orphans_are_found_by_their_tag
+  this repository's .descant/verification.toml — pass — cargo xtask verify, 45 minutes, keep_ignored true, parsed by a unit test
+OUTSIDE THE PACKAGE: descant team found prints the trust sentence of design Security for a team with work rules; a store fix keeps an assignment's closed_at when a later run's result arrives
+DECISIONS: design gaps decided and written into design.md: a definition's exact keys and types, anything else undefined with the reason; a run Descant could not carry out is untrustworthy with the reason; when the command's first process ends the rest of its group or tag is killed, output held open by an escaped process makes it untrustworthy; a daemon stopping normally kills its run (untrustworthy) and keeps the queued ones; the verification copy has its own queue; the sweep finds runs by tag alone; verify answers run id and commit, assignments lists runs with commits; verification.log is Human-only and the log never crosses the channel; a run that cannot be prepared is untrustworthy and the queue goes on, a store failure retries the team's queue after 30 seconds
+NOT DONE: the trust sentence in setup's text (with WP-011's setup wording, AC-010); runs at a team's close (WP-012); living docs at the feature's close
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-010
+CHECK: PASS
+ROUND: 2
+BY: Claude Sonnet, independent subagents without the implementer's context (a different model from the implementer's)
+TREE: round 1 on dab2d618 (SEND BACK), round 2 on 324ea46; verification reused; round 2 ran the supervisor tests 3 times and the verification tests twice
+FINDINGS:
+  1. a new supervisor test read its pid file before it was written (1 failure in 4) — blocking, fixed (written whole by mv), also in two daemon tests
+  2. take() marked a run running before reads that could fail — fixed
+  3. a store error stopped a team's queue — fixed (retry after 30 seconds)
+  round 2: no test of the retry path (reasoned); the same pid-file pattern in common/mod.rs version-hang fixture — follow-up
+CAUSE: code-error (round 1)
+```
