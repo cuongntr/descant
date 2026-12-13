@@ -627,3 +627,23 @@ RISK ACCEPTED: none
 ITEM: FEAT-004/WP-016
 CHECK: not run (risk integration; the real journeys are the check)
 ```
+
+```text
+ITEM: FEAT-004/WP-017
+RESULT: ready to accept
+COMMIT: c443578 (e2a98ec, dae6264, 7d2c18d, c443578)
+TREE: 0d13a93235f68a7f3a3a49a33c03de2dfae6a2cb
+VERIFIED: full — cargo xtask verify on c443578 — pass; the exit suite ran at e2a98ec with verify inside it passing; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  exit suite run and recorded — pass — docs/research/exit-suite-feat-004-2026-12-14.md: FEAT-003 all pass; FEAT-002 and FEAT-004 all pass but the criteria read through daemon/real_journeys (FEAT-002 AC-002, AC-022, AC-023; FEAT-004 AC-009, AC-015, AC-016), failed by two journey tests' own faults (a copied score edited text WP-018 moved; work words matched as substrings), fixed in dae6264 and passed on their first real run after (46.5 s, 61.0 s), recorded under "After the run"; the release's install on a clean ubuntu:24.04 container passed
+  AC-020 to AC-025 mapped — pass — xtask exit mapping
+  AC-019 with release v0.0.2's binary — pass — cargo xtask upgrade-check (also in exit): the v0.0.2 archive checked against its SHA-256 founded a team and sent a mail; this tree's binary showed the downgrade notice first, wrote the backup, migrated 5 to 7, and status showed the team and the pending mail; v0.0.2 refused the upgraded database and started from the backup
+  RISK-002 — not run — no macOS machine; the fallback is not taken without the owner
+OUTSIDE THE PACKAGE: Claude Code 2.1.346 added to TESTED (precedent e9f8dc9, every real Claude Code test passed on it); AGENTS.md and overview.md name cargo xtask upgrade-check; records show repository paths without the home path
+DECISIONS: a failed real-agent test runs again up to 3 times in the exit suite, every attempt recorded, a capacity or overload attempt never counted a pass; the release binary is the GitHub release download checked by its SHA-256; the record is named exit-suite-feat-004-<date>
+NOT DONE: RISK-002's macOS run (owner)
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-017
+CHECK: not run (risk integration; the exit suite is the check)
+```

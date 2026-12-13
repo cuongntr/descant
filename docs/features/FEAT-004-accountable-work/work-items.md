@@ -30,4 +30,4 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-014 | done | 587e14f — full verification pass at tree 600a30e3ac19 — check: PASS by Sonnet subagent; Codex real attended test at capacity, repeated in WP-017 |
 | WP-015 | done | c8e9a06 — full verification pass at tree b6200e5a081f — check: not required (risk none) |
 | WP-016 | done | deda764 — full verification pass at tree c1362042abdd — real journeys passed with each agent; check: not required |
-| WP-017 | doing |  |
+| WP-017 | done | c443578 — full verification pass at tree 0d13a93235f6; exit suite recorded in docs/research/exit-suite-feat-004-2026-12-14.md; RISK-002 macOS not run (owner) |
