@@ -343,6 +343,7 @@ impl Store {
              WHERE assignment = ?1 AND state = 'superseded' AND superseded_by IS NULL",
             (sql(assignment.get())?, sql(lease.get())?),
         )?;
+        crate::crash_point("take_lease");
         tx.commit()?;
         Ok(lease)
     }
@@ -521,6 +522,16 @@ impl Store {
         rows.into_iter()
             .map(|(team, id)| Ok((team, lease_by_id(&self.conn, id)?)))
             .collect()
+    }
+
+    /// The lease `id`, whatever its state.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when there is none, or for a row this binary cannot read;
+    /// [`StoreError::Database`].
+    pub fn lease(&self, id: LeaseId) -> Result<Lease, StoreError> {
+        lease_by_id(&self.conn, id)
     }
 
     /// The latest lease `holder` was given on `assignment`, whatever its state.

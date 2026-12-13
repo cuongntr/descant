@@ -117,6 +117,40 @@ pub fn launch(
     tools: &DescantTools<'_>,
     card_file: Option<&str>,
 ) -> Launch {
+    launch_as(model, permissions, tools, card_file, false)
+}
+
+/// The Git commands a writer refusing prompts runs without asking: enough to commit in its
+/// copy and look at what it did (FEAT-004 design, "A writer's launch").
+pub const WRITER_GIT: [&str; 5] = [
+    "Bash(git add:*)",
+    "Bash(git commit:*)",
+    "Bash(git status:*)",
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+];
+
+/// The command that starts a Claude Code worker of a writing role, in its copy: as [`launch`],
+/// and, when its role refuses prompts, edits accepted (`--permission-mode acceptEdits`) and
+/// [`WRITER_GIT`] allowed, so it commits without asking; any other prompt is still refused. A
+/// role that allows every prompt is launched as [`launch`] launches it.
+#[must_use]
+pub fn launch_writer(
+    model: Option<&str>,
+    permissions: Permissions,
+    tools: &DescantTools<'_>,
+    card_file: Option<&str>,
+) -> Launch {
+    launch_as(model, permissions, tools, card_file, true)
+}
+
+fn launch_as(
+    model: Option<&str>,
+    permissions: Permissions,
+    tools: &DescantTools<'_>,
+    card_file: Option<&str>,
+    writer: bool,
+) -> Launch {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -142,10 +176,20 @@ pub fn launch(
         "--allowedTools".to_owned(),
         format!("mcp__{TOOLS_SERVER}"),
     ]);
+    let commits_unasked = writer && permissions == Permissions::Refuse;
+    // Each its own argument after the server's: a rule holds a space.
+    if commits_unasked {
+        args.extend(WRITER_GIT.map(str::to_owned));
+    }
     args.extend(["--disallowedTools".to_owned(), SUB_AGENT_TOOLS.join(" ")]);
     match permissions {
         // What would prompt is denied at once, and the turn goes on.
-        Permissions::Refuse => args.extend(["--permission-prompts".into(), "none".into()]),
+        Permissions::Refuse => {
+            args.extend(["--permission-prompts".into(), "none".into()]);
+            if commits_unasked {
+                args.extend(["--permission-mode".into(), "acceptEdits".into()]);
+            }
+        }
         Permissions::Allow => {
             args.extend(["--permission-mode".into(), "bypassPermissions".into()]);
         }

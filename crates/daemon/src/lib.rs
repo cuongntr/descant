@@ -7,6 +7,7 @@
 mod agent;
 mod calls;
 mod config;
+mod copies;
 mod credential;
 mod delivery;
 mod server;

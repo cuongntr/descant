@@ -13,7 +13,7 @@ use descant_domain::authorize::{
 };
 use descant_domain::ids::{ClientId, MailId, ParticipantId, SessionId, TeamId};
 use descant_domain::mail::{Body, Label};
-use descant_domain::score::{Isolation, Permissions, RoleName};
+use descant_domain::score::{Isolation, Permissions, Right, RoleName};
 use descant_domain::team;
 use descant_domain::waiting::Attending;
 use descant_protocol::tools::Tool;
@@ -42,6 +42,8 @@ pub(crate) enum Served {
     Start { id: u64, plan: StartPlan },
     /// Stop this worker, then answer.
     Stop { id: u64, worker: ParticipantId },
+    /// Prepare the copy of a writable dispatch whose lease is taken, then finish it.
+    Prepare(work::Preparing),
     /// `health` of the daemon and its teams: answer it once the agents are added.
     Health(u64, Health),
     /// `status` of the teams: answer it once the running workers are added.
@@ -894,6 +896,12 @@ fn start_plan(
     let card = card_of(store, checked, membership, worker.id, &worker.role)?;
     // Chosen at each start from the role, as the score the team keeps gives it.
     let tools = Tool::list(&Tool::of_role(rules, &worker.role));
+    // A worker whose role may write starts in a copy of its own (D-011).
+    let writes = if rules.may(&worker.role, Right::Write) {
+        work::repository(store, worker.team)?
+    } else {
+        None
+    };
     Ok(Served::Start {
         id,
         plan: StartPlan {
@@ -902,6 +910,7 @@ fn start_plan(
             isolation,
             card,
             tools,
+            writes,
         },
     })
 }

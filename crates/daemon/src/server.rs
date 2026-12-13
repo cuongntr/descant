@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use descant_domain::assignment::WorkRefusal;
 use descant_domain::ids::SessionId;
 use descant_protocol::{
     Call, CloseResult, HelloResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response,
@@ -25,7 +26,7 @@ use crate::sessions::{self, Attended};
 use crate::state::Prepared;
 use crate::workers::Workers;
 use crate::writer::Writer;
-use crate::{DaemonError, calls, status, waking};
+use crate::{DaemonError, calls, crash_point, status, waking, work};
 
 /// The longest request line the daemon reads; a longer one closes the connection.
 const MAX_LINE: u64 = 1024 * 1024;
@@ -446,6 +447,7 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
             shared.workers.stop(worker).await;
             Response::result(id, &StopResult {})
         }
+        Served::Prepare(preparing) => prepare_copy(preparing, shared).await,
     };
     let after = if stop && matches!(response.outcome, Outcome::Result(_)) {
         After::StopDaemon
@@ -453,4 +455,42 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
         After::Continue
     };
     Reply::Now(response, after)
+}
+
+/// Steps 2 and 3 of a writable dispatch whose lease is taken (FEAT-004 design, "Writers' copies
+/// and leases"): its assignee's copy is prepared in that copy's queue, off the async threads,
+/// then the dispatch is finished, or refused with the lease released, on the writer's thread.
+async fn prepare_copy(preparing: work::Preparing, shared: &Shared) -> Response {
+    let id = preparing.id;
+    let copies = Arc::clone(&shared.workers.copies);
+    let (to, repository, branch, base) = (
+        preparing.to,
+        preparing.repository.clone(),
+        preparing.branch.clone(),
+        preparing.base.clone(),
+    );
+    let copy = copies.of(preparing.team(), to);
+    let prepared =
+        tokio::task::spawn_blocking(move || copies.prepare(to, &repository, &copy, &branch, &base))
+            .await
+            .unwrap_or_else(|e| Err(WorkRefusal::CopyUnusable(e.to_string())));
+    // A kill here leaves the lease preparing and the copy prepared: the next start releases
+    // the lease, and the next dispatch resets the copy.
+    crash_point("copy");
+    let finished = shared
+        .writer
+        .run(move |store| work::finish_dispatch(store, &preparing, prepared))
+        .await;
+    match finished {
+        None => calls::internal(id, "the daemon is stopping"),
+        Some(Err(e)) => calls::internal(id, &format!("the state database: {e}")),
+        Some(Ok(Served::Deliver(response, recipients))) => {
+            for recipient in recipients {
+                shared.workers.deliver(recipient);
+            }
+            response
+        }
+        Some(Ok(Served::Answer(response))) => response,
+        Some(Ok(_)) => unreachable!("a dispatch is answered, or answered and delivered"),
+    }
 }

@@ -2,7 +2,7 @@
 //! (FEAT-004/WP-006, WP-007): `descant team found` refuses a score with work rules outside a Git
 //! repository, and `descant assignment create|dispatch|answer|decide|abandon|list|show` and the
 //! work tools of `descant mcp` carry read-only assignments through their lifecycle, refused with
-//! the same codes.
+//! the same codes; a writable one is dispatched (WP-008).
 
 #![allow(clippy::too_many_lines)]
 
@@ -145,7 +145,8 @@ fn the_human_creates_dispatches_lists_and_shows_assignments_and_a_worker_uses_it
     let said = home.refused(&["assignment", "create", "--base", "nope", "x"]);
     assert!(said.contains("`nope` names no commit"), "{said}");
 
-    // A writable one is created with its scope, and its dispatch refused for now.
+    // A writable one is created with its scope, and dispatched to the peer, whose copy is put
+    // on its branch (FEAT-004/WP-008).
     assert_eq!(
         home.ok(&[
             "assignment",
@@ -157,11 +158,12 @@ fn the_human_creates_dispatches_lists_and_shows_assignments_and_a_worker_uses_it
         ]),
         format!("assignment 2, base {base}\n")
     );
-    let said = home.refused(&["assignment", "dispatch", "2", "--to", "peer"]);
-    assert!(
-        said.contains("work_not_allowed") && said.contains("not available yet"),
-        "{said}"
+    assert_eq!(
+        home.ok(&["assignment", "dispatch", "2", "--to", "peer"]),
+        format!("assignment 2 dispatched to participant {peer}, notice mail 2\n")
     );
+    let shown = home.ok(&["assignment", "show", "2"]);
+    assert!(shown.contains(r#""branch":"descant/1/2""#), "{shown}");
 
     // The peer's tools: it lists, and may neither create nor dispatch, with the CLI's codes.
     let mut tools = serve(&home, peer, ALL_TOOLS);
@@ -172,7 +174,7 @@ fn the_human_creates_dispatches_lists_and_shows_assignments_and_a_worker_uses_it
         .iter()
         .map(|a| a["state"].as_str().unwrap())
         .collect();
-    assert_eq!(states, ["created", "dispatched"], "{listed}");
+    assert_eq!(states, ["dispatched", "dispatched"], "{listed}");
     let shown = tools
         .call("assignments", &json!({"assignment": 1}))
         .unwrap();
@@ -208,7 +210,7 @@ fn the_human_creates_dispatches_lists_and_shows_assignments_and_a_worker_uses_it
         .unwrap();
     assert_eq!(
         dispatched,
-        json!({"assignment": 3, "to": peer, "notice": 2})
+        json!({"assignment": 3, "to": peer, "notice": 3})
     );
 
     // Each refusal is in the team's record, shown by `status`.

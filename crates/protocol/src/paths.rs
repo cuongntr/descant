@@ -233,6 +233,21 @@ impl StateDir {
         self.workers().join(format!("{participant}.card"))
     }
 
+    /// The working copies of writers (D-011): `copies/<team>/<participant>/`, each holding the
+    /// copy's Git directory `git` and its working tree `tree`.
+    #[must_use]
+    pub fn copies(&self) -> PathBuf {
+        self.root.join("copies")
+    }
+
+    /// The directory of the working copy of `participant` in `team`.
+    #[must_use]
+    pub fn copy(&self, team: u64, participant: u64) -> PathBuf {
+        self.copies()
+            .join(team.to_string())
+            .join(participant.to_string())
+    }
+
     /// Descant's extension for pi, written from the daemon's binary as it starts; pi workers
     /// load it.
     #[must_use]

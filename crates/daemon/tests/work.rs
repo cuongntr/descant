@@ -2,7 +2,9 @@
 //! only inside a Git repository; an assignment is created, dispatched to a stand-in worker, whose
 //! next turn gets its notice as mail, and listed with its history; refusals are in the team's
 //! record; the daemon killed at each step of create and dispatch leaves both the transition and
-//! its notice or neither; an alert about a held assignee also goes to its dispatcher.
+//! its notice or neither; an alert about a held assignee also goes to its dispatcher. Writers
+//! (WP-008) start in copies of their own, and a writable dispatch takes a lease and prepares the
+//! writer's copy, leaving the team's own repository as it was.
 
 #![allow(clippy::too_many_lines)]
 
@@ -445,33 +447,21 @@ fn ac_002_an_assignment_created_by_the_lead_of_slp_is_dispatched_to_a_peer_and_l
     );
 }
 
-/// A writable assignment is created with its scope, but not dispatched yet: a writable dispatch,
-/// with a copy and a lease, comes with FEAT-004/WP-008. A read-only one takes no scope, and a
-/// base Git does not resolve is refused.
+/// A writable assignment is created with its scope. A read-only one takes no scope, and a base
+/// Git does not resolve is refused.
 #[test]
-fn a_writable_assignment_is_created_and_its_dispatch_refused_for_now() {
+fn a_writable_assignment_is_created_with_its_scope() {
     let world = World::new();
-    plan_roles(&world.state, &[("peer", "completed")]);
     let daemon = Daemon::start(&world.state);
     let mut c = daemon.connect();
     assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
     let lead = human(&daemon);
-    let peer = lead.start(&mut c, "peer");
     let created = lead.call(
         &mut c,
         "create_assignment",
         json!({"outcome": "Fix it.", "base": "main", "writable": true, "scope": ["src/", "a.txt"]}),
     );
     assert_eq!(created["result"]["assignment"], 1, "{created}");
-    let answer = lead.dispatch(&mut c, 1, &peer.to_string());
-    assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
-    assert!(
-        answer["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not available yet"),
-        "{answer}"
-    );
     let listed = lead.call(&mut c, "assignments", json!({}));
     let a = &listed["result"]["assignments"][0];
     assert_eq!(
@@ -1296,7 +1286,20 @@ fn ac_001_a_workers_tools_are_chosen_from_its_role_and_a_conversation_only_team_
     assert_eq!(store.assignments(team, false, 10).unwrap(), Vec::new());
     assert_eq!(store.holding_leases(team).unwrap(), Vec::new());
     assert_eq!(store.copy_of(ParticipantId::new(talk_peer)).unwrap(), None);
-    assert!(!world.state.root().join("copies").exists());
+    assert!(!world.state.copy(team.get(), talk_peer).exists());
+    // The peer of `slp`, whose role writes, started in a copy of its own (D-011), and the lead,
+    // whose role does not, in the team's directory.
+    let tree = world.state.copy(slp_team(&store), peer_id).join("tree");
+    assert_eq!(
+        store.copy_of(ParticipantId::new(peer_id)).unwrap(),
+        Some(tree.display().to_string())
+    );
+    assert_eq!(common::started(&world.state, peer_id).unwrap().1, tree);
+    assert_eq!(store.copy_of(ParticipantId::new(lead_id)).unwrap(), None);
+    assert_eq!(
+        common::started(&world.state, lead_id).unwrap().1,
+        world.project
+    );
     // The repository has refs of the slp team, which created nothing, and none of the other.
     assert_eq!(git(&world.project, &["for-each-ref", "refs/descant/"]), "");
 }
@@ -1481,5 +1484,518 @@ fn ac_003_a_daemon_killed_at_each_step_of_the_read_only_transitions_leaves_both_
                 assert_eq!(mails(&world).len(), expected, "{at}");
             }
         }
+    }
+}
+
+// --- Writers' copies, leases and a writable dispatch (FEAT-004/WP-008). ---
+
+/// The id of the team named `crew`.
+fn slp_team(store: &Store) -> u64 {
+    store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "crew")
+        .unwrap()
+        .id
+        .get()
+}
+
+impl World {
+    /// The working tree of `worker`'s copy, in the one team.
+    fn tree(&self, worker: u64) -> PathBuf {
+        let team = self.store().teams().unwrap()[0].id.get();
+        self.state.copy(team, worker).join("tree")
+    }
+
+    /// The Git directory of `worker`'s copy, in the one team.
+    fn copy_git(&self, worker: u64) -> PathBuf {
+        let team = self.store().teams().unwrap()[0].id.get();
+        self.state.copy(team, worker).join("git")
+    }
+
+    /// The events of assignment `n`: each kind with its details.
+    fn events(&self, n: u64) -> Vec<(String, Value)> {
+        self.store()
+            .events(AssignmentId::new(n), 50)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.kind, serde_json::from_str(e.details.as_str()).unwrap()))
+            .collect()
+    }
+
+    /// The team's leases that hold their scope, as (assignment, holder, state).
+    fn holding(&self) -> Vec<(u64, u64, &'static str)> {
+        let store = self.store();
+        let team = store.teams().unwrap()[0].id;
+        store
+            .holding_leases(team)
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.assignment.get(), l.holder.get(), l.state.name()))
+            .collect()
+    }
+}
+
+impl Caller {
+    /// Creates a writable assignment of `scope` at `HEAD`; its number.
+    fn writable(&self, c: &mut Connection, scope: &[&str]) -> u64 {
+        let answer = self.call(
+            c,
+            "create_assignment",
+            json!({"outcome": "Change it.", "base": "HEAD", "writable": true, "scope": scope}),
+        );
+        answer["result"]["assignment"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{answer}"))
+    }
+}
+
+/// The branch `HEAD` is on in `tree`, or `HEAD` when detached.
+fn branch_of(tree: &Path) -> String {
+    git(tree, &["rev-parse", "--abbrev-ref", "HEAD"])
+}
+
+/// Everything of the team's repository Descant must leave as it was: its Git directory but for
+/// `objects/`, `refs/descant/` and `logs/refs/descant/`, and its working tree, each file by its
+/// content (design, "Contracts": the AC-006 and AC-008 comparison).
+fn repository_snapshot(project: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(root).unwrap().to_owned();
+            if [
+                ".git/objects",
+                ".git/refs/descant",
+                ".git/logs/refs/descant",
+            ]
+            .iter()
+            .any(|skip| relative.starts_with(skip))
+            {
+                continue;
+            }
+            let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                out.insert(relative, Vec::new());
+                walk(root, &path, out);
+            } else {
+                out.insert(relative, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(project, project, &mut out);
+    out
+}
+
+/// D-011 and AC-008 at isolation `none`: each writer starts in a copy of its own, at the
+/// repository's `HEAD`; a writable dispatch takes a live lease and puts the writer's copy on the
+/// assignment's branch at its base, its notice naming the branch; a second writable dispatch
+/// in the team is refused `writer_limit` while the first lease is live, and one to the busy
+/// writer `writer_busy`; a refused dispatch moves no copy; and the writer's commit in its copy,
+/// like everything else here, leaves the team's own Git directory and working tree as they
+/// were but for `objects/` and `refs/descant/`.
+#[test]
+fn ac_008_a_second_writable_dispatch_at_none_is_refused_and_the_teams_repository_is_unchanged() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed")]);
+    std::fs::write(world.project.join("wip.txt"), "the Human's own\n").unwrap();
+    let before = repository_snapshot(&world.project);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let first = lead.start(&mut c, "peer");
+    let second = lead.start(&mut c, "peer");
+    for writer in [first, second] {
+        let tree = world.tree(writer);
+        eventually("the worker started", || {
+            common::started(&world.state, writer).is_some()
+        });
+        assert_eq!(common::started(&world.state, writer).unwrap().1, tree);
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), world.head());
+        assert_eq!(branch_of(&tree), "HEAD", "detached");
+        assert_eq!(
+            std::fs::read_to_string(tree.join("a.txt")).unwrap(),
+            "one\n"
+        );
+        assert!(!tree.join("wip.txt").exists());
+    }
+    let team = world.store().teams().unwrap()[0].id.get();
+
+    let a = lead.writable(&mut c, &["src"]);
+    let dispatched = lead.dispatch(&mut c, a, &first.to_string());
+    let notice = dispatched["result"]["notice"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{dispatched}"));
+    let branch = format!("descant/{team}/{a}");
+    let tree = world.tree(first);
+    assert_eq!(branch_of(&tree), branch);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), world.head());
+    assert_eq!(world.holding(), [(a, first, "live")]);
+    let (kind, details) = world.events(a).pop().unwrap();
+    assert_eq!(
+        (kind.as_str(), details),
+        ("dispatched", json!({"to": first, "branch": branch}))
+    );
+    eventually("the notice acknowledged", || {
+        acknowledged(&world.mail(notice))
+    });
+    let batches = world.batches(first);
+    let given = &batches.last().unwrap()[0];
+    assert_eq!(given["kind"], "task");
+    assert!(
+        given["text"].as_str().unwrap().starts_with(&format!(
+            "Assignment {a} is dispatched to you: work on branch `{branch}` in your copy"
+        )),
+        "{given}"
+    );
+
+    // The other writer's copy has a change of its own, which no refused dispatch touches.
+    std::fs::write(world.tree(second).join("mine.txt"), "kept\n").unwrap();
+    let other = lead.writable(&mut c, &["docs"]);
+    let answer = lead.dispatch(&mut c, other, &second.to_string());
+    assert_eq!(refusal(&answer), "writer_limit", "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("isolation `none`"), "{answer}");
+    assert!(
+        message.contains(&format!("participant {first}")),
+        "{answer}"
+    );
+    let answer = lead.dispatch(&mut c, other, &first.to_string());
+    assert_eq!(refusal(&answer), "writer_busy", "{answer}");
+    assert_eq!(world.holding(), [(a, first, "live")]);
+    let untouched = world.tree(second);
+    assert_eq!(branch_of(&untouched), "HEAD");
+    assert_eq!(
+        std::fs::read_to_string(untouched.join("mine.txt")).unwrap(),
+        "kept\n"
+    );
+    assert_eq!(branch_of(&tree), branch);
+    assert_eq!(world.events(other).len(), 1, "created, nothing more");
+    let refusals = world.records(RecordKind::Refusal);
+    for code in ["writer_limit", "writer_busy"] {
+        let prefix = format!("{code}: dispatch: ");
+        assert!(
+            refusals.iter().any(|r| r.starts_with(&prefix)),
+            "{refusals:?}"
+        );
+    }
+
+    // The writer commits on its branch, in its copy.
+    std::fs::create_dir(tree.join("src")).unwrap();
+    std::fs::write(tree.join("src/new.rs"), "fn main() {}\n").unwrap();
+    git(&tree, &["add", "src/new.rs"]);
+    git(&tree, &["commit", "--quiet", "--message=work"]);
+    assert_ne!(git(&tree, &["rev-parse", "HEAD"]), world.head());
+    drop(c);
+    drop(daemon);
+    assert_eq!(repository_snapshot(&world.project), before);
+    assert_eq!(git(&world.project, &["rev-parse", "HEAD"]), world.head());
+    assert_eq!(
+        git(&world.project, &["for-each-ref", "--format=%(refname)"]),
+        format!("refs/descant/{team}/{a}/base\nrefs/descant/{team}/{other}/base\nrefs/heads/main")
+    );
+}
+
+/// A copy left dirty by a writer whose assignment was abandoned is Descant's: the next dispatch
+/// to it discards what is uncommitted, tracked and untracked, and names the discarded paths in
+/// its event; a writer restarted keeps its copy.
+#[test]
+fn a_copy_left_dirty_by_an_abandoned_writer_is_reset_at_the_next_dispatch() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peer = lead.start(&mut c, "peer");
+    let first = lead.writable(&mut c, &["."]);
+    assert!(lead.dispatch(&mut c, first, "peer").get("result").is_some());
+    let tree = world.tree(peer);
+    std::fs::write(tree.join("a.txt"), "changed\n").unwrap();
+    std::fs::create_dir(tree.join("new")).unwrap();
+    std::fs::write(tree.join("new/b.txt"), "new\n").unwrap();
+    let answer = lead.call(
+        &mut c,
+        "abandon",
+        json!({"assignment": first, "reason": "Not needed."}),
+    );
+    assert!(answer.get("result").is_some(), "{answer}");
+    assert_eq!(world.holding(), []);
+    // Restarted, the writer runs in the same copy, still dirty.
+    let answer = lead.call(&mut c, "stop", json!({"participant": peer}));
+    assert!(answer.get("result").is_some(), "{answer}");
+    lead.start_again(&mut c, peer);
+    assert_eq!(common::started(&world.state, peer).unwrap().1, tree);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("a.txt")).unwrap(),
+        "changed\n"
+    );
+
+    let next = lead.writable(&mut c, &["src"]);
+    assert!(lead.dispatch(&mut c, next, "peer").get("result").is_some());
+    let (kind, details) = world.events(next).pop().unwrap();
+    assert_eq!(kind, "dispatched");
+    assert_eq!(details["discarded"], json!(["a.txt", "new/b.txt"]));
+    assert_eq!(
+        std::fs::read_to_string(tree.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert!(!tree.join("new").exists());
+    assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+    let team = world.store().teams().unwrap()[0].id.get();
+    assert_eq!(branch_of(&tree), format!("descant/{team}/{next}"));
+    // The first dispatch found the copy clean: it discarded nothing.
+    let first_dispatch = world
+        .events(first)
+        .into_iter()
+        .find(|(kind, _)| kind == "dispatched")
+        .unwrap();
+    assert!(
+        first_dispatch.1.get("discarded").is_none(),
+        "{first_dispatch:?}"
+    );
+}
+
+/// A copy that cannot be prepared releases the lease, with an event naming the cause and no
+/// notice, and the dispatch is refused `copy_unusable`; one whose Git settings are not
+/// Descant's, `copy_tampered`, likewise. Once the cause is gone, the assignment is dispatched.
+#[test]
+fn a_copy_that_cannot_be_prepared_releases_the_lease() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peer = lead.start(&mut c, "peer");
+    let a = lead.writable(&mut c, &["src"]);
+    let guard = world.copy_git(peer).join("index.lock");
+    std::fs::write(&guard, "").unwrap();
+    let answer = lead.dispatch(&mut c, a, "peer");
+    assert_eq!(refusal(&answer), "copy_unusable", "{answer}");
+    assert_eq!(world.holding(), []);
+    let (kind, details) = world.events(a).pop().unwrap();
+    assert_eq!(kind, "lease_released");
+    assert!(
+        details["cause"]
+            .as_str()
+            .unwrap()
+            .contains("could not be prepared"),
+        "{details}"
+    );
+    let entry = world.store().events(AssignmentId::new(a), 10).unwrap();
+    assert_eq!(entry.last().unwrap().actor, None, "Descant released it");
+    std::fs::remove_file(&guard).unwrap();
+
+    let config = world.copy_git(peer).join("config");
+    let kept = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{kept}[alias]\n\tst = !touch planted\n")).unwrap();
+    let answer = lead.dispatch(&mut c, a, "peer");
+    assert_eq!(refusal(&answer), "copy_tampered", "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("alias.st"),
+        "{answer}"
+    );
+    assert_eq!(world.holding(), []);
+    std::fs::write(&config, kept).unwrap();
+
+    let answer = lead.dispatch(&mut c, a, "peer");
+    assert!(answer.get("result").is_some(), "{answer}");
+    let kinds: Vec<String> = world.events(a).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(
+        kinds,
+        ["created", "lease_released", "lease_released", "dispatched"]
+    );
+    assert_eq!(world.holding(), [(a, peer, "live")]);
+    // No notice but the dispatch's.
+    assert_eq!(mails(&world).len(), 1);
+    let refusals = world.records(RecordKind::Refusal);
+    for code in ["copy_unusable", "copy_tampered"] {
+        let prefix = format!("{code}: dispatch: ");
+        assert!(
+            refusals.iter().any(|r| r.starts_with(&prefix)),
+            "{refusals:?}"
+        );
+    }
+}
+
+/// RISK-001: a dispatch to a writer in a turn moves its copy, clean and with no lease, under it;
+/// the worker is not stopped, its turn goes on, and its next turn gets the notice naming the
+/// branch, on which it commits.
+#[test]
+fn risk_001_a_dispatch_to_a_writer_in_a_turn_moves_its_copy_and_the_next_turn_gets_the_notice() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed~held,completed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peer = lead.start(&mut c, "peer");
+    eventually("the worker started", || {
+        common::started(&world.state, peer).is_some()
+    });
+    let (pid, _, _) = common::started(&world.state, peer).unwrap();
+    let send = lead.call(
+        &mut c,
+        "send",
+        json!({"to": peer.to_string(), "client_id": "1", "body": "Look around."}),
+    );
+    assert!(send.get("result").is_some(), "{send}");
+    eventually("the turn open", || given(&world.state, peer).len() == 1);
+
+    let a = lead.writable(&mut c, &["src"]);
+    let dispatched = lead.dispatch(&mut c, a, "peer");
+    let notice = dispatched["result"]["notice"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{dispatched}"));
+    let team = world.store().teams().unwrap()[0].id.get();
+    let branch = format!("descant/{team}/{a}");
+    let tree = world.tree(peer);
+    assert_eq!(branch_of(&tree), branch, "moved during the turn");
+    // The turn is still open, the notice waiting for the next.
+    assert!(!acknowledged(&world.mail(notice)));
+    assert_eq!(given(&world.state, peer).len(), 1);
+    common::release(&world.state, peer, 0);
+    eventually("the notice acknowledged", || {
+        acknowledged(&world.mail(notice))
+    });
+    assert_eq!(
+        common::started(&world.state, peer).unwrap().0,
+        pid,
+        "not restarted"
+    );
+    let batches = world.batches(peer);
+    assert_eq!(batches.len(), 2);
+    let text = batches[1][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("work on branch `{branch}`")),
+        "{text}"
+    );
+    // It commits on its branch, from the base.
+    std::fs::write(tree.join("b.txt"), "two\n").unwrap();
+    git(&tree, &["add", "b.txt"]);
+    git(&tree, &["commit", "--quiet", "--message=work"]);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), world.head());
+    assert_eq!(branch_of(&tree), branch);
+}
+
+/// AC-003 for a writable dispatch: the daemon killed at each step of its two transactions, and
+/// between them, leaves after a restart either the dispatch with its live lease and its notice,
+/// or neither, with any preparing lease released by the start with an event, and the index
+/// guard a killed Git left in the copy removed; the dispatch then goes on once.
+#[test]
+fn ac_003_a_daemon_killed_at_each_step_of_a_writable_dispatch_leaves_both_or_neither() {
+    // (how the test asks for the crash, the step, whether the lease was taken, whether the
+    // dispatch stands)
+    let steps = [
+        ("DESCANT_TEST_CRASH_POINT", "take_lease", false, false),
+        ("DESCANT_CRASH_AFTER", "lease", true, false),
+        ("DESCANT_CRASH_AFTER", "copy", true, false),
+        ("DESCANT_TEST_CRASH_POINT", "state", true, false),
+        ("DESCANT_TEST_CRASH_POINT", "event", true, false),
+        ("DESCANT_TEST_CRASH_POINT", "notice", true, false),
+        ("DESCANT_CRASH_AFTER", "dispatch", true, true),
+    ];
+    for (variable, step, taken, stands) in steps {
+        let world = World::new();
+        plan_roles(&world.state, &[("peer", "completed")]);
+        let daemon = Daemon::start(&world.state);
+        let mut c = daemon.connect();
+        assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+        let lead = human(&daemon);
+        let peer = lead.start(&mut c, "peer");
+        let a = lead.writable(&mut c, &["src"]);
+        std::fs::write(world.tree(peer).join("left.txt"), "x\n").unwrap();
+        drop(c);
+        daemon.kill();
+
+        let daemon = Daemon::start_with(&world.state, &[(variable, step)]);
+        let mut c = daemon.connect();
+        lead.start_again(&mut c, peer);
+        let dispatch = json!({"assignment": a, "to": "peer"});
+        assert_eq!(lead.try_call(&mut c, "dispatch", dispatch), None, "{step}");
+        daemon.wait_crashed();
+        // A Git killed in the copy would leave its index guard.
+        let guard = world.copy_git(peer).join("index.lock");
+        if taken && !stands {
+            std::fs::write(&guard, "").unwrap();
+        }
+
+        let daemon = Daemon::start(&world.state);
+        let mut c = daemon.connect();
+        let kinds: Vec<String> = world.events(a).into_iter().map(|(k, _)| k).collect();
+        let leases = {
+            let store = world.store();
+            let team = store.teams().unwrap()[0].id;
+            store
+                .preparing_leases()
+                .unwrap()
+                .into_iter()
+                .chain(
+                    store
+                        .holding_leases(team)
+                        .unwrap()
+                        .into_iter()
+                        .map(|l| (team, l)),
+                )
+                .map(|(_, l)| (l.state.name(), l.holder.get()))
+                .collect::<Vec<_>>()
+        };
+        match (taken, stands) {
+            (false, _) => {
+                assert_eq!(kinds, ["created"], "{step}");
+                assert_eq!(leases, [], "{step}");
+                assert_eq!(mails(&world).len(), 0, "{step}");
+            }
+            (true, false) => {
+                assert_eq!(kinds, ["created", "lease_released"], "{step}");
+                let (_, details) = world.events(a).pop().unwrap();
+                assert_eq!(
+                    details["cause"], "the daemon stopped before the dispatch finished",
+                    "{step}"
+                );
+                assert_eq!(leases, [], "{step}");
+                assert_eq!(mails(&world).len(), 0, "{step}");
+                assert!(!guard.exists(), "{step}: the guard removed at start");
+            }
+            (true, true) => {
+                assert_eq!(kinds, ["created", "dispatched"], "{step}");
+                assert_eq!(leases, [("live", peer)], "{step}");
+                assert_eq!(mails(&world).len(), 1, "{step}");
+            }
+        }
+        // Whatever was left, the assignment goes on to be dispatched once, the copy reset.
+        lead.start_again(&mut c, peer);
+        if !stands {
+            let answer = lead.dispatch(&mut c, a, "peer");
+            assert!(answer.get("result").is_some(), "{step}: {answer}");
+        }
+        assert_eq!(mails(&world).len(), 1, "{step}");
+        eventually("the notice acknowledged", || acknowledged(&world.mail(1)));
+        assert_eq!(world.holding(), [(a, peer, "live")], "{step}");
+        let tree = world.tree(peer);
+        let team = world.store().teams().unwrap()[0].id.get();
+        assert_eq!(branch_of(&tree), format!("descant/{team}/{a}"), "{step}");
+        assert!(!tree.join("left.txt").exists(), "{step}");
+        let (_, details) = world
+            .events(a)
+            .into_iter()
+            .rfind(|(k, _)| k == "dispatched")
+            .unwrap();
+        // A copy the crashed dispatch prepared was reset then, and the dispatch that stands
+        // names what its own preparation discarded.
+        let reset_before = taken && !matches!(step, "lease" | "dispatch");
+        let discarded = if reset_before {
+            Value::Null
+        } else {
+            json!(["left.txt"])
+        };
+        assert_eq!(details["discarded"], discarded, "{step}");
+        drop(c);
     }
 }

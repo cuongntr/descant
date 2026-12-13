@@ -29,11 +29,13 @@ use descant_domain::ids::{AgentTurnId, ParticipantId, TeamId, TurnId};
 use descant_domain::score::{Isolation, Permissions};
 use descant_domain::turn::{AbandonCause, Failure, FailureText};
 use descant_protocol::StateDir;
+use descant_repo::Repository;
 use descant_store::{Process, RecordKind, Store, StoreError, Worker};
 use descant_supervisor::{Identity, Recorded, SweepError};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::copies::Copies;
 use crate::delivery::{self, Settled, Words};
 use crate::writer::Writer;
 use crate::{agent, config, crash_point, credential, state};
@@ -63,6 +65,9 @@ pub(crate) struct StartPlan {
     /// Descant's tools it lists, chosen from its role, their names joined by commas
     /// (FEAT-004 design, "Tools and commands").
     pub(crate) tools: String,
+    /// The team's repository, for a worker whose role may write in a team with work rules: it
+    /// starts in a copy of its own, made from it at its first start (D-011).
+    pub(crate) writes: Option<Repository>,
 }
 
 /// What a worker's task is asked to do.
@@ -193,6 +198,8 @@ pub(crate) struct Workers {
     /// protocol the client checks, where the running binary's own path would name a deleted
     /// file.
     descant: Result<std::path::PathBuf, String>,
+    /// Writers' copies, and the queue of Git calls on each.
+    pub(crate) copies: Arc<Copies>,
 }
 
 /// A worker that started, and the warning its start gave, if any.
@@ -431,6 +438,7 @@ impl Workers {
             writer,
             attended,
             scope: scope(&state),
+            copies: Arc::new(Copies::new(state.clone())),
             state,
             lifecycles: Mutex::new(Lifecycles::default()),
             sub_agents: Mutex::new(SubAgents::default()),
@@ -681,6 +689,35 @@ impl Workers {
         Ok(())
     }
 
+    /// The working tree of `worker`'s copy, made from `repository` at its first start and
+    /// recorded; kept across its restarts.
+    async fn writers_copy(
+        &self,
+        worker: &Worker,
+        repository: &Repository,
+    ) -> Result<String, String> {
+        let (id, team) = (worker.id, worker.team);
+        let copy = self.copies.of(team, id);
+        let tree = copy
+            .tree()
+            .to_str()
+            .ok_or("the copy's path is not UTF-8, which Descant does not record")?
+            .to_owned();
+        let copies = Arc::clone(&self.copies);
+        let repository = repository.clone();
+        tokio::task::spawn_blocking(move || copies.make(id, &repository, &copy))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("its working copy could not be made: {e}"))?;
+        let recorded = tree.clone();
+        self.writer
+            .run(move |store| store.set_copy(id, &recorded))
+            .await
+            .ok_or("the daemon is stopping")?
+            .map_err(|e| e.to_string())?;
+        Ok(tree)
+    }
+
     /// Kills what is left of an earlier run of the worker, checks the agent's version, gives
     /// the worker a new credential, starts its process and records it.
     async fn launch(&self, plan: &StartPlan) -> Result<Launched, String> {
@@ -705,6 +742,10 @@ impl Workers {
         // The program is the file whose version was just asked for.
         let descant = self.descant.as_deref().map_err(Clone::clone)?;
         let paths = ToolPaths::new(&self.state, descant, &path, &card_file, &plan.tools)?;
+        let directory = match &plan.writes {
+            Some(repository) => self.writers_copy(worker, repository).await?,
+            None => worker.directory.clone(),
+        };
         let Spoken {
             args,
             env,
@@ -715,8 +756,9 @@ impl Workers {
             choice.model.as_deref(),
             plan.permissions,
             paths,
-            &worker.directory,
+            &directory,
             &plan.card,
+            plan.writes.is_some(),
         )?;
         // Written for every agent, read by Claude Code's and pi's launch; Codex gets it on its
         // input. Private, as the credential is: the score's prompts may be the team's own.
@@ -730,20 +772,14 @@ impl Workers {
         command
             .args(&args)
             .envs(env)
-            .current_dir(&worker.directory)
+            .current_dir(&directory)
             .stderr(Stdio::null());
         let tag = tag(&self.scope, id);
         let mut process =
             tokio::task::spawn_blocking(move || descant_supervisor::start(command, &tag))
                 .await
                 .map_err(|e| e.to_string())?
-                .map_err(|e| {
-                    format!(
-                        "starting `{}` in {}: {e}",
-                        program.display(),
-                        worker.directory
-                    )
-                })?;
+                .map_err(|e| format!("starting `{}` in {}: {e}", program.display(), directory))?;
 
         let Identity { pid, start, boot } = process.recorded().leader;
         let team = worker.team;
@@ -801,11 +837,22 @@ fn speak(
     paths: ToolPaths,
     directory: &str,
     card: &str,
+    writes: bool,
 ) -> Result<Spoken, String> {
+    let card_file = Some(paths.card_file.as_str());
     Ok(match agent {
+        // A writer commits in its copy without asking (FEAT-004 design, "A writer's launch").
+        Agent::ClaudeCode if writes => Spoken {
+            args: claude_code::launch_writer(model, permissions, &paths.tools(), card_file).args,
+            env: Vec::new(),
+            driver: Driver::ClaudeCode {
+                written: 0,
+                session: false,
+            },
+            first: None,
+        },
         Agent::ClaudeCode => Spoken {
-            args: claude_code::launch(model, permissions, &paths.tools(), Some(&paths.card_file))
-                .args,
+            args: claude_code::launch(model, permissions, &paths.tools(), card_file).args,
             env: Vec::new(),
             driver: Driver::ClaudeCode {
                 written: 0,

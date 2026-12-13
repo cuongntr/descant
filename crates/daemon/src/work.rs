@@ -5,18 +5,20 @@
 //! Each is decided in `domain::assignment` against the team's score and members (INV-003), and
 //! each transition is written with its notices in one store transaction; a refusal is appended
 //! to the team's record before the reply, as any refusal within a team is. Git is reached only
-//! through `repo`, in the team's repository the team was founded in.
+//! through `repo`, in the team's repository the team was founded in, and in writers' copies
+//! (`copies`): a writable dispatch is two transactions with its copy's preparation between them,
+//! off the writer's thread (design, "Writers' copies and leases").
 
 use std::path::Path;
 
 use descant_domain::assignment::{
-    self, AcceptFacts, Act, Actor, Assignment, CommitId, Decision, Handback, Reason, Scope, State,
-    Transition, Work, WorkRefusal,
+    self, AcceptFacts, Act, Actor, Assignment, CommitId, Decision, Event, Handback, LeaseState,
+    Reason, Scope, State, Transition, Work, WorkRefusal,
 };
 use descant_domain::authorize::{Member, Membership};
-use descant_domain::ids::{AssignmentId, ParticipantId, TeamId};
+use descant_domain::ids::{AssignmentId, EventId, LeaseId, ParticipantId, TeamId};
 use descant_domain::mail::Body;
-use descant_domain::score::{Right, Score};
+use descant_domain::score::{Isolation, Right, Score};
 use descant_protocol::{
     AbandonArgs, AssignmentCreated, AssignmentEvent, AssignmentStatus, AssignmentText, Assignments,
     AssignmentsArgs, Call, CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs,
@@ -28,6 +30,7 @@ use descant_store::{
 };
 
 use crate::calls::{Served, internal};
+use crate::copies::Copies;
 use crate::crash_point;
 
 /// The most events an assignment's history gives.
@@ -70,21 +73,36 @@ impl WorkCall<'_> {
 
     /// Appends `refusal` to the team's record, then answers it.
     fn refuse(&self, store: &mut Store, refusal: &WorkRefusal) -> Result<Served, StoreError> {
-        let code = descant_protocol::Refusal::from(refusal);
-        // The refusal's words name acts, states, ids and paths, never a text of the caller's.
-        let detail = format!("{}: {}: {refusal}", code.code(), self.call.method());
-        store.append_record(
+        refuse_as(
+            store,
+            self.id,
             self.membership.team,
-            Some(self.membership.participant),
-            RecordKind::Refusal,
-            &detail,
-        )?;
-        Ok(Served::Answer(Response::refused(
-            Some(self.id),
-            code,
-            refusal.to_string(),
-        )))
+            self.membership.participant,
+            self.call.method(),
+            refusal,
+        )
     }
+}
+
+/// Appends `refusal` of call `id`, `method`, by `caller` in `team`, to the team's record, then
+/// answers it.
+fn refuse_as(
+    store: &mut Store,
+    id: u64,
+    team: TeamId,
+    caller: ParticipantId,
+    method: &str,
+    refusal: &WorkRefusal,
+) -> Result<Served, StoreError> {
+    let code = descant_protocol::Refusal::from(refusal);
+    // The refusal's words name acts, states, ids and paths, never a text of the caller's.
+    let detail = format!("{}: {method}: {refusal}", code.code());
+    store.append_record(team, Some(caller), RecordKind::Refusal, &detail)?;
+    Ok(Served::Answer(Response::refused(
+        Some(id),
+        code,
+        refusal.to_string(),
+    )))
 }
 
 /// The ref that keeps assignment `a`'s base reachable in the team's repository.
@@ -93,7 +111,7 @@ fn base_ref(team: TeamId, a: AssignmentId) -> String {
 }
 
 /// The team's repository, as it was recorded when the team was founded.
-fn repository(store: &Store, team: TeamId) -> Result<Option<Repository>, StoreError> {
+pub(crate) fn repository(store: &Store, team: TeamId) -> Result<Option<Repository>, StoreError> {
     Ok(store
         .team_repository(team)?
         .and_then(|(top, git_dir)| Repository::new(top, git_dir).ok()))
@@ -225,21 +243,11 @@ pub(crate) fn dispatch(
         Ok(transition) => transition,
         Err(refusal) => return work.refuse(store, &refusal),
     };
-    if let Work::Writable(_) = a.work {
-        // A writable dispatch takes a lease and prepares a copy (FEAT-004/WP-008).
-        let refusal = WorkRefusal::WorkNotAllowed {
-            act: Act::Dispatch,
-            why: "a writable assignment is not dispatched in this version of Descant: a \
-                  writable dispatch, with a copy and a lease, is not available yet; dispatch a \
-                  read-only one"
-                .into(),
-        };
-        return work.refuse(store, &refusal);
-    }
+    let repository = repository(store, team)?;
     // A dispatched assignment's base must stay reachable (RISK-003): without its ref, no
     // dispatch.
-    if let Some(repository) = repository(store, team)?
-        && let Err(e) = keep_base(&repository, team, a.id, &a.base)
+    if let Some(repository) = &repository
+        && let Err(e) = keep_base(repository, team, a.id, &a.base)
     {
         return Ok(Served::Answer(Response::fault(
             Some(work.id),
@@ -249,6 +257,12 @@ pub(crate) fn dispatch(
                 a.id.get()
             ),
         )));
+    }
+    if let Work::Writable(_) = a.work {
+        let Some(repository) = repository else {
+            return work.refuse(store, &WorkRefusal::NotARepository);
+        };
+        return take_lease(store, work, &a, assignee, transition, repository);
     }
     let event = store.write_transition(&Write {
         team,
@@ -264,11 +278,154 @@ pub(crate) fn dispatch(
     // A kill here leaves the dispatch and its notice, written together: a caller that asks
     // again is refused `wrong_state`, and `assignments` shows it dispatched.
     crash_point("dispatch");
+    dispatched(store, work.id, a.id, to, event)
+}
+
+/// A writable dispatch whose lease is taken, preparing: its copy is prepared next, outside the
+/// writer's thread, in that copy's queue, and the dispatch is then finished by
+/// [`finish_dispatch`] (FEAT-004 design, "Writers' copies and leases", step 2).
+#[derive(Debug)]
+pub(crate) struct Preparing {
+    /// The call's id.
+    pub(crate) id: u64,
+    team: TeamId,
+    /// The dispatcher.
+    caller: ParticipantId,
+    method: &'static str,
+    assignment: AssignmentId,
+    /// The assignee, whose copy is prepared.
+    pub(crate) to: ParticipantId,
+    transition: Transition,
+    lease: LeaseId,
+    pub(crate) repository: Repository,
+    /// The branch the copy is put on.
+    pub(crate) branch: String,
+    /// The assignment's base, where the branch starts.
+    pub(crate) base: descant_repo::CommitId,
+}
+
+impl Preparing {
+    /// The team of the assignment.
+    pub(crate) fn team(&self) -> TeamId {
+        self.team
+    }
+}
+
+/// Step 1 of a writable dispatch: takes the lease as preparing, in a transaction that writes
+/// nothing else, or refuses with nothing changed outside the store.
+fn take_lease(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    a: &Assignment,
+    assignee: &Member,
+    transition: Transition,
+    repository: Repository,
+) -> Result<Served, StoreError> {
+    let team = work.membership.team;
+    let Some(base) = descant_repo::CommitId::parse(a.base.as_str()) else {
+        return Ok(Served::Answer(internal(
+            work.id,
+            "the assignment's base is not a commit id Git takes",
+        )));
+    };
+    let level = work
+        .score
+        .role(&assignee.role)
+        .map_or(Isolation::None, |role| role.isolation);
+    let lease = match store.take_lease(team, a.id, assignee.id, level, work.score.max_writers()) {
+        Ok(lease) => lease,
+        Err(StoreError::Work(refusal)) => return work.refuse(store, &refusal),
+        Err(e) => return Err(e),
+    };
+    // A kill here leaves the lease preparing, and the copy as it was: the next start releases
+    // the lease.
+    crash_point("lease");
+    Ok(Served::Prepare(Preparing {
+        id: work.id,
+        team,
+        caller: work.membership.participant,
+        method: work.call.method(),
+        assignment: a.id,
+        to: assignee.id,
+        transition,
+        lease,
+        repository,
+        branch: assignment::branch(&team.get().to_string(), a.id),
+        base,
+    }))
+}
+
+/// Step 3 of a writable dispatch, once its copy was `prepared` (with the paths discarded from
+/// it) or not: makes the lease live and the assignment dispatched with its notice, in one
+/// transaction that checks the lease is still preparing; or releases the lease with an event
+/// naming the cause and refuses the dispatch.
+pub(crate) fn finish_dispatch(
+    store: &mut Store,
+    p: &Preparing,
+    prepared: Result<Vec<String>, WorkRefusal>,
+) -> Result<Served, StoreError> {
+    let discarded = match prepared {
+        Ok(discarded) => discarded,
+        Err(refusal) => {
+            release(store, p.team, p.assignment, p.lease, &refusal.to_string())?;
+            // A kill here leaves the lease released: the dispatch was refused.
+            crash_point("released");
+            return refuse_as(store, p.id, p.team, p.caller, p.method, &refusal);
+        }
+    };
+    let mut transition = p.transition.clone();
+    transition.event = Event::Dispatched {
+        to: p.to,
+        branch: Some(p.branch.clone()),
+        discarded,
+    };
+    let written = store.write_transition(&Write {
+        team: p.team,
+        assignment: p.assignment,
+        actor: Some(p.caller),
+        sender: None,
+        read: State::Created,
+        transition: &transition,
+        lease: Some(p.lease),
+        reference: None,
+        run_end: None,
+    });
+    let event = match written {
+        Ok(event) => event,
+        // The assignment moved while its copy was prepared, as when it was abandoned: the
+        // lease, if still preparing, is released, and the dispatch refused for its state.
+        Err(StoreError::Stale(_)) => {
+            let cause = "the assignment changed while its copy was prepared";
+            release(store, p.team, p.assignment, p.lease, cause)?;
+            let state = store
+                .assignment(p.team, p.assignment)?
+                .map_or(State::Abandoned, |a| a.state);
+            let refusal = WorkRefusal::WrongState {
+                act: Act::Dispatch,
+                state,
+            };
+            return refuse_as(store, p.id, p.team, p.caller, p.method, &refusal);
+        }
+        Err(e) => return Err(e),
+    };
+    // A kill here leaves the dispatch, its live lease and its notice, written together.
+    crash_point("dispatch");
+    dispatched(store, p.id, p.assignment, p.to, event)
+}
+
+/// The answer to a dispatch written as `event`: its notice, offered to `to`.
+fn dispatched(
+    store: &Store,
+    id: u64,
+    a: AssignmentId,
+    to: ParticipantId,
+    event: EventId,
+) -> Result<Served, StoreError> {
     let notice = store.notice_of(event, to)?;
     let response = Response::result(
-        work.id,
+        id,
         &Dispatched {
-            assignment: a.id.get(),
+            assignment: a.get(),
             to: to.get(),
             notice: notice.map(descant_domain::ids::MailId::get),
         },
@@ -277,6 +434,64 @@ pub(crate) fn dispatch(
         Some(_) => Served::Deliver(response, vec![to]),
         None => Served::Answer(response),
     })
+}
+
+/// Releases `lease` of assignment `a`, Descant acting, with an event naming `cause` and no
+/// notice, if it is still preparing; otherwise nothing.
+pub(crate) fn release(
+    store: &mut Store,
+    team: TeamId,
+    a: AssignmentId,
+    lease: LeaseId,
+    cause: &str,
+) -> Result<(), StoreError> {
+    if store.lease(lease)?.state != LeaseState::Preparing {
+        return Ok(());
+    }
+    let Some(read) = store.assignment(team, a)? else {
+        return Ok(());
+    };
+    let transition = assignment::lease_released(&read, lease, cause.to_owned());
+    store.write_transition(&Write {
+        team,
+        assignment: a,
+        actor: None,
+        sender: None,
+        read: read.state,
+        transition: &transition,
+        lease: None,
+        reference: None,
+        run_end: None,
+    })?;
+    Ok(())
+}
+
+/// At daemon start: every preparing lease is released, the dispatch that took it never having
+/// finished; each holder's copy, whose worker does not run yet, loses the index guard a killed
+/// Git may have left (design, "Writers' copies and leases").
+pub(crate) fn release_preparing(store: &mut Store, copies: &Copies) -> Result<(), StoreError> {
+    for (team, lease) in store.preparing_leases()? {
+        release(
+            store,
+            team,
+            lease.assignment,
+            lease.id,
+            "the daemon stopped before the dispatch finished",
+        )?;
+        eprintln!(
+            "descant daemon: released lease {} of assignment {}, whose dispatch the daemon's \
+             stop interrupted",
+            lease.id.get(),
+            lease.assignment.get()
+        );
+        let running = store
+            .worker(lease.holder)?
+            .is_some_and(|w| w.process.is_some());
+        if !running {
+            copies.remove_stale_guard(team, lease.holder);
+        }
+    }
+    Ok(())
 }
 
 /// Why a writable assignment's act is refused in this version: its handback of a commit, and the

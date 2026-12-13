@@ -10,7 +10,8 @@ use descant_protocol::StateDir;
 use descant_store::{Schema, Store, Upgrade};
 
 use crate::DaemonError;
-use crate::{credential, workers};
+use crate::copies::Copies;
+use crate::{credential, work, workers};
 
 /// What [`prepare`] leaves the server: the lock it must hold while it runs, the store, and the
 /// hash of the Human's credential.
@@ -73,6 +74,7 @@ pub(crate) fn prepare(state: &StateDir) -> Result<Prepared, DaemonError> {
     // This binary's own, whatever an earlier one wrote.
     write_private(&extension, descant_agents::pi::EXTENSION)?;
     workers::reconcile(&mut store, state)?;
+    work::release_preparing(&mut store, &Copies::new(state.clone()))?;
     Ok(Prepared { lock, store, human })
 }
 

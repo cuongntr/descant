@@ -399,6 +399,48 @@ fn the_launch_keeps_the_humans_configuration_out_and_sets_the_permission_behavio
     assert!(!default_model.args.iter().any(|a| a == "--model"));
 }
 
+/// FEAT-004/WP-008, the writer's launch: a writer refusing prompts accepts edits and runs the
+/// five Git commands it commits with, each its own argument after Descant's server, and every
+/// other prompt is still refused; a writer allowing every prompt is launched as any worker is.
+#[test]
+fn a_writer_accepts_edits_and_its_git_commands_and_refuses_every_other_prompt() {
+    let has = |args: &[String], pair: [&str; 2]| args.windows(2).any(|w| w == pair);
+    let card = Some("/state/workers/2.card");
+    let writer = claude_code::launch_writer(Some("haiku"), Permissions::Refuse, &TOOLS, card).args;
+    let worker = claude_code::launch(Some("haiku"), Permissions::Refuse, &TOOLS, card).args;
+    let at = writer.iter().position(|a| a == "--allowedTools").unwrap();
+    assert_eq!(
+        writer[at + 1..at + 7],
+        [
+            "mcp__descant",
+            "Bash(git add:*)",
+            "Bash(git commit:*)",
+            "Bash(git status:*)",
+            "Bash(git diff:*)",
+            "Bash(git log:*)",
+        ]
+    );
+    assert_eq!(writer[at + 7], "--disallowedTools");
+    assert!(has(&writer, ["--permission-mode", "acceptEdits"]));
+    assert!(has(&writer, ["--permission-prompts", "none"]));
+    assert!(!writer.iter().any(|a| a == "bypassPermissions"));
+    // Nothing else differs from a worker's launch.
+    let mut rest: Vec<&String> = writer
+        .iter()
+        .filter(|a| !a.starts_with("Bash(git ") && *a != "acceptEdits")
+        .filter(|a| *a != "--permission-mode")
+        .collect();
+    rest.sort();
+    let mut theirs: Vec<&String> = worker.iter().collect();
+    theirs.sort();
+    assert_eq!(rest, theirs);
+    // A writer allowed every prompt: as any worker.
+    assert_eq!(
+        claude_code::launch_writer(Some("haiku"), Permissions::Allow, &TOOLS, card).args,
+        claude_code::launch(Some("haiku"), Permissions::Allow, &TOOLS, card).args
+    );
+}
+
 #[test]
 fn a_batch_is_one_user_message_on_one_line() {
     let lead = RoleName::new("lead").unwrap();
