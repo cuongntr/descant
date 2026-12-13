@@ -335,3 +335,33 @@ FINDINGS:
   round 2: two nits left (see RISK ACCEPTED)
 CAUSE: code-error (round 1)
 ```
+
+```text
+ITEM: FEAT-004/WP-007
+RESULT: ready to accept
+COMMIT: ec8a057 (2e227ba, ec8a057; design text in 83b7097)
+TREE: 6f5ffb2460ddf7cdf8b3520ebb9548eac0a8c918 (code tree d51330f9 verified; the last commit changes design.md only)
+VERIFIED: full — cargo xtask verify on ec8a057 — pass (fmt, clippy pedantic, every test, pi build and its 18 tests, dependency direction, offline scenarios); merged to main by fast-forward
+ACCEPTANCE:
+  AC-001 — pass — daemon work.rs ac_001_a_workers_tools_are_chosen_from_its_role_and_a_conversation_only_team_has_no_work (launch arguments per role under slp and lead-peer; a conversation-only team makes no repository record, ref, copy, assignment or lease; its work calls work_not_allowed); protocol tools.rs a_workers_tools_are_chosen_from_its_role; cli mcp.rs a_server_serves_the_tools_its_arguments_name; pi "a worker registers only the tools the daemon chose for its role"
+  AC-002 — pass — ac_002_ac_014_the_read_only_lifecycle_under_slp (every read-only transition, history with actor and time, refusals in the record without participant text); cli work.rs the_human_answers_decides_and_abandons_and_a_worker_asks_and_hands_back
+  AC-003 — pass — ac_003_a_daemon_killed_at_each_step_of_the_read_only_transitions_leaves_both_or_neither (ask, answer, hand back, the three decisions, abandon; killed at state, event, notice, lease and after commit)
+  AC-014 — pass — slp: supervisor refused every transition, peer only asks and hands back; lead-reviewer: ac_014_each_role_of_lead_reviewer_makes_exactly_its_transitions
+  notices — pass — folded (a question reaches the lead once), none to the actor, one per event and recipient (a repeat refused wrong_state; store unique index test)
+  AC-025 — pass — kinds ask, note, handback, rework and reply_to asserted for workers' batches and the Human's inbox
+OUTSIDE THE PACKAGE: descant mcp takes --tools; pi gets DESCANT_TOOLS; the Codex stand-in reports its server's arguments as launched
+DECISIONS: owner (2026-12-13): only a role with at least one work right is a possible assignee, a dispatch to another refused work_not_allowed, design updated, AC-014 kept; a self-dispatch is allowed with no notice (design gap, written into the design); writable hand_back and decide refused "not available yet" until WP-009/010/011; decide has no candidate or override yet; an accept's reason is not recorded
+NOT DONE: none of the package (reclaim and verify are later packages)
+RISK ACCEPTED: check nits left: the writable "not available yet" branch decided in the daemon until WP-009; a role without rights has no assignments tool but may list through the control channel; --tools accepts empty entries (it only narrows)
+
+ITEM: FEAT-004/WP-007
+CHECK: PASS
+ROUND: 1
+BY: Claude Sonnet, independent subagent without the implementer's context
+TREE: d51330f9 (ec8a057); its verification reused
+RAN: nothing; read the diff against the design
+FINDINGS:
+  1. writable refusals shaped in the daemon (INV-003) — nit, goes with WP-009
+  2. assignments listable without the tool — nit, design wording; left
+  3. --tools accepts empty entries — nit, safe; left
+```

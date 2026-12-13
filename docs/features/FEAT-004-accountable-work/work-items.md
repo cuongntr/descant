@@ -20,7 +20,7 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-019 | done | e55ed5b tree 683402738530: verify passed; real card tests passed for the three agents; independent check PASS |
 | WP-021 | done | 7746349 — full verification pass at tree b0674309e069 — check: PASS by Sonnet subagent |
 | WP-006 | done | c902a3c — full verification pass at tree eea947919e20 — check: PASS by Sonnet subagent, round 2 |
-| WP-007 | doing |  |
+| WP-007 | done | ec8a057 — full verification pass at tree d51330f95398 — check: PASS by Sonnet subagent |
 | WP-008 | todo |  |
 | WP-009 | todo |  |
 | WP-010 | todo |  |
