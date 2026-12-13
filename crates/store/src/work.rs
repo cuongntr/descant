@@ -885,9 +885,10 @@ fn write_transition(tx: &Connection, w: &Write<'_>) -> Result<EventId, StoreErro
     let t = w.transition;
     let id = sql(a.id.get())?;
     effects(tx, w, &a)?;
+    // A run's result may come after the assignment ended: it keeps the time it ended.
     tx.execute(
         "UPDATE assignment SET state = ?2,
-             closed_at = CASE WHEN ?3 THEN unixepoch() END,
+             closed_at = CASE WHEN ?3 THEN coalesce(closed_at, unixepoch()) END,
              assignee = CASE WHEN ?4 THEN NULL ELSE assignee END
          WHERE id = ?1",
         (
