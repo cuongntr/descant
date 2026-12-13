@@ -39,6 +39,12 @@ impl Pinned {
         }))
     }
 
+    /// The process's owner; `None` when it is gone.
+    #[allow(clippy::unnecessary_wraps)] // the same signature as on Linux
+    pub fn owner(&self) -> io::Result<Option<u32>> {
+        Ok(bsd_info(self.pid).map(|info| info.pbi_uid))
+    }
+
     /// The process's start time, session, owner and state; `None` when it is gone.
     pub fn facts(&self) -> io::Result<Option<Facts>> {
         let Some(info) = bsd_info(self.pid) else {

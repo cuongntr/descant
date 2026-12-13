@@ -819,6 +819,13 @@ impl Search {
         let Some(pinned) = os::Pinned::open(pid)? else {
             return Ok(None);
         };
+        // Another user's process is never a worker, and what it shows need not read as a
+        // worker's would: inside a namespace, a helper the system started may show no session
+        // (seen 2026-12-13 with systemd's coredump helper). It is passed over before its facts
+        // are read.
+        if pinned.owner()? != Some(rustix::process::getuid().as_raw()) {
+            return Ok(None);
+        }
         // Read through the pin: whatever the pid named when it was listed, these are the facts
         // of the process a signal would reach.
         let Some(facts) = pinned.facts()? else {

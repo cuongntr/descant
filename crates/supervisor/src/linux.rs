@@ -36,12 +36,19 @@ impl Pinned {
         }
     }
 
+    /// The process's owner; `None` when it is gone.
+    pub fn owner(&self) -> io::Result<Option<u32>> {
+        match fs::metadata(format!("/proc/{}", self.pid)) {
+            Ok(meta) => Ok(Some(meta.uid())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The process's start time, session, owner and state; `None` when it is gone.
     pub fn facts(&self) -> io::Result<Option<Facts>> {
-        let uid = match fs::metadata(format!("/proc/{}", self.pid)) {
-            Ok(meta) => meta.uid(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
+        let Some(uid) = self.owner()? else {
+            return Ok(None);
         };
         let Some(raw) = self.read("stat")? else {
             return Ok(None);
