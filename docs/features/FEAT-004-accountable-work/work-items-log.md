@@ -555,3 +555,32 @@ FINDINGS:
   nits: pi's listed flag can drift after a manual tool change (corrected at the next run); attends_work reads through session.register (idempotent, worth a comment); a stale list until the next Descant call (documented, the daemon refuses)
 CAUSE: none
 ```
+
+```text
+ITEM: FEAT-004/WP-013
+RESULT: ready to accept
+COMMIT: d8bb51a (2b32d21, d8bb51a)
+TREE: 7bc122446f6888fe5e048993579a919fb889eb83
+VERIFIED: full — cargo xtask verify on the branch after the rebase onto 7e6599e — pass at its first run; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  Codex launch arguments — pass — agents codex.rs a_codex_writer_runs_in_workspace_write_with_its_copys_git_directory_as_its_one_root; a_codex_writer_starts_only_in_the_sandbox_it_asked_for; daemon workers.rs a_codex_writer_is_given_its_copys_git_directory
+  pi launch arguments — pass — workers.rs launch_tests (a pi writer as any pi worker plus DESCANT_WRITER=1, a reader without it); pi extension tests of the writer's confirmations (16 allowed commands, 59 refused lookalikes)
+  real Codex writer commits and hands back — pass — real_codex.rs a_real_codex_writer_commits_in_its_copy_and_hands_back: on 2b32d21 the third run (two at capacity), on the merged tree the second run in 52.8 s (the first at capacity); the sandbox answered exactly as asked
+  real pi writer commits and hands back — pass — real_pi.rs a_real_pi_writer_commits_in_its_copy_and_hands_back at permissions refuse, first run, 91.7 s
+  macOS — open — no macOS machine; RISK-002's response is not taken without its evidence; for WP-017
+  Codex dev home config.toml 031e6e40d7d2 and ~/.codex/config.toml 0772345e3306 after every restore
+OUTSIDE THE PACKAGE: the lookup of the Human's MCP servers moved from speak into the launch (for a test without the Human's home)
+DECISIONS: owner, 2026-12-13: a pi writer at refuse is like Claude Code's: the extension confirms edit and write, and bash only for one plain git add, commit, status, diff or log; every other call asked and refused (resolves the contradiction with FEAT-002's design; recorded in design.md). Decided and written into design.md: a Codex writer's thread names every setting of its sandbox in thread/start's config (Git directory the one writable root, no network, /tmp and TMPDIR not writable) and starts only when the answer reports it exactly; the Git directory is canonicalized; the writer signal is DESCANT_WRITER=1 from the daemon; the bash check's rules, a quoted ; allowed, --output refused
+NOT DONE: macOS run of the Codex writer (WP-017)
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-013
+CHECK: PASS
+ROUND: 2
+BY: Claude Sonnet, independent subagents without the implementer's context (a different model from the implementer's)
+TREE: round 1 on 5535bbb (Codex sandbox; PASS, two nits fixed), round 2 on d8bb51a (pi writer; PASS); round 2 fuzzed the bash check with 40000 strings run through bash -c, 0 mismatches
+FINDINGS:
+  round 1: canonical Git directory; no test of the Codex wiring — fixed
+  round 2 nits: config-driven execution through a written .git/config (a writer's edit and write reach anywhere, as the design states); -c and -C refused as prefixes also refuse git diff -C and git log -c; reads outside the copy (read already allows them)
+CAUSE: spec-error (the pi writer's row contradicted FEAT-002's design; owner decided)
+```
