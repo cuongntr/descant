@@ -526,3 +526,32 @@ FINDINGS:
   round 3: the deep-tree test lowered the file limit for the whole test process (moved to a child); EPERM on chmod of an open directory — fixed
 CAUSE: code-error (round 2)
 ```
+
+```text
+ITEM: FEAT-004/WP-014
+RESULT: ready to accept
+COMMIT: 587e14f (64b5f70, 333bdad, 587e14f)
+TREE: 600a30e3ac199bcb15768ff3a7ed6aa27db652df
+VERIFIED: full — cargo xtask verify on the branch — pass at its first run; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  Codex's attended check repeated (CHG-002) — done — three runs on Codex 0.163.0: after list_changed Codex never asked tools/list again over 25 minutes (run 3); runs 1 and 2 at capacity; CHG-002 stands; spike note "Later observation (2026-12-13, FEAT-004/WP-014)"
+  AC-001 as written, Claude Code — pass — cli attended_mcp.rs a_claude_code_session_lists_the_work_tools_only_while_it_attends_a_team_with_work_rules
+  AC-001 as written, pi — pass — adapters/pi attended.test.ts "the work tools are active only while the session attends a team with work rules"
+  AC-001 as amended, Codex — pass — a_codex_session_lists_the_work_tools_always_and_is_refused_them_outside_a_team_with_work; daemon sessions.rs ac_001_a_session_outside_a_team_with_work_rules_is_refused_every_work_call (ten work calls; no repository record, assignment, lease, copy or ref)
+  a session coordinates a read-only and a writable assignment — pass — a_claude_code_session_coordinates_a_read_only_and_a_writable_assignment; a_codex_session_coordinates_…
+  INV-009 — pass — the listing tests stop the daemon and a work tool answers daemon_unreachable
+  real attended sessions — Claude Code pass (57 s); pi pass on the third run (two provider overloads, RISK-101); Codex not passed in three runs, at capacity each time (run 3 showed work_not_allowed live, then capacity at create): repeated in the exit suite (WP-017)
+OUTSIDE THE PACKAGE: docs/invariants.md lists the INV-009 tests
+DECISIONS: design gaps decided and written into design.md (Tools and commands): Claude Code told apart by clientInfo.name claude-code, any other client served as Codex; nothing polls, a session keeps its list until its next Descant call; work_not_allowed for a conversation-only team and for a session attending no team (unless replaced); pi switches the tools with setActiveTools
+NOT DONE: Codex's real attended test (capacity); overview.md#attended-sessions at the feature's close
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-014
+CHECK: PASS
+ROUND: 1
+BY: Claude Sonnet, independent subagent without the implementer's context
+TREE: 600a30e3ac199bcb15768ff3a7ed6aa27db652df; verification reused; reran attended_mcp and sessions tests
+FINDINGS:
+  nits: pi's listed flag can drift after a manual tool change (corrected at the next run); attends_work reads through session.register (idempotent, worth a comment); a stale list until the next Descant call (documented, the daemon refuses)
+CAUSE: none
+```
