@@ -267,6 +267,13 @@ scope is marked **contested** when it is inside the scope of another preparing o
 among the paths of another assignment's open candidate (handed back, not yet decided). The
 handback notice lists the outside paths and which are contested (REQ-022).
 
+A writable handback takes `commit` and no text, a read-only one a text and no commit; either
+mistake is invalid params. The commit named is resolved in the copy, so an abbreviated id names
+`HEAD`, and one that names nothing is `not_head`. `copy_dirty` names the first ten paths in
+Git's status order. A Git failure other than `copy_tampered` during these steps answers an
+internal fault and records nothing. A path Git gives that is not UTF-8 is recorded with its
+invalid bytes replaced. The answer to a writable handback carries the candidate's number.
+
 ### Verification
 
 `verify` queues a run of the candidate; one run per team at a time, in order; queued runs survive
@@ -300,6 +307,12 @@ candidate has contested paths, or the deciding role has `require_verification` a
 the override covered (REQ-019, REQ-022, brief decision 2). Acceptance writes the store only. The
 record shows base, candidate, its paths, the verification results bound to it, who accepted, and
 any override (G-004).
+
+`decide` names the candidate in `candidate` and asks for an override with `override` set and
+the override's reason in `reason`; `override` without a reason is invalid params, and a reason
+given to an acceptance without `override` is not recorded. The check for a `passed` run under
+`require_verification` is in force from WP-009, so until WP-010 runs verifications every
+acceptance by such a role needs an override; the record's `verified` is false until then.
 
 ### Reclaim and the old holder
 
