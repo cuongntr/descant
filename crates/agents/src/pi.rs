@@ -43,7 +43,8 @@ pub const PERMISSION_TITLE: &str = "descant: permission";
 /// The tools a worker is given, in place of any selection the Human's settings make: pi's
 /// default tools (`read,bash,edit,write`), and Descant's, which an allowlist must name for pi
 /// to give them. The daemon's tests check that these are all of `protocol`'s tools.
-pub const TOOLS: &str = "read,bash,edit,write,team,send,start,retry";
+pub const TOOLS: &str =
+    "read,bash,edit,write,team,send,start,retry,create_assignment,dispatch,assignments";
 
 /// The variables pi sets for the commands its tools run (pi 1.8.0's
 /// `docs/environment-variables.md`), which a worker started from one must not inherit.
