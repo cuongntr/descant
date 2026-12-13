@@ -584,3 +584,25 @@ FINDINGS:
   round 2 nits: config-driven execution through a written .git/config (a writer's edit and write reach anywhere, as the design states); -c and -C refused as prefixes also refuse git diff -C and git log -c; reads outside the copy (read already allows them)
 CAUSE: spec-error (the pi writer's row contradicted FEAT-002's design; owner decided)
 ```
+
+```text
+ITEM: FEAT-004/WP-015
+RESULT: ready to accept
+COMMIT: c8e9a06
+TREE: b6200e5a081f57cd8bf86342d43b55139546a382
+VERIFIED: full — cargo xtask verify on the branch — the first run failed one store test that counts the uses of the open-assignments index in the source (the new read adds one; expected 5 changed to 6), the second passed every step; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  AC-018 — pass — daemon work_scale.rs (own binary; 100,000 mails and 5,000 assignments; status 28–58 ms, view 25–36 ms, limit 400 ms); tui draw.rs ac_018_a_view_of_a_long_history_draws_quickly (3–17 ms) and cli status.rs ac_018_a_status_of_a_long_history_renders_quickly (0.5–1.9 ms), limit 100 ms; store ac_018 test extended
+  AC-010 for status and view — pass — no_level_is_called_containment; a_team_with_work_shows_its_assignments_and_its_writers_level
+  drawing tests for each work state — pass — the_view_draws_each_work_state; many_assignments_point_to_the_list
+  end to end — pass — verification.rs status_and_view_give_each_open_assignment_with_its_lease_candidate_and_run
+  G-008 — pass — view, status, daemon, store and health tests of a conversation-only team
+  health — pass — a_missing_or_too_old_git_is_named_with_its_fix; a_team_whose_repository_is_gone_is_named_with_its_fix
+OUTSIDE THE PACKAGE: the levels' sentences in one place in domain, used by start, status and view
+DECISIONS: written into design.md (The waiting view, As built): the work list has every open assignment oldest first with its latest candidate and run; the view draws at most 12 work lines and points to descant assignment list; a conversation-only team has no work field and health names Git only when an open team has work rules; a repository is gone when its top or Git directory is no longer a directory; AC-018 measured as calls (400 ms) and rendering (100 ms), since the store stays out of the CLI and view crates
+NOT DONE: none in scope
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-015
+CHECK: not run (risk none; optional by the rule)
+```
