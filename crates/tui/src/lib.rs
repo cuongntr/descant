@@ -7,6 +7,7 @@
 //! decides what a key does. [`run`] alone touches the terminal and the socket.
 
 mod draw;
+pub mod text;
 
 use std::time::{Duration, Instant};
 

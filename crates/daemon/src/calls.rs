@@ -49,8 +49,9 @@ pub(crate) enum Served {
     HandBack(work::Handing),
     /// A verification run was queued in `team`: answer, and have the team's queue take it up.
     Verify { response: Response, team: TeamId },
-    /// `health` of the daemon and its teams: answer it once the agents are added.
-    Health(u64, Health),
+    /// `health` of the daemon and its teams: answer it once the agents are added, and Git when
+    /// the flag says an open team has work rules.
+    Health(u64, Health, bool),
     /// `status` of the teams: answer it once the running workers are added.
     Status(u64, Vec<TeamFacts>),
     /// `view` of the teams: answer it, with their latest mail, once the running workers are
@@ -101,6 +102,8 @@ pub(crate) struct WorkFacts {
     pub(crate) assignments: Vec<AssignmentFacts>,
     pub(crate) leases: Vec<LeaseFacts>,
     pub(crate) roles: BTreeMap<Right, Vec<String>>,
+    /// Its open assignments as `status` and `view` show them.
+    pub(crate) open: Vec<descant_store::OpenWork>,
 }
 
 /// What a call after `hello` decided. `attended` is what the daemon keeps of attended
@@ -172,7 +175,7 @@ fn decide(
         Action::Daemon(action) => match authorize::authorize_daemon(&principal, action) {
             Err(refusal) => Ok(Served::Answer(refused(id, &refusal))),
             Ok(()) if matches!(call, Call::Health(_)) => {
-                health(store, attended).map(|health| Served::Health(id, health))
+                health(store, attended).map(|(health, work)| Served::Health(id, health, work))
             }
             Ok(()) if matches!(call, Call::Status(_)) => {
                 status(store, attended).map(|teams| Served::Status(id, teams))
@@ -503,15 +506,21 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
     }
 }
 
-/// `health`: the daemon itself, and each team whose score no longer checks. A team is decided
-/// by the score text it keeps, so a newer Descant that reads that text differently leaves the
-/// team unable to decide anything. The agents are added after, off the writer's thread, since
-/// finding their versions runs them.
-fn health(store: &Store, attended: &Attended) -> Result<Health, StoreError> {
+/// `health`: the daemon itself, each team whose score no longer checks, and each team with work
+/// rules whose repository is gone; with whether an open team has work rules, so that Git is
+/// checked. A team is decided by the score text it keeps, so a newer Descant that reads that
+/// text differently leaves the team unable to decide anything. The agents and Git are added
+/// after, off the writer's thread, since finding their versions runs them.
+fn health(store: &Store, attended: &Attended) -> Result<(Health, bool), StoreError> {
     let mut teams = Vec::new();
+    let mut work = false;
     for team in store.teams()?.into_iter().filter(|team| !team.closed) {
+        let repository = store.team_repository(team.id)?;
+        work |= repository.is_some();
         let problem = match team_rules(store, team.id)? {
-            Ok(_) => None,
+            Ok(_) => {
+                repository.and_then(|(top, git_dir)| repository_gone(&team.name, &top, &git_dir))
+            }
             Err(TeamFault::ScoreMissing) => Some(Problem {
                 what: "its score is missing from the state database".to_owned(),
                 fix: format!(
@@ -544,13 +553,30 @@ fn health(store: &Store, attended: &Attended) -> Result<Health, StoreError> {
             problem,
         });
     }
-    Ok(Health {
+    let health = Health {
         pid: std::process::id(),
         daemon: DAEMON_VERSION.to_owned(),
         protocol: PROTOCOL_VERSION,
         teams,
         agents: Vec::new(),
         faults: attended.faults(),
+        git: None,
+    };
+    Ok((health, work))
+}
+
+/// The problem of team `name` when its repository, `top` with its Git directory `git_dir` as
+/// recorded at its founding, is gone: its work cannot go on.
+fn repository_gone(name: &str, top: &str, git_dir: &str) -> Option<Problem> {
+    let gone = [top, git_dir]
+        .into_iter()
+        .find(|dir| !std::path::Path::new(dir).is_dir())?;
+    Some(Problem {
+        what: format!("its repository is gone: {gone} is not a directory"),
+        fix: format!(
+            "put the repository back at {top}, as it was when the team was founded; or close the \
+             team with `descant team close {name}` and found a new one in a repository"
+        ),
     })
 }
 
@@ -617,6 +643,7 @@ fn work_facts(store: &Store, team: TeamId) -> Result<WorkFacts, StoreError> {
         assignments,
         leases,
         roles,
+        open: store.open_work(team)?,
     })
 }
 

@@ -8,29 +8,47 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use crate::Ui;
+use crate::text::{self, who};
 
 /// The keys, on the first line.
 const KEYS: &str = "descant view   q: quit   Up/Down, j/k: team   Page Down/Up: older/newer mail";
 
-/// What isolation level `none` does not prevent (REQ-028, AC-014), in the words of `status`.
-const NONE_PREVENTS_NOTHING: &str =
-    "isolation `none` prevents nothing: the worker can read and write anywhere you can, as you";
-
 /// The most lines the waiting view and the refusals each take; the mail takes the rest.
 const MOST_LINES: usize = 8;
+
+/// The most lines a team's work takes: a few assignments, each with its lease, candidate and
+/// verification.
+const MOST_WORK_LINES: usize = 12;
 
 /// Draws the view: the keys, every team, then the chosen team's participants, waiting view,
 /// latest refusals and a page of its mail; at the bottom, what went wrong with the last call.
 /// `now` is in seconds since the Unix epoch, for the refusals' age.
 pub fn draw(frame: &mut Frame, view: &View, ui: &Ui, now: i64) {
+    // At the bottom: what went wrong with the last call, or what each level of a worker shown
+    // does not prevent (AC-010, AC-014), wrapped to the width.
+    let footer_lines: Vec<Line> = match &ui.error {
+        Some(error) => vec![
+            Line::from(format!("the daemon: {error}"))
+                .style(Style::new().add_modifier(Modifier::REVERSED)),
+        ],
+        None => text::view_level_notes(view)
+            .into_iter()
+            .map(|note| Line::from(format!("{note}.")))
+            .collect(),
+    };
+    let width = usize::from(frame.area().width.max(1));
+    let footer_height: usize = footer_lines
+        .iter()
+        .map(|line| line.width().div_ceil(width).max(1))
+        .sum();
     let [keys, teams, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(u16::try_from(footer_height.max(1)).unwrap_or(u16::MAX)),
     ])
     .areas(frame.area());
     frame.render_widget(
@@ -54,18 +72,10 @@ pub fn draw(frame: &mut Frame, view: &View, ui: &Ui, now: i64) {
         Some(team) => draw_team(frame, body, team, view, ui, now),
     }
 
-    let isolation_none = view
-        .teams
-        .iter()
-        .flat_map(|team| &team.participants)
-        .any(|p| p.isolation.as_deref() == Some("none"));
-    let footer_text = match (&ui.error, isolation_none) {
-        (Some(error), _) => Line::from(format!("the daemon: {error}"))
-            .style(Style::new().add_modifier(Modifier::REVERSED)),
-        (None, true) => Line::from(format!("{NONE_PREVENTS_NOTHING}.")),
-        (None, false) => Line::default(),
-    };
-    frame.render_widget(Paragraph::new(footer_text), footer);
+    frame.render_widget(
+        Paragraph::new(footer_lines).wrap(Wrap { trim: false }),
+        footer,
+    );
 }
 
 /// Every team by name, the chosen one marked; a closed one says so.
@@ -87,17 +97,26 @@ fn team_line(view: &View, ui: &Ui) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The chosen open team, in four boxes: participants, waiting view, refusals, and a page of
-/// mail, which takes the rest of the height.
+/// The chosen open team, in boxes: participants, its work when it has work rules, waiting
+/// view, refusals, and a page of mail, which takes the rest of the height. A conversation-only
+/// team has no work box (G-008).
 fn draw_team(frame: &mut Frame, area: Rect, team: &TeamStatus, view: &View, ui: &Ui, now: i64) {
     let participants = participant_lines(team);
+    let work = work_lines(team);
     let waiting = waiting_lines(team);
     let refusals = refusal_lines(team, now);
     let (mail_title, mail) = mail_lines(team, view, ui);
 
     let height = |lines: &[Line]| u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
-    let [participants_area, waiting_area, refusals_area, mail_area] = Layout::vertical([
+    let [
+        participants_area,
+        work_area,
+        waiting_area,
+        refusals_area,
+        mail_area,
+    ] = Layout::vertical([
         Constraint::Length(height(&participants)),
+        Constraint::Length(work.as_deref().map_or(0, height)),
         Constraint::Length(height(&waiting)),
         Constraint::Length(height(&refusals)),
         Constraint::Min(3),
@@ -110,6 +129,9 @@ fn draw_team(frame: &mut Frame, area: Rect, team: &TeamStatus, view: &View, ui: 
         boxed(participants, format!("team {}: participants", team.name)),
         participants_area,
     );
+    if let Some(work) = work {
+        frame.render_widget(boxed(work, "open assignments".to_owned()), work_area);
+    }
     frame.render_widget(
         boxed(waiting, "waiting, and who must act".to_owned()),
         waiting_area,
@@ -121,17 +143,8 @@ fn draw_team(frame: &mut Frame, area: Rect, team: &TeamStatus, view: &View, ui: 
     frame.render_widget(boxed(mail, mail_title), mail_area);
 }
 
-/// A participant of `team` by id and role, as every line names one.
-fn who(team: &TeamStatus, id: u64) -> String {
-    match team.participants.iter().find(|p| p.participant == id) {
-        Some(p) if p.state == ParticipantState::Human => format!("{id} (the Human)"),
-        Some(p) => format!("{id} ({})", p.role),
-        None => id.to_string(),
-    }
-}
-
-/// Each participant with its role; each worker with its agent, state, isolation level (AC-014)
-/// and starter.
+/// Each participant with its role; each worker with its agent, state, isolation level (AC-010,
+/// AC-014), starter, and its retries when it is held after failed turns.
 fn participant_lines(team: &TeamStatus) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for p in &team.participants {
@@ -157,9 +170,30 @@ fn participant_lines(team: &TeamStatus) -> Vec<Line<'static>> {
         if let Some(starter) = p.started_by {
             let _ = write!(line, ", started by {}", who(team, starter));
         }
+        if let Some(retries) = p.held {
+            let _ = write!(line, ", {}", text::held(retries));
+        }
         lines.push(Line::from(line));
     }
     lines
+}
+
+/// A team's open assignments, with what each holds; `None` for a conversation-only team. Past
+/// [`MOST_WORK_LINES`], a last line points to the full list.
+fn work_lines(team: &TeamStatus) -> Option<Vec<Line<'static>>> {
+    let lines = text::work_lines(team)?;
+    if lines.len() <= MOST_WORK_LINES {
+        return Some(lines.into_iter().map(Line::from).collect());
+    }
+    let mut shown: Vec<Line> = lines
+        .into_iter()
+        .take(MOST_WORK_LINES - 1)
+        .map(Line::from)
+        .collect();
+    shown.push(Line::from(
+        "and more: `descant assignment list` shows every one",
+    ));
+    Some(shown)
 }
 
 /// The waiting view: what waits, why, and who must act.

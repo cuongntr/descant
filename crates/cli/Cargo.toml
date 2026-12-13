@@ -17,6 +17,7 @@ clap = { version = "4", features = ["derive"] }
 descant-attended = { path = "../attended" }
 descant-client = { path = "../client" }
 descant-daemon = { path = "../daemon" }
+descant-domain = { path = "../domain" }
 descant-mcp = { path = "../mcp" }
 descant-protocol = { path = "../protocol" }
 descant-score = { path = "../score" }

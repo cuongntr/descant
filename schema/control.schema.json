@@ -1451,6 +1451,47 @@
       },
       "type": "object"
     },
+    "CandidateStatus": {
+      "description": "An assignment's latest candidate, in [`OpenAssignment`].",
+      "properties": {
+        "candidate": {
+          "description": "Its number, from 1 per assignment.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "commit": {
+          "description": "The full id of its commit.",
+          "type": "string"
+        },
+        "contested": {
+          "description": "How many of those another open candidate of the team changed too.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "contested_paths": {
+          "description": "The first 10 contested paths, in order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outside": {
+          "description": "How many of the paths it changed are outside the assignment's scope.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "candidate",
+        "commit",
+        "outside",
+        "contested"
+      ],
+      "type": "object"
+    },
     "CloseResult": {
       "description": "The result of `team.close`: the team takes no call, and its workers have stopped.",
       "properties": {
@@ -1757,6 +1798,30 @@
       ],
       "type": "object"
     },
+    "GitHealth": {
+      "description": "The Git the daemon runs, in [`Health`].",
+      "properties": {
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Problem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What is wrong with it, missing or too old; absent when nothing is."
+        },
+        "version": {
+          "description": "The version found on the daemon's `PATH`; absent when none could be read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "HandBackParams": {
       "additionalProperties": false,
       "description": "The params of the `hand_back` tool.",
@@ -1812,6 +1877,17 @@
             "$ref": "#/$defs/InputFault"
           },
           "type": "array"
+        },
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitHealth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Git the daemon runs, when an open team has work rules (FEAT-004); absent when none\nhas."
         },
         "pid": {
           "description": "The daemon's process id.",
@@ -1995,6 +2071,38 @@
         }
       ]
     },
+    "LeaseStatus": {
+      "description": "A lease an assignment holds, in [`OpenAssignment`].",
+      "properties": {
+        "holder": {
+          "description": "The participant holding it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "isolation": {
+          "description": "The holder's isolation level, `none` or `worktree`. Neither contains anything: the\nholder can write anywhere the Human can, the team's repository and other writers' copies\nincluded; a lease and a scope prevent collisions between cooperating writers, and the\nchecks at handback detect what a writer changed in its own copy, not elsewhere.",
+          "type": "string"
+        },
+        "lease": {
+          "description": "Its id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`preparing`, while the holder's copy is made ready, or `live`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lease",
+        "state",
+        "holder",
+        "isolation"
+      ],
+      "type": "object"
+    },
     "MailKind": {
       "description": "What a mail is (CHG-001, decision 3). In a team with work rules, `task`, `handback` and\n`rework` come only from the work tools; `alert` only from Descant.",
       "oneOf": [
@@ -2161,6 +2269,73 @@
       ],
       "type": "object"
     },
+    "OpenAssignment": {
+      "description": "One assignment not yet final, in [`TeamWork`].",
+      "properties": {
+        "assignee": {
+          "description": "Its assignee, once dispatched.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "assignment": {
+          "description": "Its id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CandidateStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its latest candidate, once a writable one was handed back."
+        },
+        "lease": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LeaseStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The lease it holds, while one is preparing or live."
+        },
+        "state": {
+          "$ref": "#/$defs/AssignmentState",
+          "description": "Where it is in its lifecycle."
+        },
+        "verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VerificationRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its latest verification run, with the commit it ran on."
+        },
+        "writable": {
+          "description": "Whether its assignee writes commits.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "assignment",
+        "state",
+        "writable"
+      ],
+      "type": "object"
+    },
     "ParticipantState": {
       "description": "What a participant is doing.",
       "oneOf": [
@@ -2193,6 +2368,15 @@
           "description": "The agent a worker runs.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "held": {
+          "description": "When the worker is held after failed turns of its provider, its retries since its last\ncompleted turn; `retry` offers its mail again.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -3566,6 +3750,17 @@
             "$ref": "#/$defs/WaitingEntry"
           },
           "type": "array"
+        },
+        "work": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamWork"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an open team with work rules, its open assignments (FEAT-004); absent for a\nconversation-only team, which has no work."
         }
       },
       "required": [
@@ -3600,6 +3795,22 @@
         "name",
         "score",
         "closed"
+      ],
+      "type": "object"
+    },
+    "TeamWork": {
+      "description": "The work of a team with work rules, in [`TeamStatus`].",
+      "properties": {
+        "assignments": {
+          "description": "Every assignment not yet final, oldest first; `assignments` with `all` lists the final\nones too.",
+          "items": {
+            "$ref": "#/$defs/OpenAssignment"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "assignments"
       ],
       "type": "object"
     },

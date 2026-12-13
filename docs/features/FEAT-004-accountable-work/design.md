@@ -644,6 +644,21 @@ the lease it holds, and a lease's its assignment, so one item names both; where 
 right must act, the item gives the `right` and those `roles` of the score instead of a
 participant.
 
+As built (WP-015):
+- `status` and `view` give an open team with work rules a `work` list: every assignment not
+  yet final, oldest first, with no limit, as the waiting view names every one; each with the
+  lease it holds and its holder's level, its latest candidate (the counts of paths outside its
+  scope and contested, and the first 10 contested paths) and its latest run with its commit.
+  Final ones are `descant assignment list --all`'s. `descant view` draws at most 12 lines of
+  it and points to that list.
+- A conversation-only team's answer has no `work`, and `health` names Git only when an open
+  team has work rules: missing, or older than 2.32. A team whose recorded top directory or Git
+  directory is no longer a directory is named as one whose repository is gone.
+- A held worker's line gives its retries. The words of what each level does not prevent are
+  `domain`'s, one sentence per level, so `start`, `status` and `descant view` cannot differ.
+- The time AC-018 sets is measured in two parts: the calls, in a daemon test binary of their
+  own, within 400 ms; the drawing and the text of an answer that size, within 100 ms.
+
 ### Where the code goes
 
 | Crate | Gains |

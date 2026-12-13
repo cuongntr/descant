@@ -2,9 +2,10 @@
 //! agent, each problem with its fix; it fails when it finds one. For attended sessions
 //! (FEAT-003), each input a hook or the pi extension could not read, and, from the Human's own
 //! agent homes as setup finds them, how far each agent is set up and whether its sessions can
-//! start sub-agents, which is a report and no problem. What the daemon cannot say
-//! because it is down, speaks another protocol or cannot be reached safely, this command says
-//! itself.
+//! start sub-agents, which is a report and no problem. When a team has work rules (FEAT-004),
+//! the Git the daemon runs, missing or too old, and each team whose repository is gone. What the
+//! daemon cannot say because it is down, speaks another protocol or cannot be reached safely,
+//! this command says itself.
 
 use std::fmt::Write as _;
 
@@ -101,6 +102,7 @@ fn problems(found: &Found) -> usize {
         Err(_) => 1,
         Ok(health) => {
             health.teams.iter().filter(|t| t.problem.is_some()).count()
+                + usize::from(health.git.as_ref().is_some_and(|git| git.problem.is_some()))
                 + health.agents.iter().filter(|a| a.problem.is_some()).count()
                 + health.faults.len()
         }
@@ -126,6 +128,15 @@ fn render(found: &Found) -> String {
         let name = format!("team {}", team.name);
         let state = format!("score {}", team.score);
         line(&mut out, &name, &state, team.problem.as_ref());
+    }
+    // Only a team with work rules needs Git, so a conversation-only one hears nothing of it
+    // (G-008).
+    if let Some(git) = &health.git {
+        let state = git.version.as_ref().map_or_else(
+            || "not found".to_owned(),
+            |version| format!("Git {version}"),
+        );
+        line(&mut out, "git", &state, git.problem.as_ref());
     }
     if health.agents.is_empty() {
         out.push_str("agents: none\n");
@@ -257,7 +268,7 @@ fn line(out: &mut String, name: &str, state: &str, problem: Option<&Problem>) {
 
 #[cfg(test)]
 mod tests {
-    use descant_protocol::{AgentHealth, TeamHealth};
+    use descant_protocol::{AgentHealth, GitHealth, TeamHealth};
 
     use super::*;
 
@@ -283,6 +294,7 @@ mod tests {
             ],
             agents: Vec::new(),
             faults: Vec::new(),
+            git: None,
         }
     }
 
@@ -324,5 +336,32 @@ mod tests {
             "{shown}"
         );
         assert!(shown.contains("codex: not installed, ok"), "{shown}");
+    }
+
+    /// Git is named, and counted when it is missing or too old; with no team with work rules
+    /// the daemon gives none, and nothing is said of it.
+    #[test]
+    fn git_is_named_with_its_problem() {
+        let mut report = health();
+        report.teams.clear();
+        assert!(!render(&Ok(report.clone())).contains("git"));
+        report.git = Some(GitHealth {
+            version: Some("2.45.1".to_owned()),
+            problem: None,
+        });
+        assert!(render(&Ok(report.clone())).contains("git: Git 2.45.1, ok\n"));
+        report.git = Some(GitHealth {
+            version: None,
+            problem: Some(Problem {
+                what: "Git cannot be run".to_owned(),
+                fix: "install Git".to_owned(),
+            }),
+        });
+        let found = Ok(report);
+        assert!(
+            render(&found)
+                .contains("git: not found, broken: Git cannot be run\n  fix: install Git\n")
+        );
+        assert_eq!(problems(&found), 1);
     }
 }

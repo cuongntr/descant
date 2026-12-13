@@ -12,6 +12,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use descant_domain::score::Isolation;
 use descant_protocol::tools::Tool;
 use descant_protocol::{MailKind, MailText, SendArgs, StartArgs, StateDir, StopArgs};
 
@@ -288,10 +289,8 @@ fn start(state: &StateDir, args: StartArgs) -> Result<(), String> {
         "participant {}, isolation {}",
         started.participant, started.isolation
     );
-    match started.isolation.as_str() {
-        "none" => println!("{}.", status::NONE_PREVENTS_NOTHING),
-        "worktree" => println!("{}.", status::WORKTREE_PREVENTS_NOTHING_ELSEWHERE),
-        _ => {}
+    if let Some(level) = Isolation::named(&started.isolation) {
+        println!("{}.", level.does_not_prevent());
     }
     if let Some(warning) = started.warning {
         eprintln!("warning: {warning}");

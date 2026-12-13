@@ -75,6 +75,26 @@ impl Isolation {
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|level| level.name() == name)
     }
+
+    /// What the level does not prevent, in the words `start`, `status` and `descant view` use
+    /// (REQ-028; FEAT-004 design, "Security"; AC-010, AC-014): neither level contains
+    /// anything.
+    #[must_use]
+    pub fn does_not_prevent(self) -> &'static str {
+        match self {
+            Self::None => {
+                "isolation `none` prevents nothing: the worker can read and write anywhere you \
+                 can, as you"
+            }
+            Self::Worktree => {
+                "isolation `worktree` contains nothing: the writer works in a copy of its own \
+                 but can write anywhere you can, the team's repository and other copies \
+                 included; a lease and a scope prevent collisions between cooperating writers, \
+                 and the checks at handback detect what a writer changed in its own copy, not \
+                 elsewhere"
+            }
+        }
+    }
 }
 
 /// What a role may do with assignments (FEAT-004 design, "Work rules in a score").

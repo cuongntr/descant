@@ -684,6 +684,7 @@ fn ac_018_the_work_reads_stay_within_100_ms_over_a_long_history() {
     f.store
         .record_assignments(f.team, human, peer, 5_000, 20)
         .unwrap();
+    assert_eq!(f.store.record_handbacks(f.team, human).unwrap(), 250);
     let started = Instant::now();
     let open = f
         .store
@@ -692,9 +693,18 @@ fn ac_018_the_work_reads_stay_within_100_ms_over_a_long_history() {
     let (waiting, leases) = f.store.work_waiting(f.team).unwrap();
     let held = f.store.holding_leases(f.team).unwrap();
     let pending = f.store.pending_runs(f.team).unwrap();
+    let shown = f.store.open_work(f.team).unwrap();
     let elapsed = started.elapsed();
     assert_eq!(open.len(), 200);
     assert_eq!(waiting.len(), 250);
+    assert_eq!(shown.len(), 250);
+    let candidate = shown[0].candidate.as_ref().unwrap();
+    assert_eq!(
+        (candidate.n, candidate.outside, candidate.contested),
+        (1, 1, 1)
+    );
+    assert_eq!(candidate.contested_paths, ["shared"]);
+    assert_eq!(shown[0].run.as_ref().unwrap().run.state, "passed");
     assert_eq!((leases.len(), held.len(), pending.len()), (0, 0, 0));
     assert!(
         elapsed < Duration::from_millis(100),
@@ -721,6 +731,7 @@ fn a_conversation_only_team_has_no_repository_and_no_work() {
     assert_eq!(store.team_repository(team).unwrap(), None);
     assert_eq!(store.assignments(team, false, 10).unwrap().len(), 0);
     assert_eq!(store.work_waiting(team).unwrap(), (Vec::new(), Vec::new()));
+    assert_eq!(store.open_work(team).unwrap(), Vec::new());
     drop(store);
     let conn = Connection::open(&path).unwrap();
     for table in [
@@ -766,7 +777,7 @@ fn the_open_reads_go_through_the_partial_index_of_open_assignments() {
     }
     // The store's own queries name the index, so a change that drops it fails to prepare.
     let source = include_str!("../src/work.rs");
-    assert_eq!(source.matches("INDEXED BY assignment_open").count(), 5);
+    assert_eq!(source.matches("INDEXED BY assignment_open").count(), 6);
 }
 
 #[test]

@@ -1199,3 +1199,72 @@ fn ac_003_a_daemon_killed_at_each_step_of_closing_a_team_with_work_leaves_all_or
         }
     }
 }
+
+/// The team's open assignment in `status` (and `view`, which gives what `status` does).
+fn open_assignment(c: &mut Connection, lead: &Lead, method: &str, a: u64) -> Value {
+    let answer = c.call(method, &json!({"credential": lead.credential}));
+    let team = &answer["result"]["teams"][0];
+    team["work"]["assignments"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .iter()
+        .find(|x| x["assignment"] == a)
+        .cloned()
+        .unwrap_or_else(|| panic!("assignment {a} not in {answer}"))
+}
+
+/// WP-015: `status` and `view` give each open assignment of a team with work rules with the
+/// lease it holds and its holder's level, its latest candidate, and its latest verification run
+/// with the commit it ran on; each worker with its level.
+#[test]
+fn status_and_view_give_each_open_assignment_with_its_lease_candidate_and_run() {
+    let world = World::new();
+    let base = world.define(&sh(&world, "true", ""));
+    let (_daemon, mut c, lead, peers) = team(&world, &[], 1);
+    let peer = peers[0];
+    let a = lead.writable(&mut c, &base);
+    for method in ["status", "view"] {
+        let shown = open_assignment(&mut c, &lead, method, a);
+        assert_eq!(shown["state"], "created", "{shown}");
+        assert!(shown.get("lease").is_none(), "{shown}");
+    }
+    let answer = lead.call(
+        &mut c,
+        "dispatch",
+        json!({"assignment": a, "to": peer.to_string()}),
+    );
+    assert!(answer.get("result").is_some(), "{answer}");
+    let shown = open_assignment(&mut c, &lead, "status", a);
+    assert_eq!(shown["state"], "dispatched", "{shown}");
+    assert_eq!(shown["assignee"], peer, "{shown}");
+    assert_eq!(shown["lease"]["holder"], peer, "{shown}");
+    assert_eq!(shown["lease"]["state"], "live", "{shown}");
+    assert_eq!(shown["lease"]["isolation"], "worktree", "{shown}");
+
+    let candidate = hand_back(&world, &mut c, a, peer, &[("b.txt", Some("b\n"))]);
+    let run = lead.verify(&mut c, a);
+    assert_eq!(world.ended(run).run.state, "passed");
+    for method in ["status", "view"] {
+        let shown = open_assignment(&mut c, &lead, method, a);
+        assert_eq!(shown["state"], "handed_back", "{shown}");
+        assert_eq!(shown["candidate"]["candidate"], 1, "{shown}");
+        assert_eq!(shown["candidate"]["commit"], candidate, "{shown}");
+        assert_eq!(shown["candidate"]["contested"], 0, "{shown}");
+        assert_eq!(shown["verification"]["run"], run, "{shown}");
+        assert_eq!(shown["verification"]["state"], "passed", "{shown}");
+        assert_eq!(shown["verification"]["commit"], candidate, "{shown}");
+    }
+    let status = c.call("status", &json!({"credential": lead.credential}));
+    let writer = &status["result"]["teams"][0]["participants"][1];
+    assert_eq!(writer["isolation"], "worktree", "{status}");
+
+    // Accepted, it is final and leaves the list.
+    let accepted = lead.accept(&mut c, a, 1, &json!({}));
+    assert_eq!(accepted["result"]["state"], "accepted", "{accepted}");
+    let status = c.call("status", &json!({"credential": lead.credential}));
+    assert_eq!(
+        status["result"]["teams"][0]["work"],
+        json!({"assignments": []}),
+        "{status}"
+    );
+}

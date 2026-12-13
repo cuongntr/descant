@@ -510,6 +510,7 @@ dependencies = [
  "descant-attended",
  "descant-client",
  "descant-daemon",
+ "descant-domain",
  "descant-mcp",
  "descant-protocol",
  "descant-score",
@@ -621,6 +622,7 @@ name = "descant-tui"
 version = "0.0.2"
 dependencies = [
  "descant-client",
+ "descant-domain",
  "descant-protocol",
  "ratatui",
 ]

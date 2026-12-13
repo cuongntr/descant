@@ -11,10 +11,11 @@ use descant_domain::waiting::{
     self, Attending, Facts, Party, Run, Subject, WaitingItem, WorkerFacts,
 };
 use descant_protocol::{
-    MailPage, MailState, MailStatus, ParticipantState, ParticipantStatus, RefusalEntry, Status,
-    TeamStatus, WaitingEntry, WaitingSubject,
+    CandidateStatus, LeaseStatus, MailPage, MailState, MailStatus, OpenAssignment,
+    ParticipantState, ParticipantStatus, RefusalEntry, Status, TeamStatus, TeamWork, WaitingEntry,
+    WaitingSubject,
 };
-use descant_store::{OpenMail, OpenState, TeamView};
+use descant_store::{OpenMail, OpenState, OpenWork, Participant, TeamView};
 
 use crate::calls::{TeamFacts, WorkFacts};
 
@@ -34,12 +35,16 @@ pub(crate) fn status(teams: Vec<TeamFacts>, heard: &HashMap<ParticipantId, u64>)
                     older_human_mail: false,
                     refusals: Vec::new(),
                     waiting: Vec::new(),
+                    work: None,
                 },
                 Some(view) => {
                     let mut status = open_team(team.name, team.score, &view, team.session, heard);
-                    // Its work after its mail and workers.
-                    if let Some(work) = &team.work {
-                        status.waiting.extend(work_entries(work));
+                    // Its work after its mail and workers; a conversation-only team has none.
+                    if let Some(work) = team.work {
+                        status.waiting.extend(work_entries(&work));
+                        status.work = Some(TeamWork {
+                            assignments: work.open.into_iter().map(open_assignment).collect(),
+                        });
                     }
                     status
                 }
@@ -105,14 +110,7 @@ fn open_team(
                 }
             }
         };
-        participants.push(ParticipantStatus {
-            participant: p.id.get(),
-            role: p.role.to_string(),
-            state,
-            agent: p.agent.clone(),
-            isolation: p.isolation.clone(),
-            started_by: p.started_by.map(ParticipantId::get),
-        });
+        participants.push(participant_status(p, state));
     }
     let waiting = match human {
         Some(human) => {
@@ -156,6 +154,45 @@ fn open_team(
             })
             .collect(),
         waiting: waiting.iter().map(waiting_entry).collect(),
+        work: None,
+    }
+}
+
+/// An open assignment as `status` and `view` give it.
+fn open_assignment(work: OpenWork) -> OpenAssignment {
+    OpenAssignment {
+        assignment: work.id.get(),
+        state: work.state.into(),
+        writable: work.writable,
+        assignee: work.assignee.map(ParticipantId::get),
+        lease: work
+            .lease
+            .map(|(lease, state, holder, isolation)| LeaseStatus {
+                lease: lease.get(),
+                state: state.name().to_owned(),
+                holder: holder.get(),
+                isolation,
+            }),
+        candidate: work.candidate.map(|c| CandidateStatus {
+            candidate: c.n,
+            commit: c.commit.as_str().to_owned(),
+            outside: c.outside,
+            contested: c.contested,
+            contested_paths: c.contested_paths,
+        }),
+        verification: work.run.map(crate::work::run_status),
+    }
+}
+
+fn participant_status(p: &Participant, state: ParticipantState) -> ParticipantStatus {
+    ParticipantStatus {
+        participant: p.id.get(),
+        role: p.role.to_string(),
+        state,
+        agent: p.agent.clone(),
+        isolation: p.isolation.clone(),
+        started_by: p.started_by.map(ParticipantId::get),
+        held: p.held,
     }
 }
 

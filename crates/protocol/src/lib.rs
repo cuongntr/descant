@@ -1138,6 +1138,73 @@ pub struct TeamStatus {
     pub refusals: Vec<RefusalEntry>,
     /// What waits, why, and who must act.
     pub waiting: Vec<WaitingEntry>,
+    /// For an open team with work rules, its open assignments (FEAT-004); absent for a
+    /// conversation-only team, which has no work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<TeamWork>,
+}
+
+/// The work of a team with work rules, in [`TeamStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TeamWork {
+    /// Every assignment not yet final, oldest first; `assignments` with `all` lists the final
+    /// ones too.
+    pub assignments: Vec<OpenAssignment>,
+}
+
+/// One assignment not yet final, in [`TeamWork`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenAssignment {
+    /// Its id.
+    pub assignment: u64,
+    /// Where it is in its lifecycle.
+    pub state: AssignmentState,
+    /// Whether its assignee writes commits.
+    pub writable: bool,
+    /// Its assignee, once dispatched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<u64>,
+    /// The lease it holds, while one is preparing or live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<LeaseStatus>,
+    /// Its latest candidate, once a writable one was handed back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<CandidateStatus>,
+    /// Its latest verification run, with the commit it ran on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<VerificationRun>,
+}
+
+/// A lease an assignment holds, in [`OpenAssignment`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LeaseStatus {
+    /// Its id.
+    pub lease: u64,
+    /// `preparing`, while the holder's copy is made ready, or `live`.
+    pub state: String,
+    /// The participant holding it.
+    pub holder: u64,
+    /// The holder's isolation level, `none` or `worktree`. Neither contains anything: the
+    /// holder can write anywhere the Human can, the team's repository and other writers' copies
+    /// included; a lease and a scope prevent collisions between cooperating writers, and the
+    /// checks at handback detect what a writer changed in its own copy, not elsewhere.
+    pub isolation: String,
+}
+
+/// An assignment's latest candidate, in [`OpenAssignment`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CandidateStatus {
+    /// Its number, from 1 per assignment.
+    pub candidate: u32,
+    /// The full id of its commit.
+    pub commit: String,
+    /// How many of the paths it changed are outside the assignment's scope.
+    pub outside: u32,
+    /// How many of those another open candidate of the team changed too.
+    pub contested: u32,
+    /// The first 10 contested paths, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contested_paths: Vec<String>,
 }
 
 /// One participant in [`TeamStatus`].
@@ -1161,6 +1228,10 @@ pub struct ParticipantStatus {
     /// The participant that started a worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<u64>,
+    /// When the worker is held after failed turns of its provider, its retries since its last
+    /// completed turn; `retry` offers its mail again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<u32>,
 }
 
 /// What a participant is doing.
@@ -1513,6 +1584,21 @@ pub struct Health {
     /// extension could not read since the daemon started, by `session.fault`.
     #[serde(default)]
     pub faults: Vec<InputFault>,
+    /// The Git the daemon runs, when an open team has work rules (FEAT-004); absent when none
+    /// has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitHealth>,
+}
+
+/// The Git the daemon runs, in [`Health`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitHealth {
+    /// The version found on the daemon's `PATH`; absent when none could be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// What is wrong with it, missing or too old; absent when nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
 }
 
 /// An input an attended session's hook or the pi extension could not read, in [`Health`].

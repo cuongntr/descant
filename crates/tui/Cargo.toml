@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 descant-client = { path = "../client" }
+descant-domain = { path = "../domain" }
 descant-protocol = { path = "../protocol" }
 # With its default crossterm backend, which it re-exports as `ratatui::crossterm`.
 ratatui = "0.30"

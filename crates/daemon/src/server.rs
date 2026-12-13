@@ -365,6 +365,67 @@ async fn answer(line: &str, greeted: &mut bool, shared: &Shared) -> Reply {
 
 /// Each fault of `health` with the version of its agent installed, which may be the one whose
 /// input changed.
+/// The answer to `health`: the store's report, with the agents and, when an open team has work
+/// rules, Git.
+async fn health_answer(
+    id: u64,
+    mut health: descant_protocol::Health,
+    work: bool,
+    shared: &Shared,
+) -> Response {
+    health.agents = shared.workers.agent_health().await;
+    name_versions(&mut health);
+    if work {
+        health.git = Some(git_health().await);
+    }
+    Response::result(id, &health)
+}
+
+/// The Git the daemon runs, for `health` when an open team has work rules: missing or too old,
+/// each with its fix.
+async fn git_health() -> descant_protocol::GitHealth {
+    let checked = tokio::task::spawn_blocking(|| descant_repo::Git::default().check_version())
+        .await
+        .unwrap_or_else(|e| Err(descant_repo::Error::Io(std::io::Error::other(e))));
+    git_health_of(checked)
+}
+
+fn git_health_of(
+    checked: Result<descant_repo::Version, descant_repo::Error>,
+) -> descant_protocol::GitHealth {
+    use descant_protocol::{GitHealth, Problem};
+    let min = descant_repo::MIN_VERSION;
+    match checked {
+        Ok(version) => GitHealth {
+            version: Some(version.to_string()),
+            problem: None,
+        },
+        Err(descant_repo::Error::TooOld { found }) => GitHealth {
+            version: Some(found.to_string()),
+            problem: Some(Problem {
+                what: format!(
+                    "Git {found} is too old for a team's work: Descant needs {min} or later"
+                ),
+                fix: format!(
+                    "install Git {min} or later where the daemon's `PATH` finds it: every call \
+                     of a team's work that reaches Git fails until then"
+                ),
+            }),
+        },
+        Err(e) => GitHealth {
+            version: None,
+            problem: Some(Problem {
+                what: format!("Git cannot be run, and teams with work rules need it: {e}"),
+                fix: format!(
+                    "install Git {min} or later where the daemon's `PATH` finds it, or start the \
+                     daemon from a shell whose `PATH` does (`descant daemon stop`, then \
+                     `descant daemon start`)"
+                ),
+            }),
+        },
+    }
+}
+
 fn name_versions(health: &mut descant_protocol::Health) {
     for fault in &mut health.faults {
         fault.version = health
@@ -415,11 +476,7 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
                 answer,
             };
         }
-        Served::Health(id, mut health) => {
-            health.agents = shared.workers.agent_health().await;
-            name_versions(&mut health);
-            Response::result(id, &health)
-        }
+        Served::Health(id, health, work) => health_answer(id, health, work, shared).await,
         Served::Deliver(response, recipients) => {
             for recipient in recipients {
                 shared.workers.deliver(recipient);

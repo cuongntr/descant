@@ -160,6 +160,45 @@ pub struct RunEntry {
 /// The most runs an assignment's view gives.
 const RUN_PAGE: u32 = 1_000;
 
+/// The most contested paths `status` and `view` name of a candidate; the count says how many
+/// there are.
+pub const CONTESTED_SHOWN: u32 = 10;
+
+/// An open assignment as `status` and `view` show it (FEAT-004/WP-015): the lease it holds, its
+/// latest candidate and its latest verification run, each by what the team's views name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWork {
+    /// Its id.
+    pub id: AssignmentId,
+    /// Its state, not final.
+    pub state: State,
+    /// Whether its assignee writes commits.
+    pub writable: bool,
+    /// Its assignee, once dispatched.
+    pub assignee: Option<ParticipantId>,
+    /// The preparing or live lease it holds: its id, state, holder and level.
+    pub lease: Option<(LeaseId, LeaseState, ParticipantId, String)>,
+    /// Its latest candidate.
+    pub candidate: Option<CandidateEntry>,
+    /// Its latest verification run, of whichever candidate.
+    pub run: Option<RunEntry>,
+}
+
+/// A candidate as `status` and `view` show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateEntry {
+    /// Its number, from 1 per assignment.
+    pub n: u32,
+    /// Its commit.
+    pub commit: CommitId,
+    /// How many of its paths are outside the assignment's scope.
+    pub outside: u32,
+    /// How many of those are contested: changed by another open candidate too.
+    pub contested: u32,
+    /// The first [`CONTESTED_SHOWN`] contested paths, in order.
+    pub contested_paths: Vec<String>,
+}
+
 impl Store {
     /// Founds a team as [`Store::found_team_with_prompts`] does, recording the repository a team
     /// with work rules works in: its top directory and common Git directory, in the same
@@ -815,6 +854,97 @@ impl Store {
     }
 }
 
+impl Store {
+    /// The open assignments of `team`, oldest first, each with the lease it holds, its latest
+    /// candidate and its latest run, for `status` and `view`. Every one is read, as the waiting
+    /// view names every one: the cost follows what is open, not the team's history (AC-018).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] for a row this binary cannot read; [`StoreError::Database`].
+    pub fn open_work(&self, team: TeamId) -> Result<Vec<OpenWork>, StoreError> {
+        type Row = (OpenWork, Option<(i64, u32, String, u32, u32)>, Option<i64>);
+        let rows: Vec<Row> = all(
+            &self.conn,
+            "SELECT a.id, a.state, a.writable, a.assignee, l.id, l.state, l.holder, l.level,
+                    c.id, c.n, c.commit_id,
+                    (SELECT count(*) FROM candidate_path WHERE candidate = c.id AND outside = 1),
+                    (SELECT count(*) FROM candidate_path WHERE candidate = c.id AND contested = 1),
+                    (SELECT max(v.id) FROM candidate vc
+                         JOIN verification v INDEXED BY verification_candidate
+                             ON v.candidate = vc.id
+                     WHERE vc.assignment = a.id)
+             FROM assignment a INDEXED BY assignment_open
+                 LEFT JOIN lease l INDEXED BY lease_holding_assignment
+                     ON l.assignment = a.id AND l.state IN ('preparing', 'live')
+                 LEFT JOIN candidate c ON c.assignment = a.id
+                     AND c.n = (SELECT max(n) FROM candidate WHERE assignment = a.id)
+             WHERE a.team = ?1 AND a.closed_at IS NULL ORDER BY a.id",
+            [sql(team.get())?],
+            |row| {
+                let lease = match row.get::<_, Option<i64>>(4)? {
+                    None => None,
+                    Some(id) => Some((
+                        LeaseId::new(codec::id(id)?),
+                        lease_state_from_sql(&row.get::<_, String>(5)?)?,
+                        ParticipantId::new(codec::id(row.get(6)?)?),
+                        row.get::<_, String>(7)?,
+                    )),
+                };
+                let candidate = match row.get::<_, Option<i64>>(8)? {
+                    None => None,
+                    Some(id) => Some((id, row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?)),
+                };
+                Ok((
+                    OpenWork {
+                        id: AssignmentId::new(codec::id(row.get(0)?)?),
+                        state: state_from_sql(&row.get::<_, String>(1)?)?,
+                        writable: row.get(2)?,
+                        assignee: row
+                            .get::<_, Option<i64>>(3)?
+                            .map(|p| codec::id(p).map(ParticipantId::new))
+                            .transpose()?,
+                        lease,
+                        candidate: None,
+                        run: None,
+                    },
+                    candidate,
+                    row.get(13)?,
+                ))
+            },
+        )?;
+        let run_query = format!("{RUN_ENTRY} WHERE v.id = ?1");
+        rows.into_iter()
+            .map(|(mut work, candidate, run)| {
+                if let Some((id, n, commit, outside, contested)) = candidate {
+                    let contested_paths = if contested == 0 {
+                        Vec::new()
+                    } else {
+                        all(
+                            &self.conn,
+                            "SELECT path FROM candidate_path
+                             WHERE candidate = ?1 AND contested = 1 ORDER BY path LIMIT ?2",
+                            (id, CONTESTED_SHOWN),
+                            |row| Ok(row.get::<_, String>(0)?),
+                        )?
+                    };
+                    work.candidate = Some(CandidateEntry {
+                        n,
+                        commit: commit_from_sql(&commit)?,
+                        outside,
+                        contested,
+                        contested_paths,
+                    });
+                }
+                if let Some(run) = run {
+                    work.run = first(&self.conn, &run_query, [run], run_entry)?;
+                }
+                Ok(work)
+            })
+            .collect()
+    }
+}
+
 #[cfg(feature = "test-hooks")]
 impl Store {
     /// Writes `count` writable assignments of `team`, by `creator`, each dispatched to
@@ -867,6 +997,57 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Hands back every open assignment of `team` with one candidate of three paths, one of
+    /// them outside its scope and contested, and a passed verification run that `requester`
+    /// asked for, in one transaction and outside the write rule: what `status` and `view` show
+    /// of each, for AC-018. Gives how many were handed back. Only in a build with the
+    /// `test-hooks` feature.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn record_handbacks(
+        &mut self,
+        team: TeamId,
+        requester: ParticipantId,
+    ) -> Result<usize, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (team, requester) = (sql(team.get())?, sql(requester.get())?);
+        let open: Vec<i64> = tx
+            .prepare("SELECT id FROM assignment WHERE team = ?1 AND closed_at IS NULL")?
+            .query_map([team], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let commit = "1".repeat(40);
+        for &a in &open {
+            tx.execute(
+                "UPDATE assignment SET state = 'handed_back' WHERE id = ?1",
+                [a],
+            )?;
+            tx.execute(
+                "INSERT INTO candidate (assignment, n, commit_id, ref) VALUES (?1, 1, ?2, ?3)",
+                (a, &commit, format!("refs/descant/history/{a}/1")),
+            )?;
+            let candidate = tx.last_insert_rowid();
+            for (path, outside) in [("a", false), ("b", false), ("shared", true)] {
+                tx.execute(
+                    "INSERT INTO candidate_path (candidate, path, outside, contested)
+                     VALUES (?1, ?2, ?3, ?3)",
+                    (candidate, path, outside),
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO verification (team, candidate, commit_id, requester, state,
+                                           exit_code, keep_ignored, started_at, ended_at)
+                 VALUES (?1, ?2, ?3, ?4, 'passed', 0, 0, unixepoch(), unixepoch())",
+                (team, candidate, &commit, requester),
+            )?;
+        }
+        tx.commit()?;
+        Ok(open.len())
     }
 }
 

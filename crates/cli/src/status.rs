@@ -7,20 +7,9 @@ use descant_protocol::{
     MailKind, MailState, ParticipantState, StateDir, Status, TeamStatus, WaitingSubject,
 };
 
+use descant_tui::text::{self, who};
+
 use crate::daemon;
-
-/// What isolation level `none` does not prevent, in the words `start` and `status` use
-/// (REQ-028, AC-014).
-pub(crate) const NONE_PREVENTS_NOTHING: &str = "isolation `none` prevents nothing: the worker \
-    can read and write anywhere you can, as you";
-
-/// What isolation level `worktree` does not prevent, in the words `start` uses (FEAT-004
-/// design, "Security"; AC-010).
-pub(crate) const WORKTREE_PREVENTS_NOTHING_ELSEWHERE: &str = "isolation `worktree` contains \
-    nothing: the writer works in a copy of its own but can write anywhere you can, the \
-    team's repository and other copies included; a lease and a scope prevent collisions between \
-    cooperating writers, and the checks at handback detect what a writer changed in its own \
-    copy, not elsewhere";
 
 pub(crate) fn status(state: &StateDir) -> Result<(), String> {
     let (mut client, credential) = daemon::as_human(state)?;
@@ -43,34 +32,23 @@ pub(crate) fn render(status: &Status, now: i64) -> String {
     if status.teams.is_empty() {
         out.push_str("no teams; found one with `descant team found <score>`\n");
     }
-    let mut isolation_none = false;
     for team in &status.teams {
         if team.closed {
             let _ = writeln!(out, "team {} (score {}): closed", team.name, team.score);
             continue;
         }
-        isolation_none |= team
-            .participants
-            .iter()
-            .any(|p| p.isolation.as_deref() == Some("none"));
         render_team(&mut out, team, now);
     }
-    if isolation_none {
-        let _ = writeln!(out, "\n{NONE_PREVENTS_NOTHING}.");
+    // What each level of a worker shown does not prevent (AC-010, AC-014).
+    for note in text::level_notes(&status.teams) {
+        let _ = writeln!(out, "\n{note}.");
     }
     out
 }
 
-fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
-    let _ = writeln!(out, "team {} (score {})", team.name, team.score);
-    let who = |id: u64| -> String {
-        match team.participants.iter().find(|p| p.participant == id) {
-            Some(p) if p.state == ParticipantState::Human => format!("{id} (the Human)"),
-            Some(p) => format!("{id} ({})", p.role),
-            None => id.to_string(),
-        }
-    };
-
+/// Each participant with its role; each worker with its agent, state, isolation level (AC-010,
+/// AC-014), starter, and its retries when it is held after failed turns.
+fn render_participants(out: &mut String, team: &TeamStatus) {
     out.push_str("  participants:\n");
     for p in &team.participants {
         let _ = write!(out, "    {} {}", p.participant, p.role);
@@ -90,9 +68,27 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
             p.isolation.as_deref().unwrap_or("unknown"),
         );
         if let Some(starter) = p.started_by {
-            let _ = write!(out, ", started by {}", who(starter));
+            let _ = write!(out, ", started by {}", who(team, starter));
+        }
+        if let Some(retries) = p.held {
+            let _ = write!(out, ", {}", text::held(retries));
         }
         out.push('\n');
+    }
+}
+
+fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
+    let _ = writeln!(out, "team {} (score {})", team.name, team.score);
+    let who = |id: u64| who(team, id);
+
+    render_participants(out, team);
+
+    // A conversation-only team has no work, and no line of it (G-008).
+    if let Some(work) = text::work_lines(team) {
+        out.push_str("  open assignments:\n");
+        for line in work {
+            let _ = writeln!(out, "    {line}");
+        }
     }
 
     if team.mail.is_empty() {
@@ -179,7 +175,11 @@ fn roles_with(right: &str, roles: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use descant_protocol::{MailStatus, ParticipantStatus, RefusalEntry, WaitingEntry};
+    use descant_domain::score::Isolation;
+    use descant_protocol::{
+        AssignmentState, CandidateStatus, LeaseStatus, MailStatus, OpenAssignment,
+        ParticipantStatus, RefusalEntry, TeamWork, VerificationRun, WaitingEntry,
+    };
 
     use super::*;
 
@@ -200,6 +200,7 @@ mod tests {
                     agent: None,
                     isolation: None,
                     started_by: None,
+                    held: None,
                 },
                 ParticipantStatus {
                     participant: 2,
@@ -208,6 +209,7 @@ mod tests {
                     agent: Some("pi".into()),
                     isolation: Some("none".into()),
                     started_by: Some(1),
+                    held: None,
                 },
             ],
             mail: vec![
@@ -275,6 +277,7 @@ mod tests {
                     roles: Vec::new(),
                 },
             ],
+            work: None,
         };
         let closed = TeamStatus {
             name: "old".into(),
@@ -285,6 +288,7 @@ mod tests {
             mail: Vec::new(),
             refusals: Vec::new(),
             waiting: Vec::new(),
+            work: None,
         };
         let text = render(
             &Status {
@@ -305,9 +309,222 @@ mod tests {
             "    mail 8: Descant about 2 (member) -> 1 (the Human), recorded, alert",
             "    10s ago 2 (member): route_not_allowed: send:",
             "team old (score slp): closed",
-            NONE_PREVENTS_NOTHING,
+            Isolation::None.does_not_prevent(),
         ] {
             assert!(text.contains(expected), "{expected:?} not in\n{text}");
         }
+    }
+
+    /// A conversation-only team shows no work concept (G-008).
+    #[test]
+    fn a_conversation_only_team_shows_no_work() {
+        let team = TeamStatus {
+            name: "council".into(),
+            score: "council".into(),
+            closed: false,
+            older_human_mail: false,
+            participants: vec![ParticipantStatus {
+                participant: 2,
+                role: "member".into(),
+                state: ParticipantState::Running,
+                agent: Some("pi".into()),
+                isolation: Some("none".into()),
+                started_by: None,
+                held: None,
+            }],
+            mail: Vec::new(),
+            refusals: Vec::new(),
+            waiting: Vec::new(),
+            work: None,
+        };
+        let text = render(&Status { teams: vec![team] }, 0);
+        for word in [
+            "assignment",
+            "lease",
+            "candidate",
+            "verification",
+            "repository",
+            "worktree",
+            "writer",
+        ] {
+            assert!(!text.contains(word), "{word:?} in\n{text}");
+        }
+    }
+
+    /// A team with work rules: its open assignments with lease, candidate and verification
+    /// and their commits, a held worker with its retries, and what `worktree` does not prevent,
+    /// never called containment (AC-010).
+    #[test]
+    fn a_team_with_work_shows_its_assignments_and_its_writers_level() {
+        let commit = "0123456789abcdef0123456789abcdef01234567".to_owned();
+        let team = TeamStatus {
+            name: "crew".into(),
+            score: "slp".into(),
+            closed: false,
+            older_human_mail: false,
+            participants: vec![ParticipantStatus {
+                participant: 2,
+                role: "writer".into(),
+                state: ParticipantState::Running,
+                agent: Some("codex".into()),
+                isolation: Some("worktree".into()),
+                started_by: None,
+                held: Some(1),
+            }],
+            mail: Vec::new(),
+            refusals: Vec::new(),
+            waiting: Vec::new(),
+            work: Some(TeamWork {
+                assignments: vec![
+                    OpenAssignment {
+                        assignment: 4,
+                        state: AssignmentState::Dispatched,
+                        writable: true,
+                        assignee: Some(2),
+                        lease: Some(LeaseStatus {
+                            lease: 3,
+                            state: "live".into(),
+                            holder: 2,
+                            isolation: "worktree".into(),
+                        }),
+                        candidate: None,
+                        verification: None,
+                    },
+                    OpenAssignment {
+                        assignment: 5,
+                        state: AssignmentState::HandedBack,
+                        writable: true,
+                        assignee: Some(2),
+                        lease: None,
+                        candidate: Some(CandidateStatus {
+                            candidate: 1,
+                            commit: commit.clone(),
+                            outside: 1,
+                            contested: 1,
+                            contested_paths: vec!["README.md".into()],
+                        }),
+                        verification: Some(VerificationRun {
+                            run: 9,
+                            assignment: 5,
+                            commit: commit.clone(),
+                            state: "failed".into(),
+                            exit_code: Some(1),
+                            keep_ignored: Some(false),
+                            detail: None,
+                            log: None,
+                        }),
+                    },
+                ],
+            }),
+        };
+        let text = render(&Status { teams: vec![team] }, 0);
+        for expected in [
+            "    2 writer: codex, running, isolation worktree, held after failed turns, retried 1 \
+             time\n",
+            "  open assignments:\n    assignment 4: dispatched to 2 (writer), writable\n",
+            "      lease 3: live, held by 2 (writer), isolation worktree\n",
+            "    assignment 5: handed back by 2 (writer), writable\n",
+            &format!(
+                "      candidate 1: commit {commit}; 1 path outside its scope; 1 contested: \
+                 README.md\n"
+            ),
+            &format!("      verification 9 of commit {commit}: failed, exit 1\n"),
+            Isolation::Worktree.does_not_prevent(),
+        ] {
+            assert!(text.contains(expected), "{expected:?} not in\n{text}");
+        }
+        assert!(!text.contains("isolation `none`"), "{text}");
+        for word in ["containment", "contained", "sandbox", "isolated"] {
+            assert!(!text.to_lowercase().contains(word), "{word:?} in\n{text}");
+        }
+    }
+
+    /// AC-018: a status of the size 100,000 mails and 5,000 assignments give (250 open
+    /// assignments, each handed back with a candidate and a run, a waiting item for each, 21
+    /// mails not acknowledged) renders well within the 100 ms the daemon's test leaves of
+    /// 500 ms.
+    #[test]
+    fn ac_018_a_status_of_a_long_history_renders_quickly() {
+        let commit = "0123456789abcdef0123456789abcdef01234567".to_owned();
+        let team = TeamStatus {
+            name: "crew".into(),
+            score: "slp".into(),
+            closed: false,
+            older_human_mail: true,
+            participants: vec![ParticipantStatus {
+                participant: 2,
+                role: "writer".into(),
+                state: ParticipantState::Running,
+                agent: Some("codex".into()),
+                isolation: Some("worktree".into()),
+                started_by: None,
+                held: None,
+            }],
+            mail: (1..=21)
+                .map(|m| MailStatus {
+                    mail: m,
+                    from: 2,
+                    to: 1,
+                    state: MailState::Recorded,
+                    redelivered: false,
+                    kind: Some(MailKind::Handback),
+                    reply_to: None,
+                })
+                .collect(),
+            refusals: Vec::new(),
+            waiting: (1..=250)
+                .map(|a| WaitingEntry {
+                    subject: WaitingSubject::Assignment,
+                    mail: None,
+                    worker: None,
+                    assignment: Some(a),
+                    lease: None,
+                    reason: "to_be_decided".into(),
+                    detail: "handed back, to be decided".into(),
+                    party: None,
+                    right: Some("decide".into()),
+                    roles: vec!["lead".into()],
+                })
+                .collect(),
+            work: Some(TeamWork {
+                assignments: (1..=250)
+                    .map(|a| OpenAssignment {
+                        assignment: a,
+                        state: AssignmentState::HandedBack,
+                        writable: true,
+                        assignee: Some(2),
+                        lease: None,
+                        candidate: Some(CandidateStatus {
+                            candidate: 1,
+                            commit: commit.clone(),
+                            outside: 1,
+                            contested: 1,
+                            contested_paths: vec!["shared".into()],
+                        }),
+                        verification: Some(VerificationRun {
+                            run: a,
+                            assignment: a,
+                            commit: commit.clone(),
+                            state: "passed".into(),
+                            exit_code: Some(0),
+                            keep_ignored: Some(false),
+                            detail: None,
+                            log: None,
+                        }),
+                    })
+                    .collect(),
+            }),
+        };
+        let status = Status { teams: vec![team] };
+        let mut took = Vec::new();
+        for _ in 0..10 {
+            let started = std::time::Instant::now();
+            let text = render(&status, 0);
+            took.push(started.elapsed());
+            assert_eq!(text.matches("  verification ").count(), 250);
+        }
+        eprintln!("AC-018 (FEAT-004): status rendered in {took:?}");
+        let slowest = took.iter().max().unwrap();
+        assert!(*slowest < std::time::Duration::from_millis(100), "{took:?}");
     }
 }
