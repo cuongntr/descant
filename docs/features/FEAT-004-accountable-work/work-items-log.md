@@ -494,3 +494,35 @@ FINDINGS:
   nits: scope comparison is case-sensitive (a case-insensitive file system would not see Src and src overlap); contested paths read outside the handback's write transaction (advisory, conservative); the worktree sentence adapts the design's words to one level; design clarifications only
 CAUSE: none
 ```
+
+```text
+ITEM: FEAT-004/WP-012
+RESULT: ready to accept
+COMMIT: 17d04fe (7b47928, fadf5b4, f231555, e120bc3, 17d04fe)
+TREE: 8944991b8dae0eef413d6eb5be33c600cf1cc492
+VERIFIED: full — cargo xtask verify on the branch — pass at fadf5b4, f231555, e120bc3 and 17d04fe, each at its first run; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  AC-012 running worker refused, lease_superseded after stop and reclaim — pass — daemon work.rs ac_012_a_running_writer_keeps_its_lease_and_a_stopped_ones_handback_is_refused_once_reclaimed
+  AC-012 reclaim racing start — pass — ac_012_a_reclaim_racing_a_start_has_one_consistent_outcome (both outcomes seen over 6 rounds)
+  AC-013 faults 1 to 5 through the control channel within 60 s — pass — ac_013_fault_1_… to ac_013_fault_4_…, and ac_013_ac_017_a_killed_daemon_restarts_with_its_work_as_it_was for fault 5
+  AC-017 for assignments and leases — pass — ac_013_ac_017_a_killed_daemon_restarts_with_its_work_as_it_was (assignments answer as before, preparing lease released, no mail newly acknowledged)
+  closing with a running verification and live leases; a symbolic link out of a copy not followed — pass — verification.rs closing_a_team_with_work_ends_its_work_in_one_transaction_then_removes_its_copies; copies.rs unit tests (links at each level, copies/ a link, team directory a link, a tree 5000 levels deep under a low file limit in a child process, directories 0555 and 0000)
+  crash between close and removal finished at the next start; AC-003 — pass — ac_003_a_daemon_killed_at_each_step_of_closing_a_team_with_work_leaves_all_or_nothing; ac_003_a_daemon_killed_at_each_step_of_a_reclaim_leaves_both_or_neither
+  a dispatch preparing when its team closes — pass — a_dispatch_preparing_when_its_team_closes_is_refused_and_removes_its_copy
+  every non-final assignment in the waiting view — pass — store work test with 250 open assignments
+OUTSIDE THE PACKAGE: descant status and the TUI print the waiting view's work lines in a basic form (full views WP-015); a run's log path recorded at its start
+DECISIONS: design gaps decided and written into design.md: a worker still recorded after a failed stop, and the Human, count as running for reclaim (holder_running); the running run is recorded untrustworthy inside the closing transaction and killed after it, a cancelled run recorded cancelled; removal opens every directory without following a link, removes relative to handles, gives the owner rwx where missing, holds at most 64 directories open moving deeper ones up; a running worker's copy is left for a later start's sweep; a dispatch whose team closed while preparing is refused as a call naming a closed team (not_a_member) and removes the team's copies; waiting items carry a subject, an assignment's item names its lease and a lease's its assignment, and roles with a right are given as right and roles
+NOT DONE: team.close's answer shape unchanged (the close's effects are in the team's record line)
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-012
+CHECK: PASS
+ROUND: 3
+BY: Claude Sonnet, independent subagents without the implementer's context
+TREE: round 1 on 4f2238d7 (PASS with nits, fixed), round 2 on f231555 (SEND BACK), round 3 on e120bc3 (PASS, two low findings fixed in 17d04fe); verification reused
+FINDINGS:
+  round 1: a copy could outlive a close; removal could follow a swapped team directory; removal while a failed-stop worker holds its copy; waiting view cut at 200 — fixed
+  round 2: recursion per level (fd exhaustion, stack overflow at start); directories without the owner's rights — blocking, fixed
+  round 3: the deep-tree test lowered the file limit for the whole test process (moved to a child); EPERM on chmod of an open directory — fixed
+CAUSE: code-error (round 2)
+```
