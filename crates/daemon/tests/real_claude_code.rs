@@ -895,13 +895,11 @@ fn a_real_writer_commits_in_its_copy_and_hands_back() {
     let writer = started["result"]["participant"]
         .as_u64()
         .unwrap_or_else(|| panic!("{started}"));
-    // Only `git add` and `git commit` as they are written are allowed: `git -C <dir> add` is
-    // another command, which the writer's launch does not allow.
-    let outcome = "Create the file src/hello.txt containing the single line: hello. Then run, \
-                   in your current directory, exactly these two Bash commands one at a time, \
-                   with no `cd`, no `-C` and nothing joined to them: `git add src/hello.txt`, \
-                   then `git commit -m \"Add hello\"`. Then call your tool \
-                   mcp__descant__hand_back with assignment 1 and no text.";
+    // In neutral words: how to run Git is the dispatch notice's to say.
+    let outcome = "Create the file src/hello.txt containing the single line: hello. Then run \
+                   `git add src/hello.txt` and then, as a separate command, \
+                   `git commit -m \"Add hello\"`. Then call your tool mcp__descant__hand_back \
+                   with assignment 1 and no text.";
     let created = call(
         &mut c,
         "create_assignment",

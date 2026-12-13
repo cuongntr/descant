@@ -241,7 +241,9 @@ and the stale index guard file a killed Git leaves in a copy whose worker is not
 (the copy of each such lease's holder); the next dispatch
 resets the copy whatever state the crash left it in, and its event names what it discarded, so
 paths a crashed step 2 discarded are named in no event. The
-worker is not stopped; its next turn gets the dispatch notice, which names its branch and scope.
+worker is not stopped; its next turn gets the dispatch notice, which names its branch and scope. A writable dispatch's notice also tells the writer to run Git from its copy's directory as
+plain `git add` and `git commit`, without `git -C` or `cd … &&`: the writer's launch allows
+Git commands without asking only as written there, and the boundary stays that narrow.
 A lease is released by accept or abandon, kept by send back, superseded by reclaim.
 
 ### Handback and candidates
@@ -272,7 +274,8 @@ mistake is invalid params. The commit named is resolved in the copy, so an abbre
 `HEAD`, and one that names nothing is `not_head`. `copy_dirty` names the first ten paths in
 Git's status order. A Git failure other than `copy_tampered` during these steps answers an
 internal fault and records nothing. A path Git gives that is not UTF-8 is recorded with its
-invalid bytes replaced. The answer to a writable handback carries the candidate's number.
+invalid bytes replaced, and paths that then read alike are recorded once, at the first's place
+in Git's order. The answer to a writable handback carries the candidate's number.
 
 ### Verification
 
@@ -310,7 +313,8 @@ any override (G-004).
 
 `decide` names the candidate in `candidate` and asks for an override with `override` set and
 the override's reason in `reason`; `override` without a reason is invalid params, and a reason
-given to an acceptance without `override` is not recorded. The check for a `passed` run under
+given to an acceptance without `override` is not recorded. A `candidate` given to the
+acceptance of a read-only assignment is refused `not_latest`, since it has no candidate. The check for a `passed` run under
 `require_verification` is in force from WP-009, so until WP-010 runs verifications every
 acceptance by such a role needs an override; the record's `verified` is false until then.
 

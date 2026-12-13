@@ -701,7 +701,9 @@ impl Event {
                 ..
             } => format!(
                 "Assignment {a} is dispatched to you: work on branch `{branch}` in your copy, \
-                 commit, and hand it back."
+                 commit, and hand it back. Run Git from your copy's directory, as plain \
+                 `git add` and `git commit`, without `git -C` or `cd … &&`: only those are \
+                 allowed without asking."
             ),
             Self::Dispatched { branch: None, .. } => {
                 format!("Assignment {a} is dispatched to you: answer it with hand_back.")

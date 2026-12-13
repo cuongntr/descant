@@ -194,11 +194,15 @@ impl Copies {
         // A kill here leaves the ref, named by its content, and no candidate: a retry fetches
         // it again unchanged.
         crate::crash_point("fetch");
+        // Two paths that differ only in bytes that are not UTF-8 read as one text: recorded
+        // once, at its first place in Git's order.
+        let mut seen = std::collections::HashSet::new();
         let paths = git
             .changed_paths(repository, base, &head)
             .map_err(fault)?
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
+            .filter(|path| seen.insert(path.clone()))
             .collect();
         Ok(Fetched {
             commit: head,

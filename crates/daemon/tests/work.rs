@@ -1651,6 +1651,14 @@ fn ac_008_a_second_writable_dispatch_at_none_is_refused_and_the_teams_repository
         )),
         "{given}"
     );
+    // A writer is told to run Git as the commands its launch allows without asking.
+    assert!(
+        given["text"]
+            .as_str()
+            .unwrap()
+            .contains("as plain `git add` and `git commit`, without `git -C` or `cd … &&`"),
+        "{given}"
+    );
 
     // The other writer's copy has a change of its own, which no refused dispatch touches.
     std::fs::write(world.tree(second).join("mine.txt"), "kept\n").unwrap();
@@ -2808,4 +2816,30 @@ fn risk_003_a_pruned_repository_keeps_what_a_handback_needs() {
     let (_, details) = world.events(a).pop().unwrap();
     assert_eq!(details["paths"], json!(["src/x.rs"]));
     assert_eq!(gits_own_paths(&world.project, &base, &work), ["src/x.rs"]);
+}
+
+/// Two paths that differ only in bytes that are not UTF-8 read as one text, recorded once:
+/// the handback succeeds with that one path.
+#[cfg(unix)]
+#[test]
+fn paths_that_are_not_utf8_and_read_alike_are_recorded_once() {
+    use std::os::unix::ffi::OsStrExt;
+    let world = World::new();
+    let (daemon, mut c, peers) = with_writers(&world, SCORE, 1);
+    let lead = human(&daemon);
+    let peer = peers[0];
+    let a = lead.writable(&mut c, &["src"]);
+    assert!(lead.dispatch(&mut c, a, "peer").get("result").is_some());
+    let tree = world.tree(peer);
+    std::fs::create_dir(tree.join("src")).unwrap();
+    for name in [&b"src/a\xff"[..], &b"src/a\xfe"[..]] {
+        std::fs::write(tree.join(std::ffi::OsStr::from_bytes(name)), "x\n").unwrap();
+    }
+    git(&tree, &["add", "--all"]);
+    git(&tree, &["commit", "--quiet", "--message=bytes"]);
+    let answer = worker(&world, peer).hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(done(&answer)["candidate"], 1, "{answer}");
+    let (_, details) = world.events(a).pop().unwrap();
+    assert_eq!(details["paths"], json!(["src/a\u{fffd}"]));
+    assert_eq!(details["outside"], json!([]));
 }
