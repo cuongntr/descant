@@ -265,3 +265,37 @@ AC-020:
 - attended: sessions.rs ac_020_an_attended_session_is_given_the_humans_role_card (found, attend, team.describe, turn_start; none before attending); pi attended.test.ts (found, attend, team, and the system prompt before_agent_start returns); MCP initialize carries Descant's instructions (mcp serve.rs).
 CHECK: independent check (Sonnet, no implementer context): PASS with three nits; the score name in the card and a partial private file left on a failed write were fixed in fca32d1; the third (a team lookup by scan) left as is.
 ```
+
+```text
+ITEM: FEAT-004/WP-021
+RESULT: ready to accept
+COMMIT: 7746349 (implementation a53554b, the check's nits 7746349)
+TREE: b0674309e0696e6dabfdf7dcefba2c0cf5aeb2fd
+VERIFIED: full — cargo xtask verify in a clean worktree — pass on a53554b and again on 7746349 (fmt, clippy pedantic, every test, pi build and tests, dependency direction, offline scenarios) — about 10 min each
+ACCEPTANCE:
+  AC-023 — pass — workers.rs ac_023_a_worker_its_provider_fails_twice_is_held_until_it_is_retried (no third offer, mail pending and marked, one held alert to the Human, Held record, waiting view held/recipient_held with the Human and "retried 0 times", kept across a daemon kill and restart and a stop and start, retry offers the batch marked, one more failure holds nothing, the next holds, a completed turn resets the retries); ac_023_only_the_starter_retries_and_a_worker_three_times_at_most (alert to a running starter, start_not_allowed for another worker, not_held, retries_exhausted at the fourth by a worker, the Human's fourth allowed, party moves to the Human when the starter stops); ac_023_a_failure_at_the_usage_limit_holds_nothing (Codex usageLimitExceeded); ac_023_each_agents_failure_of_its_provider_holds_its_worker (Claude Code unreachable, Codex overloaded, pi overloaded and unreachable); domain authorize table test; store/tests/hold.rs (count, hold with alert, retry, forged client id)
+           real agents, no quota: a_real_worker_whose_provider_cannot_be_reached… (Claude Code, closed ANTHROPIC_BASE_URL), a_real_pi_worker_whose_provider_cannot_be_reached… (models.json at a closed port), a_real_codex_worker_whose_provider_is_overloaded… (a 503 stand-in; WP-001: Codex never ends an unreachable turn) — each pass, Codex twice
+           seen failing: n/a, new behaviour; the store crash tests fail without the transaction (checked by the crash helper's exit status)
+  AC-024 — pass — ac_024_an_agent_waiting_on_its_provider_gives_one_alert_a_turn_and_no_hold (Claude api_retry twice in a turn: one alert; pi auto_retry_start three times: one; Codex error willRetry over two turns: two); parser tests on WP-001's fixtures for each agent
+  crash tests — pass — store/tests/hold.rs ac_023_a_crash_at_each_write_of_a_hold_leaves_all_of_it_or_none (points hold, alert), ac_023_a_crash_in_a_retry_leaves_the_worker_held_and_uncounted (point retry)
+  parser tests — pass — agents tests on provider-overloaded/unreachable/waiting fixtures of each agent; usage and token limits are other
+OUTSIDE THE PACKAGE: the real tool tests of the three agents now also call retry; pi::TOOLS gains retry
+DECISIONS: the failure count is derived from turn reasons since the last completed turn (no column; design corrected in place); an alert whose client id a worker used first takes a random suffix (design says so); a held or exhausted starter defers to the Human; Codex's refused turn/start records fixed words
+NOT DONE: the real Codex tools test with its new retry call did not complete: gpt-5.6-luna was at capacity in five runs over forty minutes (Codex waits 310 to 372 s silently before its second attempt; added to the WP-001 note); Claude Code and pi passed it; the exit suite repeats it
+RISK ACCEPTED: none beyond the Codex run above
+
+ITEM: FEAT-004/WP-021
+CHECK: PASS
+ROUND: 1
+BY: Claude Sonnet, independent subagent without the implementer's context
+TREE: a53554b's tree; its full verification reused
+RAN: nothing (a verification ran meanwhile); read the diff against the design
+FINDINGS:
+  1. turn-end record written before the hold transaction — nit, fixed in 7746349 (in the hold's record)
+  2. Codex refused start never provider — nit, design now says so
+  3. held starter named to act — nit, fixed (the Human)
+  4. no domain test of retry — nit, added
+  5. dead match arm — nit, removed
+  6. Codex error text in the team record — nit, fixed words
+  7. alert wording after retries — nit, fixed
+```
