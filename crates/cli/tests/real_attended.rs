@@ -918,43 +918,63 @@ fn uses_the_work_tools(agent: Agent) {
     let mut session = world.session(agent, &project);
     if agent == Agent::Codex {
         found(&world, &mut session, "lead-peer");
-        prompt(
-            &mut session,
+        let mark = session.mark();
+        session.type_line(
             "Call Descant's create_assignment tool once, with the outcome `Read a.txt.` and the \
-             base HEAD. Tell me in one line what it answered, then reply with the word REFUSED \
-             followed directly by the digit 2.",
-            "REFUSED2",
+             base HEAD, and tell me in one line what it answered.",
         );
-        assert!(
-            world.transcripts().contains("work_not_allowed"),
-            "the call in a conversation-only team was not refused `work_not_allowed`"
-        );
+        let deadline = Instant::now() + TURN;
+        while !world.transcripts().contains("work_not_allowed") {
+            assert!(
+                Instant::now() < deadline,
+                "the call in a conversation-only team was not refused `work_not_allowed`:\n{}",
+                session.text_since(mark)
+            );
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        std::thread::sleep(Duration::from_secs(30));
     }
     found(&world, &mut session, "lead-reviewer");
-    prompt(
-        &mut session,
+    // The assignments are what is checked, not a word the model is asked to end with: a
+    // provider may fail the turn after the calls (RISK-101).
+    let mark = session.mark();
+    session.type_line(
         "Call Descant's create_assignment tool twice, with the base HEAD each time: once with \
          the outcome `Say what a.txt holds.`, read-only; once with the outcome `Add b.txt.`, \
-         writable, with the scope `.`. Then reply with the word CREATED followed directly by the \
-         digit 6.",
-        "CREATED6",
+         writable, with the scope `.`.",
     );
-    let listed = world.ok(&project, &["assignment", "list", "--team", "lead-reviewer"]);
-    assert!(
-        listed.contains("(read-only)") && listed.contains("(writable in .)"),
-        "{listed}"
-    );
+    let deadline = Instant::now() + TURN;
+    loop {
+        let listed = world.ok(&project, &["assignment", "list", "--team", "lead-reviewer"]);
+        if listed.contains("(read-only)") && listed.contains("(writable in .)") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{listed}\n{}",
+            session.text_since(mark)
+        );
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    // Its turn ends before the daemon stops.
+    std::thread::sleep(Duration::from_secs(30));
     world.ok(&project, &["daemon", "stop"]);
-    prompt(
-        &mut session,
-        "Call Descant's assignments tool once and tell me in one line what it answered, then \
-         reply with the word ANSWERED followed directly by the digit 7.",
-        "ANSWERED7",
+    // The tool's answer, in the session's transcript, is what is checked: a model may end the
+    // turn asking whether to start Descant rather than with a word asked for.
+    let mark = session.mark();
+    session.type_line(
+        "Call Descant's assignments tool once and tell me in one line what it answered. Do not \
+         start anything.",
     );
-    assert!(
-        world.transcripts().contains("daemon_unreachable"),
-        "the work tool's answer did not say the daemon is unreachable"
-    );
+    let deadline = Instant::now() + TURN;
+    while !world.transcripts().contains("daemon_unreachable") {
+        assert!(
+            Instant::now() < deadline,
+            "the work tool's answer did not say the daemon is unreachable:\n{}",
+            session.text_since(mark)
+        );
+        std::thread::sleep(Duration::from_secs(3));
+    }
 }
 
 #[test]
