@@ -465,3 +465,32 @@ FINDINGS:
   round 2: no test of the retry path (reasoned); the same pid-file pattern in common/mod.rs version-hang fixture — follow-up
 CAUSE: code-error (round 1)
 ```
+
+```text
+ITEM: FEAT-004/WP-011
+RESULT: ready to accept
+COMMIT: b8c7562 (bb901e2, b8c7562)
+TREE: 230e9e1ea9c96493d6371bb5b71484269f205fce
+VERIFIED: full — cargo xtask verify on the branch — pass at the first run; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  AC-009 under slp — pass — daemon work.rs ac_009_ac_011_parallel_writers_under_slp (two disjoint writers live at once at the exact base, both hand back; an overlapping third refused scope_conflict naming the path, nothing moved)
+  AC-009 under lead-reviewer — pass — ac_009_parallel_writers_under_lead_reviewer
+  AC-009 limit of two — pass — ac_009_a_third_disjoint_writer_is_refused_naming_the_limit_of_two
+  AC-009 none and worktree mixed — pass — ac_009_a_writer_at_none_excludes_writers_at_worktree_and_they_it
+  concurrent overlapping dispatches, one wins — pass — of_concurrent_dispatches_whose_scopes_overlap_exactly_one_wins (4 connections behind a barrier, 6 rounds)
+  AC-011 — pass — in the slp test (an uncontested outside path accepted without override; a contested one needs an override with a reason)
+  AC-010 control channel, setup, start — pass — start answers and status show the level; cli work.rs start_shows_a_writers_level_and_what_worktree_does_not_prevent; cli setup.rs setup_lists_then_sets_up_once_and_removal_puts_everything_back; schema descriptions of isolation fields and the start tool; no product text says containment of a level
+OUTSIDE THE PACKAGE: none (most behaviour was built in WP-006 to WP-010; this package adds its tests and the AC-010 wording)
+DECISIONS: design gaps decided and written into design.md (Security): setup, which knows no team, gives the trust sentence for every team with work rules; on the control channel, whose answers carry the level's name alone, the schema's descriptions of each isolation field and of the start tool say what worktree does not prevent
+NOT DONE: the sentence in status and view (WP-015 by the plan)
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-011
+CHECK: PASS
+ROUND: 1
+BY: Claude Sonnet, independent subagent without the implementer's context
+TREE: 230e9e1ea9c96493d6371bb5b71484269f205fce; verification reused; reran the new daemon tests and the start test
+FINDINGS:
+  nits: scope comparison is case-sensitive (a case-insensitive file system would not see Src and src overlap); contested paths read outside the handback's write transaction (advisory, conservative); the worktree sentence adapts the design's words to one level; design clarifications only
+CAUSE: none
+```
