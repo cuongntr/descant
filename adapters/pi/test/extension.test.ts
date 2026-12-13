@@ -83,10 +83,24 @@ function parsed(result: { content: { text: string }[] }): Record<string, unknown
 
 test("the tools are the schema's, and each calls the daemon", { skip: !bin && "DESCANT_BIN is not set" }, async () => {
   const { tools } = await load({ DESCANT_STATE_DIR: state, DESCANT_CREDENTIAL_FILE: credentialFile });
-  // A worker's set, written here: the attended tools of the schema are not a worker's.
+  // Every tool a worker may be given, written here: the attended tools of the schema are not a
+  // worker's. Without DESCANT_TOOLS, the extension registers them all.
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ["assignments", "create_assignment", "dispatch", "retry", "send", "start", "team"],
+    [
+      "abandon",
+      "answer",
+      "ask",
+      "assignments",
+      "create_assignment",
+      "decide",
+      "dispatch",
+      "hand_back",
+      "retry",
+      "send",
+      "start",
+      "team",
+    ],
   );
   assert.deepEqual(
     tools.map((t) => [t.name, t.description, t.parameters]),
@@ -96,6 +110,21 @@ test("the tools are the schema's, and each calls the daemon", { skip: !bin && "D
   const described = await team.execute("1", {});
   assert.notEqual(described.isError, true, described.content[0]!.text);
   assert.equal(parsed(described)["role"], "lead");
+});
+
+test("a worker registers only the tools the daemon chose for its role", async () => {
+  const env = { DESCANT_STATE_DIR: "/nowhere", DESCANT_CREDENTIAL_FILE: "/nowhere" };
+  const peer = await load({ ...env, DESCANT_TOOLS: "team,send,start,retry,ask,hand_back,assignments" });
+  assert.deepEqual(
+    peer.tools.map((t) => t.name).sort(),
+    ["ask", "assignments", "hand_back", "retry", "send", "start", "team"],
+  );
+  // A role without work rights: none of the work tools.
+  const talk = await load({ ...env, DESCANT_TOOLS: "team,send,start,retry" });
+  assert.deepEqual(
+    talk.tools.map((t) => t.name).sort(),
+    ["retry", "send", "start", "team"],
+  );
 });
 
 test("a refused call answers the code the CLI gets", { skip: !bin && "DESCANT_BIN is not set" }, async () => {

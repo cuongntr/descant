@@ -529,6 +529,8 @@ fn reported_tools(real: &Real) -> Vec<Value> {
         credential_file: &state.join("none.credential").display().to_string(),
         state_dir: &state.display().to_string(),
         card_file: None,
+        // A role without work rights, as `refuser`, lists Descant's four.
+        tools: "team,send,start,retry",
     };
     let launch = descant_agents::pi::launch(Some(MODEL), &paths);
     let mut pi = Command::new(real_pi())
@@ -579,12 +581,19 @@ fn a_real_pi_worker_is_given_descants_tools_and_starts_no_sub_agent() {
     };
     let tools = reported_tools(&real);
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    let mut expected: Vec<&str> = descant_agents::pi::TOOLS.split(',').collect();
+    let given = descant_agents::pi::tools(&descant_agents::pi::Paths {
+        extension: "",
+        credential_file: "",
+        state_dir: "",
+        card_file: None,
+        tools: &Tool::list(&Tool::BASE),
+    });
+    let mut expected: Vec<&str> = given.split(',').collect();
     let mut sorted = names.clone();
     sorted.sort_unstable();
     expected.sort_unstable();
     assert_eq!(sorted, expected, "{tools:?}");
-    for tool in Tool::WORKER {
+    for tool in Tool::BASE {
         let given = tools
             .iter()
             .find(|t| t["name"] == tool.name())
@@ -654,7 +663,7 @@ fn a_real_pi_worker_is_refused_with_the_clis_codes() {
             .unwrap_or_else(|| panic!("no end of {}", tool.name()));
         (started["args"].clone(), ended.clone())
     };
-    for tool in Tool::WORKER {
+    for tool in Tool::BASE {
         let (args, _) = call(tool);
         let schema = tool.input_schema();
         let takes = schema["properties"]

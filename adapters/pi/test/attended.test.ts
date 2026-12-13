@@ -205,7 +205,22 @@ test("with no daemon ever started, the session has the attended tools and `found
   // The attended set, written here.
   assert.deepEqual(
     [...pi.tools.keys()].sort(),
-    ["assignments", "attend", "create_assignment", "dispatch", "found", "retry", "send", "start", "team"],
+    [
+      "abandon",
+      "answer",
+      "ask",
+      "assignments",
+      "attend",
+      "create_assignment",
+      "decide",
+      "dispatch",
+      "found",
+      "hand_back",
+      "retry",
+      "send",
+      "start",
+      "team",
+    ],
   );
   const team = await pi.tool("team", {});
   assert.equal(team["refusal"], "daemon_unreachable", JSON.stringify(team));

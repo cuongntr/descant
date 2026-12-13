@@ -49,7 +49,8 @@ def launch(state, credential, human_servers=()):
                  "-c", f"mcp_servers.{name}.enabled=false"]
     args += ["-c", "mcp_servers.descant.enabled=true",
              "-c", f"mcp_servers.descant.command={json.dumps(DESCANT)}",
-             "-c", "mcp_servers.descant.args=" + json.dumps(["mcp", "--credential-file", credential]),
+             "-c", "mcp_servers.descant.args=" + json.dumps(["mcp", "--credential-file", credential,
+                                                             "--tools", "team,send,start,retry"]),
              "-c", "mcp_servers.descant.env={DESCANT_STATE_DIR = " + json.dumps(state) + "}",
              "-c", 'mcp_servers.descant.default_tools_approval_mode="approve"',
              # Cheap: the recordings are of the protocol, not of the answers.

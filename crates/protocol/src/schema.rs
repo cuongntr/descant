@@ -12,8 +12,8 @@ use serde_json::{Map, Value, json};
 use crate::{
     AssignmentCreated, Assignments, CloseResult, DaemonStatus, Dispatched, Faulted, FoundResult,
     Health, HelloResult, Inbox, PROTOCOL_VERSION, Request, Response, RetryResult, SendResult,
-    SessionState, StartResult, Status, StopResult, Stopping, TeamDescription, TurnEnded,
-    TurnStarted, View, Waited, tools,
+    SessionState, StartResult, Status, StopResult, Stopping, TeamDescription, Transitioned,
+    TurnEnded, TurnStarted, View, Waited, tools,
 };
 
 /// Each method's result schema, by method name, in the order given.
@@ -57,6 +57,11 @@ pub fn document() -> Value {
         "create_assignment" => AssignmentCreated,
         "dispatch" => Dispatched,
         "assignments" => Assignments,
+        "ask" => Transitioned,
+        "answer" => Transitioned,
+        "hand_back" => Transitioned,
+        "decide" => Transitioned,
+        "abandon" => Transitioned,
     );
     let tools = tools::document(&mut generator, &tools::Tool::WORKER);
     let attended_tools = tools::document(&mut generator, &tools::Tool::ATTENDED);

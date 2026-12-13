@@ -21,7 +21,14 @@ const TOOLS: DescantTools<'static> = DescantTools {
     program: "/work/bin/descant",
     credential_file: "/work/state/workers/7.credential",
     state_dir: "/work/state",
+    tools: "team,send,start,retry",
 };
+
+/// The server's arguments as the recordings made before a worker's tools were chosen from its
+/// role (FEAT-004/WP-007) hold them, and as [`TOOLS`] launches them.
+const RECORDED_ARGS: &str =
+    r#""args":["mcp","--credential-file","/work/state/workers/7.credential"]"#;
+const LAUNCHED_ARGS: &str = r#""args":["mcp","--credential-file","/work/state/workers/7.credential","--tools","team,send,start,retry"]"#;
 
 /// How the daemon's per-worker task would settle what the worker reported.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,7 +49,9 @@ fn transcript(name: &str) -> String {
         "{}/tests/transcripts/codex/{name}.jsonl",
         env!("CARGO_MANIFEST_DIR")
     );
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+        .replace(RECORDED_ARGS, LAUNCHED_ARGS)
 }
 
 fn session(permissions: Permissions) -> Session {
@@ -1026,7 +1035,7 @@ fn the_launch_disables_the_humans_servers_and_names_descants() {
             "mcp_servers.\"my server\".enabled=false",
             "mcp_servers.descant.enabled=true",
             "mcp_servers.descant.command=\"/work/bin/descant\"",
-            "mcp_servers.descant.args=[\"mcp\", \"--credential-file\", \"/work/state/workers/7.credential\"]",
+            "mcp_servers.descant.args=[\"mcp\", \"--credential-file\", \"/work/state/workers/7.credential\", \"--tools\", \"team,send,start,retry\"]",
             "mcp_servers.descant.env={DESCANT_STATE_DIR = \"/work/state\"}",
             "mcp_servers.descant.default_tools_approval_mode=\"approve\"",
         ]
@@ -1042,6 +1051,7 @@ fn paths_and_names_are_given_as_toml_strings() {
         program: odd,
         credential_file: odd,
         state_dir: odd,
+        tools: "team",
     };
     let args = codex::launch(&tools, &[odd.to_owned()]).args;
     let mut checked = 0;

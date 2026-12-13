@@ -522,6 +522,7 @@ fn a_real_worker_asked_for_a_sub_agent_starts_none() {
         program: "/bin/false",
         credential_file: "/nonexistent",
         state_dir: "/nonexistent",
+        tools: "team,send,start,retry",
     };
     let args = claude_code::launch(Some("haiku"), Permissions::Allow, &tools, None).args;
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
@@ -604,6 +605,8 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
         program: wrapper.to_str().unwrap(),
         credential_file: credential.to_str().unwrap(),
         state_dir: &state,
+        // A role without work rights, as `refuser`, lists Descant's four.
+        tools: "team,send,start,retry",
     };
     let args = claude_code::launch(Some("haiku"), Permissions::Refuse, &tools, None).args;
     let events = one_turn(
@@ -644,7 +647,7 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
     // The tools were given to the agent as `protocol` defines them: names, descriptions and
     // parameters.
     let listed = listed_tools(&told);
-    let defined: Vec<Value> = Tool::WORKER
+    let defined: Vec<Value> = Tool::BASE
         .iter()
         .map(|t| json!({"name": t.name(), "description": t.description(), "inputSchema": t.input_schema()}))
         .collect();
@@ -659,7 +662,7 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
             .unwrap_or_else(|| panic!("no call of {name}: {calls:#?}"))
     };
     // Every parameter the agent sent is one the tool takes, and every one it requires is sent.
-    for tool in Tool::WORKER {
+    for tool in Tool::BASE {
         let (used, _, _) = call(tool);
         let schema = tool.input_schema();
         let sent: Vec<&String> = used["input"].as_object().unwrap().keys().collect();

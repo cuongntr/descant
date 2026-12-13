@@ -107,7 +107,7 @@ pub fn launch(tools: &DescantTools<'_>, human_servers: &[String]) -> Launch {
     let server = format!("mcp_servers.{TOOLS_SERVER}");
     set(format!("{server}.enabled"), "true".into());
     set(format!("{server}.command"), toml_string(tools.program));
-    let server_args = ["mcp", "--credential-file", tools.credential_file].map(toml_string);
+    let server_args = tools.server_args().map(toml_string);
     set(
         format!("{server}.args"),
         format!("[{}]", server_args.join(", ")),
@@ -277,7 +277,7 @@ fn as_launched(entry: &Value, tools: &DescantTools<'_>) -> bool {
     };
     let launched = json!({
         "command": tools.program,
-        "args": ["mcp", "--credential-file", tools.credential_file],
+        "args": tools.server_args(),
         "env": {"DESCANT_STATE_DIR": tools.state_dir},
         "enabled": true,
         "default_tools_approval_mode": "approve",

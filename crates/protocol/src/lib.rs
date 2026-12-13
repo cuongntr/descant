@@ -23,6 +23,7 @@ pub mod tools;
 
 use std::collections::BTreeMap;
 
+use descant_domain::assignment::Act;
 use descant_domain::authorize::{self, Action, DaemonAction, SessionAction, TeamAction};
 use descant_domain::mail;
 use schemars::JsonSchema;
@@ -162,6 +163,31 @@ pub enum Call {
     /// Any participant of a team with work rules (FEAT-004). Answered with [`Assignments`].
     #[serde(rename = "assignments")]
     Assignments(Authenticated<AssignmentsArgs>),
+    /// Asks about a dispatched assignment: its assignee only. The dispatcher and the
+    /// participants whose role may `answer` get a notice of kind `ask` (FEAT-004). Answered with
+    /// [`Transitioned`].
+    #[serde(rename = "ask")]
+    Ask(Authenticated<AssignmentText>),
+    /// Answers a question on a dispatched assignment, as the work right `answer` allows. The
+    /// assignee gets a notice of kind `note`, in reply to the question's notice the answerer
+    /// received (FEAT-004). Answered with [`Transitioned`].
+    #[serde(rename = "answer")]
+    Answer(Authenticated<AssignmentText>),
+    /// Hands a dispatched read-only assignment back with a text: its assignee only. The
+    /// dispatcher and the participants whose role may `decide` get a notice of kind `handback`
+    /// (FEAT-004). Answered with [`Transitioned`].
+    #[serde(rename = "hand_back")]
+    HandBack(Authenticated<AssignmentText>),
+    /// Accepts, sends back or abandons a handed-back assignment, as the work right `decide`
+    /// allows. Its assignee and dispatcher get a notice, of kind `rework` for a send back and
+    /// `note` otherwise (FEAT-004). Answered with [`Transitioned`].
+    #[serde(rename = "decide")]
+    Decide(Authenticated<DecideArgs>),
+    /// Abandons a created or dispatched assignment, with a reason: its creator, with the right
+    /// `create`, or a role with `decide`. Its assignee and dispatcher get a notice of kind
+    /// `note` (FEAT-004). Answered with [`Transitioned`].
+    #[serde(rename = "abandon")]
+    Abandon(Authenticated<AbandonArgs>),
 }
 
 impl Call {
@@ -193,6 +219,11 @@ impl Call {
             Self::CreateAssignment(_) => "create_assignment",
             Self::Dispatch(_) => "dispatch",
             Self::Assignments(_) => "assignments",
+            Self::Ask(_) => "ask",
+            Self::Answer(_) => "answer",
+            Self::HandBack(_) => "hand_back",
+            Self::Decide(_) => "decide",
+            Self::Abandon(_) => "abandon",
         }
     }
 
@@ -262,6 +293,11 @@ impl Call {
                 team: call.args.team.as_deref(),
                 action: TeamAction::Assignments,
             },
+            Self::Ask(call) => on_assignment(call.args.team.as_deref(), Act::Ask),
+            Self::Answer(call) => on_assignment(call.args.team.as_deref(), Act::Answer),
+            Self::HandBack(call) => on_assignment(call.args.team.as_deref(), Act::HandBack),
+            Self::Decide(call) => on_assignment(call.args.team.as_deref(), Act::Decide),
+            Self::Abandon(call) => on_assignment(call.args.team.as_deref(), Act::Abandon),
         }
     }
 
@@ -293,7 +329,18 @@ impl Call {
             Self::CreateAssignment(call) => call.caller(),
             Self::Dispatch(call) => call.caller(),
             Self::Assignments(call) => call.caller(),
+            Self::Ask(call) | Self::Answer(call) | Self::HandBack(call) => call.caller(),
+            Self::Decide(call) => call.caller(),
+            Self::Abandon(call) => call.caller(),
         }
+    }
+}
+
+/// An act on one assignment of `team`, for `domain::authorize`.
+fn on_assignment(team: Option<&str>, act: Act) -> Action<'_> {
+    Action::Team {
+        team,
+        action: TeamAction::OnAssignment(act),
     }
 }
 
@@ -699,6 +746,80 @@ pub struct Dispatched {
     /// dispatched to itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<u64>,
+}
+
+/// The params of `ask`, `answer` and `hand_back`: an assignment and a text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentText {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The assignment's id.
+    pub assignment: u64,
+    /// The question, the answer, or what a read-only assignment hands back, in words.
+    pub text: MailText,
+}
+
+/// What a decision on a handed-back assignment is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionKind {
+    /// Accept what was handed back. The assignment ends.
+    Accept,
+    /// Return it to its assignee, with a reason, to be done again.
+    SendBack,
+    /// End it, with a reason.
+    Abandon,
+}
+
+/// The params of `decide`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DecideArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The assignment's id.
+    pub assignment: u64,
+    /// What is decided.
+    pub decision: DecisionKind,
+    /// Why, in words: needed to send back or abandon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<MailText>,
+}
+
+/// The params of `abandon`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AbandonArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The assignment's id.
+    pub assignment: u64,
+    /// Why, in words.
+    pub reason: MailText,
+}
+
+/// The result of `ask`, `answer`, `hand_back`, `decide` and `abandon`: the transition recorded,
+/// and the notices it mailed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Transitioned {
+    /// The assignment's id.
+    pub assignment: u64,
+    /// Where it is now.
+    pub state: AssignmentState,
+    /// The id of the event recorded in its history.
+    pub event: u64,
+    /// The notices mailed about it, one per recipient; the caller gets none.
+    pub notices: Vec<NoticeSent>,
+}
+
+/// One notice of a transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoticeSent {
+    /// Its recipient's participant id.
+    pub to: u64,
+    /// The mail's id.
+    pub mail: u64,
 }
 
 /// The params of `assignments`.

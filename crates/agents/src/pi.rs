@@ -40,11 +40,10 @@ pub const EXTENSION: &str = include_str!("../../../adapters/pi/dist/descant-pi.j
 /// permissions.
 pub const PERMISSION_TITLE: &str = "descant: permission";
 
-/// The tools a worker is given, in place of any selection the Human's settings make: pi's
-/// default tools (`read,bash,edit,write`), and Descant's, which an allowlist must name for pi
-/// to give them. The daemon's tests check that these are all of `protocol`'s tools.
-pub const TOOLS: &str =
-    "read,bash,edit,write,team,send,start,retry,create_assignment,dispatch,assignments";
+/// pi's own tools a worker is given, its default ones, in place of any selection the Human's
+/// settings make. Its `--tools` names them, then Descant's tools the daemon chose for the
+/// worker's role, which an allowlist must name for pi to give them.
+pub const OWN_TOOLS: &str = "read,bash,edit,write";
 
 /// The variables pi sets for the commands its tools run (pi 1.8.0's
 /// `docs/environment-variables.md`), which a worker started from one must not inherit.
@@ -82,6 +81,19 @@ pub struct Paths<'a> {
     /// The 0600 file holding the worker's role card, which pi reads and adds to its own system
     /// prompt (D-015); `None` for none.
     pub card_file: Option<&'a str>,
+    /// Descant's tools the worker lists, their names joined by commas, chosen by the daemon
+    /// from its role: pi's `--tools` names them, and the extension registers only them.
+    pub tools: &'a str,
+}
+
+/// The value of a worker's `--tools`: pi's own tools, then Descant's of `paths`.
+#[must_use]
+pub fn tools(paths: &Paths<'_>) -> String {
+    if paths.tools.is_empty() {
+        OWN_TOOLS.to_owned()
+    } else {
+        format!("{OWN_TOOLS},{}", paths.tools)
+    }
 }
 
 /// The command that starts a pi worker: RPC on stdio, no session kept on disk, none of the
@@ -106,7 +118,7 @@ pub fn launch(model: Option<&str>, paths: &Paths<'_>) -> Launch {
     .map(str::to_owned)
     .to_vec();
     args.extend(["-e".into(), paths.extension.to_owned()]);
-    args.extend(["--tools".into(), TOOLS.to_owned()]);
+    args.extend(["--tools".into(), tools(paths)]);
     if let Some(model) = model {
         args.extend(["--model".into(), model.to_owned()]);
     }
@@ -120,7 +132,7 @@ pub fn launch(model: Option<&str>, paths: &Paths<'_>) -> Launch {
 }
 
 /// The variables the extension reads, for the worker's environment: where the daemon is, the
-/// worker's credential file, and whether its role refuses permissions.
+/// worker's credential file, the tools it registers, and whether its role refuses permissions.
 #[must_use]
 pub fn environment(paths: &Paths<'_>, permissions: Permissions) -> Vec<(String, String)> {
     let permissions = match permissions {
@@ -130,6 +142,7 @@ pub fn environment(paths: &Paths<'_>, permissions: Permissions) -> Vec<(String, 
     [
         ("DESCANT_STATE_DIR", paths.state_dir),
         ("DESCANT_CREDENTIAL_FILE", paths.credential_file),
+        ("DESCANT_TOOLS", paths.tools),
         ("DESCANT_PERMISSIONS", permissions),
     ]
     .into_iter()

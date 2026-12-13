@@ -1,6 +1,9 @@
 //! The agent tools: their names and params as every agent is given them (AC-005), and the call
 //! each makes.
 
+use std::collections::BTreeMap;
+
+use descant_domain::score::{Isolation, Limits, Right, Role, RoleName, Score};
 use descant_protocol::tools::{By, FoundParams, Tool, ToolError};
 use descant_protocol::{Call, Credential, ReadScore, Refusal, SessionAgent, SessionCaller};
 use serde_json::{Value, json};
@@ -16,9 +19,15 @@ fn a_workers_tools_are_team_send_start_retry_and_the_work_tools_and_a_sessions_f
         "retry",
         "create_assignment",
         "dispatch",
+        "ask",
+        "answer",
+        "hand_back",
+        "decide",
+        "abandon",
         "assignments",
     ];
     assert_eq!(names(&Tool::WORKER), worker);
+    assert_eq!(names(&Tool::BASE), worker[..4]);
     assert_eq!(
         names(&Tool::ATTENDED),
         [&worker[..], &["found", "attend"]].concat()
@@ -28,6 +37,118 @@ fn a_workers_tools_are_team_send_start_retry_and_the_work_tools_and_a_sessions_f
     }
     for name in ["found", "attend", "stop"] {
         assert_eq!(Tool::named(&Tool::WORKER, name), None, "{name}");
+    }
+}
+
+fn name(text: &str) -> RoleName {
+    RoleName::new(text).unwrap()
+}
+
+/// A score of `roles`, each with its rights, founded by the first; every role messages and
+/// starts every other.
+fn score_of(roles: &[(&str, &[Right])]) -> Score {
+    let all: Vec<RoleName> = roles.iter().map(|(r, _)| name(r)).collect();
+    let declared: BTreeMap<RoleName, Role> = roles
+        .iter()
+        .map(|(role, work)| {
+            let declared = Role {
+                may_message: all.iter().cloned().collect(),
+                may_start: all.iter().cloned().collect(),
+                work: work.iter().copied().collect(),
+                isolation: if work.contains(&Right::Write) {
+                    Isolation::Worktree
+                } else {
+                    Isolation::None
+                },
+                max_instances: 4,
+                ..Role::default()
+            };
+            (name(role), declared)
+        })
+        .collect();
+    let work = roles.iter().any(|(_, work)| !work.is_empty());
+    let limits = Limits {
+        max_participants: 8,
+        max_writers: work.then_some(3),
+    };
+    Score::new(all[0].clone(), limits, declared).unwrap()
+}
+
+/// AC-001 and AC-014 for the tools: a worker's set is chosen from its role. Under `slp`'s
+/// rights the supervisor lists no work tool, the lead every one of the coordinator's, a peer
+/// asking, handing back and the list; under `lead-reviewer`'s, the reviewer deciding and
+/// abandoning besides; in a conversation-only score no role lists one.
+#[test]
+fn a_workers_tools_are_chosen_from_its_role() {
+    let names = |set: Vec<Tool>| -> Vec<&str> { set.iter().map(|t| t.name()).collect() };
+    let base = ["team", "send", "start", "retry"];
+    let with = |work: &[&'static str]| [&base[..], work].concat();
+    let slp = score_of(&[
+        ("supervisor", &[]),
+        (
+            "lead",
+            &[
+                Right::Create,
+                Right::Dispatch,
+                Right::Answer,
+                Right::Decide,
+                Right::Verify,
+            ],
+        ),
+        ("peer", &[Right::Write]),
+    ]);
+    assert_eq!(names(Tool::of_role(&slp, &name("supervisor"))), base);
+    assert_eq!(
+        names(Tool::of_role(&slp, &name("lead"))),
+        with(&[
+            "create_assignment",
+            "dispatch",
+            "ask",
+            "answer",
+            "hand_back",
+            "decide",
+            "abandon",
+            "assignments"
+        ])
+    );
+    let peer = with(&["ask", "hand_back", "assignments"]);
+    assert_eq!(names(Tool::of_role(&slp, &name("peer"))), peer);
+    let lead_reviewer = score_of(&[
+        ("lead", &[Right::Create, Right::Dispatch, Right::Answer]),
+        ("peer", &[Right::Write]),
+        ("reviewer", &[Right::Verify, Right::Decide]),
+    ]);
+    assert_eq!(
+        names(Tool::of_role(&lead_reviewer, &name("lead"))),
+        with(&[
+            "create_assignment",
+            "dispatch",
+            "ask",
+            "answer",
+            "hand_back",
+            "abandon",
+            "assignments"
+        ])
+    );
+    assert_eq!(names(Tool::of_role(&lead_reviewer, &name("peer"))), peer);
+    assert_eq!(
+        names(Tool::of_role(&lead_reviewer, &name("reviewer"))),
+        with(&["ask", "hand_back", "decide", "abandon", "assignments"])
+    );
+    let talk = score_of(&[("lead", &[]), ("peer", &[])]);
+    for role in ["lead", "peer"] {
+        assert_eq!(names(Tool::of_role(&talk, &name(role))), base);
+    }
+    // As `descant mcp --tools` and pi's `--tools` take the set.
+    let set = Tool::of_role(&slp, &name("peer"));
+    assert_eq!(
+        Tool::list(&set),
+        "team,send,start,retry,ask,hand_back,assignments"
+    );
+    assert_eq!(Tool::parse_list(&Tool::list(&set)), Ok(set));
+    assert_eq!(Tool::parse_list(""), Ok(Vec::new()));
+    for wrong in ["team,found", "team,team", "read"] {
+        assert!(Tool::parse_list(wrong).is_err(), "{wrong}");
     }
 }
 
@@ -90,6 +211,30 @@ fn each_tool_gives_its_params_whole() {
     assert_eq!(required(Tool::Dispatch), [json!("assignment"), json!("to")]);
     assert_eq!(properties(Tool::Assignments), ["all", "assignment"]);
     assert_eq!(required(Tool::Assignments), Vec::<Value>::new());
+    for tool in [Tool::Ask, Tool::Answer, Tool::HandBack] {
+        assert_eq!(properties(tool), ["assignment", "text"], "{}", tool.name());
+        assert_eq!(required(tool), [json!("assignment"), json!("text")]);
+    }
+    assert_eq!(
+        properties(Tool::Decide),
+        ["assignment", "decision", "reason"]
+    );
+    assert_eq!(
+        required(Tool::Decide),
+        [json!("assignment"), json!("decision")]
+    );
+    let decisions = schema(Tool::Decide).to_string();
+    for decision in ["accept", "send_back", "abandon"] {
+        assert!(
+            decisions.contains(&format!("\"{decision}\"")),
+            "{decisions}"
+        );
+    }
+    assert_eq!(properties(Tool::Abandon), ["assignment", "reason"]);
+    assert_eq!(
+        required(Tool::Abandon),
+        [json!("assignment"), json!("reason")]
+    );
 }
 
 #[test]
@@ -149,6 +294,38 @@ fn each_tool_makes_its_call_as_the_worker_with_no_team() {
         )),
         json!({"method": "assignments", "params": {"credential": "ab", "assignment": 3, "all": true}})
     );
+    for (tool, method) in [
+        (Tool::Ask, "ask"),
+        (Tool::Answer, "answer"),
+        (Tool::HandBack, "hand_back"),
+    ] {
+        assert_eq!(
+            wire(call(tool, json!({"assignment": 3, "text": "Which file?"}))),
+            json!({"method": method, "params": {"credential": "ab", "assignment": 3, "text": "Which file?"}})
+        );
+    }
+    assert_eq!(
+        wire(call(
+            Tool::Decide,
+            json!({"assignment": 3, "decision": "accept"})
+        )),
+        json!({"method": "decide", "params": {"credential": "ab", "assignment": 3, "decision": "accept"}})
+    );
+    assert_eq!(
+        wire(call(
+            Tool::Decide,
+            json!({"assignment": 3, "decision": "send_back", "reason": "Name the line."})
+        )),
+        json!({"method": "decide", "params": {"credential": "ab", "assignment": 3,
+               "decision": "send_back", "reason": "Name the line."}})
+    );
+    assert_eq!(
+        wire(call(
+            Tool::Abandon,
+            json!({"assignment": 3, "reason": "Not needed."})
+        )),
+        json!({"method": "abandon", "params": {"credential": "ab", "assignment": 3, "reason": "Not needed."}})
+    );
 }
 
 /// A worker cannot name another team, nor pass anything the tool does not take.
@@ -176,6 +353,15 @@ fn arguments_beyond_the_params_are_refused() {
         (Tool::Dispatch, json!({"assignment": 1})),
         (Tool::Dispatch, json!({"assignment": "one", "to": "peer"})),
         (Tool::Assignments, json!({"team": "other"})),
+        (Tool::Ask, json!({"assignment": 1})),
+        (
+            Tool::Answer,
+            json!({"assignment": 1, "text": "x", "team": "other"}),
+        ),
+        (Tool::HandBack, json!({"text": "x"})),
+        (Tool::Decide, json!({"assignment": 1, "decision": "maybe"})),
+        (Tool::Decide, json!({"assignment": 1})),
+        (Tool::Abandon, json!({"assignment": 1})),
     ] {
         let fault = tool.call(arguments.clone(), &by).unwrap_err();
         assert!(
@@ -269,9 +455,14 @@ fn the_committed_schema_names_each_tool_and_its_method() {
     let listed =
         |key: &str| -> Vec<String> { document[key].as_object().unwrap().keys().cloned().collect() };
     let worker = [
+        "abandon",
+        "answer",
+        "ask",
         "assignments",
         "create_assignment",
+        "decide",
         "dispatch",
+        "hand_back",
         "retry",
         "send",
         "start",

@@ -1637,7 +1637,8 @@ fn a_worker_is_given_descants_tools_with_its_own_credential_file() {
             "type": "stdio",
             // This test binary is the daemon; in a release, the `descant` binary is.
             "command": std::env::current_exe().unwrap(),
-            "args": ["mcp", "--credential-file", credential],
+            // A conversation-only score: no work tool (AC-001).
+            "args": ["mcp", "--credential-file", credential, "--tools", "team,send,start,retry"],
             "env": {"DESCANT_STATE_DIR": state},
         }}})
     );
@@ -2058,6 +2059,7 @@ fn a_pi_worker_completes_its_turns_and_gives_again_what_did_not_complete() {
             "DESCANT_CREDENTIAL_FILE=",
             "DESCANT_PERMISSIONS=",
             "DESCANT_STATE_DIR=",
+            "DESCANT_TOOLS=",
         ]
         .iter()
         .any(|name| line.starts_with(name))
@@ -2071,7 +2073,13 @@ fn a_pi_worker_completes_its_turns_and_gives_again_what_did_not_complete() {
             ),
             "DESCANT_PERMISSIONS=refuse".to_owned(),
             format!("DESCANT_STATE_DIR={}", world.state.root().display()),
+            // A conversation-only score: no work tool (AC-001).
+            "DESCANT_TOOLS=team,send,start,retry".to_owned(),
         ]
+    );
+    assert!(
+        args.contains("--tools read,bash,edit,write,team,send,start,retry "),
+        "{args}"
     );
     for text in ["one", "two"] {
         let mail = human.send(&mut c, peer, text, text);
@@ -2223,19 +2231,10 @@ fn a_pi_worker_does_not_start_at_a_breaking_version_and_is_warned_at_an_untested
     );
 }
 
-/// pi gives a worker only the tools its `--tools` names: Descant's are all of `protocol`'s.
+/// pi gives a worker only the tools its `--tools` names: pi's own, then Descant's.
 #[test]
-fn a_pi_worker_is_given_every_tool_of_descants() {
-    let given: Vec<&str> = descant_agents::pi::TOOLS.split(',').collect();
-    let descants: Vec<&str> = descant_protocol::tools::Tool::WORKER
-        .iter()
-        .map(|t| t.name())
-        .collect();
-    assert_eq!(given[given.len() - descants.len()..], descants[..]);
-    assert_eq!(
-        given[..given.len() - descants.len()],
-        ["read", "bash", "edit", "write"]
-    );
+fn a_pi_worker_is_given_its_own_tools_and_descants() {
+    assert_eq!(descant_agents::pi::OWN_TOOLS, "read,bash,edit,write");
 }
 
 // --- AC-023 and AC-024: failed turns reported upward (FEAT-004/WP-021). ---

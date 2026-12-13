@@ -84,9 +84,10 @@ fn standing(version: &str, tested: &[&str], breaking: &[(&str, &'static str)]) -
     }
 }
 
-/// How a worker reaches Descant's tools: `<program> mcp --credential-file <credential_file>`,
-/// with `DESCANT_STATE_DIR` set to `state_dir`, as a stdio MCP server (FEAT-002 design, "Agent
-/// tools"). The file holds the credential; the arguments hold only its path.
+/// How a worker reaches Descant's tools: `<program> mcp --credential-file <credential_file>
+/// --tools <tools>`, with `DESCANT_STATE_DIR` set to `state_dir`, as a stdio MCP server
+/// (FEAT-002 design, "Agent tools"). The file holds the credential; the arguments hold only its
+/// path.
 #[derive(Debug, Clone, Copy)]
 pub struct DescantTools<'a> {
     /// The `descant` binary.
@@ -95,6 +96,23 @@ pub struct DescantTools<'a> {
     pub credential_file: &'a str,
     /// The state directory of the daemon that started the worker.
     pub state_dir: &'a str,
+    /// The tools the worker lists, their names joined by commas: chosen by the daemon at its
+    /// launch from its role (FEAT-004 design, "Tools and commands").
+    pub tools: &'a str,
+}
+
+impl DescantTools<'_> {
+    /// The arguments of `descant` that serve these tools.
+    #[must_use]
+    pub fn server_args(&self) -> [&str; 5] {
+        [
+            "mcp",
+            "--credential-file",
+            self.credential_file,
+            "--tools",
+            self.tools,
+        ]
+    }
 }
 
 /// How to start a worker's process. The caller sets its working directory, its environment and

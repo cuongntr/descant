@@ -14,6 +14,81 @@ import { dirname, join } from "node:path";
 // src/generated/control.ts
 var PROTOCOL_VERSION = 5;
 var TOOLS = {
+  "abandon": {
+    "description": "Abandon a created or dispatched assignment in your team in Descant, with a reason: one you created, if your role has the work right `create`, or any, if it has `decide`. Its assignee and dispatcher get a notice; a handed-back one is abandoned with `decide`.",
+    "method": "abandon",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `abandon` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the created or dispatched assignment.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why, in words; its assignee and dispatcher read it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  "answer": {
+    "description": "Answer a question on an assignment in your team in Descant, if your role has the work right `answer`: the assignee gets your answer as a notice in reply to the question's.",
+    "method": "answer",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `answer` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment the question is on, as its notice names it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "Your answer, in words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
+      ],
+      "type": "object"
+    }
+  },
+  "ask": {
+    "description": "Ask a question about an assignment dispatched to you in Descant. Its dispatcher and the participants who may answer get it as a notice of kind `ask`; the answer comes to you as mail.",
+    "method": "ask",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `ask` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment dispatched to you.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "Your question, in words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
+      ],
+      "type": "object"
+    }
+  },
   "assignments": {
     "description": "The assignments of your team in Descant, newest first: each one's state, what it asks for, its base commit, creator, assignee and dispatcher. Name one to see its history: every event with who acted and when.",
     "method": "assignments",
@@ -72,6 +147,59 @@ var TOOLS = {
       "type": "object"
     }
   },
+  "decide": {
+    "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, `send_back` with a reason to have it done again, or `abandon` it with a reason. Its assignee and dispatcher get a notice.",
+    "method": "decide",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `decide` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the handed-back assignment.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decision": {
+          "description": "`accept` what was handed back, `send_back` to have it done again, or `abandon` it.",
+          "oneOf": [
+            {
+              "const": "accept",
+              "description": "Accept what was handed back. The assignment ends.",
+              "type": "string"
+            },
+            {
+              "const": "send_back",
+              "description": "Return it to its assignee, with a reason, to be done again.",
+              "type": "string"
+            },
+            {
+              "const": "abandon",
+              "description": "End it, with a reason.",
+              "type": "string"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "description": "A mail's text on the wire.",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why, in words: needed to send back or abandon; the assignee reads it."
+        }
+      },
+      "required": [
+        "assignment",
+        "decision"
+      ],
+      "type": "object"
+    }
+  },
   "dispatch": {
     "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
     "method": "dispatch",
@@ -93,6 +221,31 @@ var TOOLS = {
       "required": [
         "assignment",
         "to"
+      ],
+      "type": "object"
+    }
+  },
+  "hand_back": {
+    "description": "Hand back a read-only assignment dispatched to you in Descant, with what it asked for in words. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
+    "method": "hand_back",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `hand_back` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment dispatched to you.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "What the assignment asked for, in words: your findings or your answer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
       ],
       "type": "object"
     }
@@ -226,6 +379,81 @@ var TOOLS = {
   }
 };
 var ATTENDED_TOOLS = {
+  "abandon": {
+    "description": "Abandon a created or dispatched assignment in your team in Descant, with a reason: one you created, if your role has the work right `create`, or any, if it has `decide`. Its assignee and dispatcher get a notice; a handed-back one is abandoned with `decide`.",
+    "method": "abandon",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `abandon` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the created or dispatched assignment.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why, in words; its assignee and dispatcher read it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  "answer": {
+    "description": "Answer a question on an assignment in your team in Descant, if your role has the work right `answer`: the assignee gets your answer as a notice in reply to the question's.",
+    "method": "answer",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `answer` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment the question is on, as its notice names it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "Your answer, in words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
+      ],
+      "type": "object"
+    }
+  },
+  "ask": {
+    "description": "Ask a question about an assignment dispatched to you in Descant. Its dispatcher and the participants who may answer get it as a notice of kind `ask`; the answer comes to you as mail.",
+    "method": "ask",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `ask` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment dispatched to you.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "Your question, in words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
+      ],
+      "type": "object"
+    }
+  },
   "assignments": {
     "description": "The assignments of your team in Descant, newest first: each one's state, what it asks for, its base commit, creator, assignee and dispatcher. Name one to see its history: every event with who acted and when.",
     "method": "assignments",
@@ -302,6 +530,59 @@ var ATTENDED_TOOLS = {
       "type": "object"
     }
   },
+  "decide": {
+    "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, `send_back` with a reason to have it done again, or `abandon` it with a reason. Its assignee and dispatcher get a notice.",
+    "method": "decide",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `decide` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the handed-back assignment.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decision": {
+          "description": "`accept` what was handed back, `send_back` to have it done again, or `abandon` it.",
+          "oneOf": [
+            {
+              "const": "accept",
+              "description": "Accept what was handed back. The assignment ends.",
+              "type": "string"
+            },
+            {
+              "const": "send_back",
+              "description": "Return it to its assignee, with a reason, to be done again.",
+              "type": "string"
+            },
+            {
+              "const": "abandon",
+              "description": "End it, with a reason.",
+              "type": "string"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "description": "A mail's text on the wire.",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why, in words: needed to send back or abandon; the assignee reads it."
+        }
+      },
+      "required": [
+        "assignment",
+        "decision"
+      ],
+      "type": "object"
+    }
+  },
   "dispatch": {
     "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
     "method": "dispatch",
@@ -348,6 +629,31 @@ var ATTENDED_TOOLS = {
       },
       "required": [
         "score"
+      ],
+      "type": "object"
+    }
+  },
+  "hand_back": {
+    "description": "Hand back a read-only assignment dispatched to you in Descant, with what it asked for in words. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
+    "method": "hand_back",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `hand_back` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment dispatched to you.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "What the assignment asked for, in words: your findings or your answer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
       ],
       "type": "object"
     }
@@ -1002,7 +1308,11 @@ function descant(pi, options) {
   }
   const endpoint = endpointFromEnv(process.env);
   const refuse = process.env["DESCANT_PERMISSIONS"] !== "allow";
+  const chosen = process.env["DESCANT_TOOLS"]?.split(",");
   for (const name of Object.keys(TOOLS)) {
+    if (chosen !== void 0 && !chosen.includes(name)) {
+      continue;
+    }
     const tool = TOOLS[name];
     const takes = Object.keys("properties" in tool.parameters ? tool.parameters.properties : {});
     pi.registerTool({

@@ -417,11 +417,7 @@ fn real_a_council_of_three_agents_deliberates_without_any_work_rule() {
         journey.ok(&room, &["inbox"]),
         journey.ok(&room, &["team", "close", "council"]),
     ];
-    descants_words.extend(
-        Tool::WORKER
-            .iter()
-            .map(|tool| tool.description().to_owned()),
-    );
+    descants_words.extend(Tool::BASE.iter().map(|tool| tool.description().to_owned()));
     for words in &descants_words {
         let words = words.to_lowercase();
         for unsaid in ["assignment", "lease", "working copy", "worktree"] {

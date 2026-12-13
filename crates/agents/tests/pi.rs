@@ -19,6 +19,7 @@ const PATHS: Paths<'static> = Paths {
     credential_file: "/work/state/workers/7.credential",
     state_dir: "/work/state",
     card_file: Some("/work/state/workers/7.card"),
+    tools: "team,send,start,retry,ask,hand_back,assignments",
 };
 
 /// How the daemon's per-worker task would settle what the worker reported.
@@ -425,7 +426,8 @@ fn the_worker_runs_none_of_the_humans_configuration_and_descants_extension() {
         "--no-approve",
         "--offline",
         "-e /work/state/pi/descant-pi.js",
-        "--tools read,bash,edit,write,team,send,start",
+        // pi's own tools, then Descant's the daemon chose for the role.
+        "--tools read,bash,edit,write,team,send,start,retry,ask,hand_back,assignments --",
         "--model openai/gpt-6-luna:low",
     ] {
         assert!(args.contains(flag), "{flag}: {args}");
@@ -444,10 +446,25 @@ fn the_worker_runs_none_of_the_humans_configuration_and_descants_extension() {
                 "DESCANT_CREDENTIAL_FILE".to_owned(),
                 "/work/state/workers/7.credential".to_owned()
             ),
+            (
+                "DESCANT_TOOLS".to_owned(),
+                "team,send,start,retry,ask,hand_back,assignments".to_owned()
+            ),
             ("DESCANT_PERMISSIONS".to_owned(), "refuse".to_owned()),
         ]
     );
-    assert_eq!(pi::environment(&PATHS, Permissions::Allow)[2].1, "allow");
+    assert_eq!(pi::environment(&PATHS, Permissions::Allow)[3].1, "allow");
+    // A role without work rights: pi's tools and Descant's four.
+    let talk = Paths {
+        tools: "team,send,start,retry",
+        ..PATHS
+    };
+    assert_eq!(
+        pi::tools(&talk),
+        "read,bash,edit,write,team,send,start,retry"
+    );
+    let none = Paths { tools: "", ..PATHS };
+    assert_eq!(pi::tools(&none), pi::OWN_TOOLS);
 }
 
 #[test]

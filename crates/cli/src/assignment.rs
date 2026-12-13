@@ -1,13 +1,16 @@
-//! `descant assignment create|dispatch|list|show`: the work methods for the Human's participant
-//! (FEAT-004 design, "Tools and commands").
+//! `descant assignment create|dispatch|answer|decide|abandon|list|show`: the work methods for
+//! the Human's participant (FEAT-004 design, "Tools and commands").
 
 use std::fmt::Write as _;
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use descant_protocol::{
-    AssignmentState, AssignmentStatus, AssignmentsArgs, CreateAssignmentArgs, DispatchArgs,
-    MailText, StateDir,
+    AbandonArgs, AssignmentState, AssignmentStatus, AssignmentText, AssignmentsArgs,
+    CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs, MailText, StateDir, Transitioned,
 };
+
+use descant_client::Client;
+use descant_protocol::Credential;
 
 use crate::daemon;
 
@@ -43,6 +46,43 @@ pub(crate) enum Action {
         /// The assignment's id.
         assignment: u64,
     },
+    /// Answer a question on a dispatched assignment, as the Human's role allows: its assignee
+    /// is mailed the answer.
+    Answer {
+        /// The team; may be left out when exactly one team is open.
+        #[arg(long)]
+        team: Option<String>,
+        /// The assignment's id.
+        assignment: u64,
+        /// The answer, in words.
+        text: String,
+    },
+    /// Decide on a handed-back assignment, as the Human's role allows: accept it, send it back
+    /// with a reason to be done again, or abandon it with a reason. Its assignee and dispatcher
+    /// are mailed a notice.
+    Decide {
+        /// The team; may be left out when exactly one team is open.
+        #[arg(long)]
+        team: Option<String>,
+        /// Why, in words: needed to send back or abandon.
+        #[arg(long)]
+        reason: Option<String>,
+        /// The assignment's id.
+        assignment: u64,
+        /// What is decided.
+        decision: Decision,
+    },
+    /// Abandon a created or dispatched assignment, with a reason: one the Human created, or any
+    /// when the Human's role may decide. Its assignee and dispatcher are mailed a notice.
+    Abandon {
+        /// The team; may be left out when exactly one team is open.
+        #[arg(long)]
+        team: Option<String>,
+        /// The assignment's id.
+        assignment: u64,
+        /// Why, in words.
+        reason: String,
+    },
     /// List the team's assignments not yet final, newest first.
     List {
         /// The team; may be left out when exactly one team is open.
@@ -60,6 +100,47 @@ pub(crate) enum Action {
         /// The assignment's id.
         assignment: u64,
     },
+}
+
+/// A decision on a handed-back assignment.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum Decision {
+    /// Accept what was handed back.
+    Accept,
+    /// Return it to its assignee, to be done again.
+    SendBack,
+    /// End it.
+    Abandon,
+}
+
+impl From<Decision> for DecisionKind {
+    fn from(decision: Decision) -> Self {
+        match decision {
+            Decision::Accept => Self::Accept,
+            Decision::SendBack => Self::SendBack,
+            Decision::Abandon => Self::Abandon,
+        }
+    }
+}
+
+/// What a transition did, on one line.
+fn transitioned(done: &Transitioned) -> String {
+    let notices: Vec<String> = done
+        .notices
+        .iter()
+        .map(|n| format!("mail {} to participant {}", n.mail, n.to))
+        .collect();
+    let notices = if notices.is_empty() {
+        "no notice".to_owned()
+    } else {
+        format!("notices: {}", notices.join(", "))
+    };
+    format!(
+        "assignment {} {}, event {}; {notices}",
+        done.assignment,
+        state_name(done.state),
+        done.event
+    )
 }
 
 pub(crate) fn run(state: &StateDir, action: Action) -> Result<(), String> {
@@ -109,6 +190,10 @@ pub(crate) fn run(state: &StateDir, action: Action) -> Result<(), String> {
                 dispatched.assignment, dispatched.to
             );
         }
+        action @ (Action::Answer { .. } | Action::Decide { .. } | Action::Abandon { .. }) => {
+            let done = transition(&mut client, &credential, action)?;
+            println!("{}", transitioned(&done));
+        }
         Action::List { team, all } => {
             let listed = client
                 .assignments(
@@ -144,6 +229,64 @@ pub(crate) fn run(state: &StateDir, action: Action) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `answer`, `decide` or `abandon`, as the Human.
+fn transition(
+    client: &mut Client,
+    credential: &Credential,
+    action: Action,
+) -> Result<Transitioned, String> {
+    Ok(match action {
+        Action::Answer {
+            team,
+            assignment,
+            text,
+        } => client
+            .answer(
+                credential,
+                AssignmentText {
+                    team,
+                    assignment,
+                    text: MailText::new(text),
+                },
+            )
+            .map_err(|e| e.to_string())?,
+        Action::Decide {
+            team,
+            reason,
+            assignment,
+            decision,
+        } => client
+            .decide(
+                credential,
+                DecideArgs {
+                    team,
+                    assignment,
+                    decision: decision.into(),
+                    reason: reason.map(MailText::new),
+                },
+            )
+            .map_err(|e| e.to_string())?,
+        Action::Abandon {
+            team,
+            assignment,
+            reason,
+        } => client
+            .abandon(
+                credential,
+                AbandonArgs {
+                    team,
+                    assignment,
+                    reason: MailText::new(reason),
+                },
+            )
+            .map_err(|e| e.to_string())?,
+        Action::Create { .. }
+        | Action::Dispatch { .. }
+        | Action::List { .. }
+        | Action::Show { .. } => unreachable!("only the transitions on one assignment come here"),
+    })
 }
 
 fn state_name(state: AssignmentState) -> &'static str {

@@ -347,6 +347,7 @@ const TOOLS: claude_code::DescantTools<'static> = claude_code::DescantTools {
     program: "/opt/descant",
     credential_file: "/state/workers/2.credential",
     state_dir: "/state",
+    tools: "team,send,start,retry,ask,hand_back,assignments",
 };
 
 #[test]
@@ -369,7 +370,8 @@ fn the_launch_keeps_the_humans_configuration_out_and_sets_the_permission_behavio
             json!({"mcpServers": {"descant": {
                 "type": "stdio",
                 "command": "/opt/descant",
-                "args": ["mcp", "--credential-file", "/state/workers/2.credential"],
+                "args": ["mcp", "--credential-file", "/state/workers/2.credential",
+                         "--tools", "team,send,start,retry,ask,hand_back,assignments"],
                 "env": {"DESCANT_STATE_DIR": "/state"},
             }}})
         );

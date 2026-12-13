@@ -52,18 +52,8 @@ fn a_worker_answers_the_human_through_its_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        names,
-        [
-            "team",
-            "send",
-            "start",
-            "retry",
-            "create_assignment",
-            "dispatch",
-            "assignments"
-        ]
-    );
+    // Without `--tools`, a worker's four: those of any role, a conversation-only one's.
+    assert_eq!(names, ["team", "send", "start", "retry"]);
 
     let mut team = mcp.call("team", &json!({})).unwrap();
     // The worker's role card, its role prompt from the shipped score's file (AC-020).
@@ -99,6 +89,61 @@ fn a_worker_answers_the_human_through_its_tools() {
         json!({"mail": mail, "repeated": true})
     );
     assert_eq!(home.ok(&["inbox"]), shown, "the inbox changed nothing");
+}
+
+/// The tools a server serves are those `--tools` names, as the daemon chose them for the
+/// worker's role; a name that is not a worker's tool is refused before anything is served.
+#[test]
+fn a_server_serves_the_tools_its_arguments_name() {
+    let home = Home::new();
+    home.ok(&["team", "found", "lead-peer"]);
+    let (_, credential) = start(&home, "peer");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_descant"));
+    command
+        .args([
+            "mcp",
+            "--tools",
+            "team,send,start,retry,ask,hand_back,assignments",
+        ])
+        .arg("--credential-file")
+        .arg(&credential)
+        .env("DESCANT_STATE_DIR", &home.state);
+    let mut mcp = Mcp::spawn(command);
+    let listed = mcp.request("tools/list", &json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "team",
+            "send",
+            "start",
+            "retry",
+            "ask",
+            "hand_back",
+            "assignments"
+        ]
+    );
+    // A tool not among them is not served.
+    let answer = mcp.request(
+        "tools/call",
+        &json!({"name": "dispatch", "arguments": {"assignment": 1, "to": "peer"}}),
+    );
+    assert!(answer.get("error").is_some(), "{answer}");
+    for wrong in ["team,found", "team,stop"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_descant"))
+            .args(["mcp", "--tools", wrong, "--credential-file"])
+            .arg(&credential)
+            .env("DESCANT_STATE_DIR", &home.state)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{wrong}");
+        assert!(common::stderr(&out).contains("--tools"), "{wrong}");
+    }
 }
 
 /// AC-006: a message and a start outside the routes of a score that ships in no release get the

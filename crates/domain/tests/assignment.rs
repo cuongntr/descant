@@ -512,11 +512,86 @@ fn writable_work_goes_only_to_a_role_that_writes() {
         let refusal = assignment::dispatch(team, &actor(LEAD), &a, member).unwrap_err();
         assert_eq!(refusal.code(), "work_not_allowed", "to {to}");
     }
-    // Read-only work goes to anyone.
+    // Read-only work goes to any participant whose role has a work right, the Human's among
+    // them; a role with none lists no work tool, so it takes no assignment.
     let a = assignment(State::Created, false);
     for member in &members {
-        assignment::dispatch(team, &actor(LEAD), &a, member).unwrap();
+        let result = assignment::dispatch(team, &actor(LEAD), &a, member);
+        if member.id == p(IDLE) {
+            let refusal = result.unwrap_err();
+            assert_eq!(refusal.code(), "work_not_allowed");
+            assert!(refusal.to_string().contains("no work right"), "{refusal}");
+        } else {
+            result.unwrap();
+        }
     }
+}
+
+/// A role's acts, which its tools list: those its rights give, and for a role with any right
+/// asking, handing back and listing; none for a role without rights or in a conversation-only
+/// team. `may_act` refuses every other act before the assignment is read.
+#[test]
+fn a_roles_acts_are_those_its_rights_and_being_an_assignee_give() {
+    let score = score();
+    let acts =
+        |role: &str| -> Vec<Act> { assignment::acts(&score, &name(role)).into_iter().collect() };
+    assert_eq!(
+        acts("lead"),
+        [
+            Act::Create,
+            Act::Dispatch,
+            Act::Ask,
+            Act::Answer,
+            Act::HandBack,
+            Act::Decide,
+            Act::Abandon,
+            Act::Reclaim,
+            Act::List
+        ]
+    );
+    assert_eq!(acts("peer"), [Act::Ask, Act::HandBack, Act::List]);
+    assert_eq!(
+        acts("reviewer"),
+        [
+            Act::Ask,
+            Act::HandBack,
+            Act::Verify,
+            Act::Decide,
+            Act::Abandon,
+            Act::List
+        ]
+    );
+    assert_eq!(acts("idle"), []);
+    assert_eq!(acts("nobody"), []);
+    let without = conversation_only();
+    for role in ["lead", "peer"] {
+        assert!(assignment::acts(&without, &name(role)).is_empty());
+    }
+
+    let members = members();
+    let team = Team {
+        score: &score,
+        members: &members,
+    };
+    for who in [LEAD, PEER, OTHER_PEER, REVIEWER, IDLE] {
+        let me = actor(who);
+        let given = assignment::acts(&score, &me.role);
+        for act in ACTS.into_iter().chain([Act::List]) {
+            let result = assignment::may_act(team, &me, act);
+            if given.contains(&act) {
+                assert_eq!(result, Ok(()), "{act:?} by {who}");
+            } else {
+                let refusal = result.expect_err(&format!("{act:?} by {who}"));
+                assert_eq!(refusal.code(), "work_not_allowed", "{act:?} by {who}");
+            }
+        }
+    }
+    let team = Team {
+        score: &without,
+        members: &members,
+    };
+    let refusal = assignment::may_act(team, &actor(LEAD), Act::Ask).unwrap_err();
+    assert!(refusal.to_string().contains("no work rules"), "{refusal}");
 }
 
 #[test]

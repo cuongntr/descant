@@ -6,7 +6,9 @@
 // in the team's record.
 //
 // The daemon gives it, in the worker's environment: DESCANT_STATE_DIR, DESCANT_CREDENTIAL_FILE,
-// and DESCANT_PERMISSIONS (`refuse` or `allow`; anything else refuses).
+// DESCANT_TOOLS (the tools it registers, their names joined by commas, chosen from the worker's
+// role at its launch: FEAT-004 design, "Tools and commands"; every tool of the schema's `x-tools`
+// when it is unset), and DESCANT_PERMISSIONS (`refuse` or `allow`; anything else refuses).
 //
 // In the Human's own pi session, the loader `descant setup` writes calls it with the state
 // directory and the `descant` binary, and with no worker credential it runs attended
@@ -44,8 +46,12 @@ export default function descant(pi: ExtensionAPI, options?: AttendedOptions): vo
   }
   const endpoint = endpointFromEnv(process.env);
   const refuse = process.env["DESCANT_PERMISSIONS"] !== "allow";
+  const chosen = process.env["DESCANT_TOOLS"]?.split(",");
 
   for (const name of Object.keys(TOOLS) as ToolName[]) {
+    if (chosen !== undefined && !chosen.includes(name)) {
+      continue;
+    }
     const tool = TOOLS[name];
     const takes = Object.keys("properties" in tool.parameters ? tool.parameters.properties : {});
     pi.registerTool({

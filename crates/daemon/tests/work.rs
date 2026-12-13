@@ -739,3 +739,747 @@ fn an_alert_to_a_starter_that_dispatched_too_is_one() {
     assert!(alerts[0].contains("assignee of assignment 1"), "{alerts:?}");
     assert_eq!(human_alerts(&mut c, &daemon, peer), Vec::<String>::new());
 }
+
+// --- FEAT-004/WP-007: the read-only lifecycle and the workers' tool sets. ---
+
+impl Caller {
+    fn ask(&self, c: &mut Connection, assignment: u64, text: &str) -> Value {
+        self.call(c, "ask", json!({"assignment": assignment, "text": text}))
+    }
+
+    fn answer(&self, c: &mut Connection, assignment: u64, text: &str) -> Value {
+        self.call(c, "answer", json!({"assignment": assignment, "text": text}))
+    }
+
+    fn hand_back(&self, c: &mut Connection, assignment: u64, text: &str) -> Value {
+        self.call(
+            c,
+            "hand_back",
+            json!({"assignment": assignment, "text": text}),
+        )
+    }
+
+    fn decide(&self, c: &mut Connection, assignment: u64, decision: &str) -> Value {
+        let mut args = json!({"assignment": assignment, "decision": decision});
+        if decision != "accept" {
+            args["reason"] = json!(format!("Because of {decision}."));
+        }
+        self.call(c, "decide", args)
+    }
+
+    fn abandon(&self, c: &mut Connection, assignment: u64) -> Value {
+        self.call(
+            c,
+            "abandon",
+            json!({"assignment": assignment, "reason": "Not needed now."}),
+        )
+    }
+}
+
+/// The result of a transition, or a panic with its answer.
+fn done(answer: &Value) -> &Value {
+    answer
+        .get("result")
+        .unwrap_or_else(|| panic!("not done: {answer}"))
+}
+
+/// A transition's notices, as `(recipient, mail)`, in its answer.
+fn notices(answer: &Value) -> Vec<(u64, u64)> {
+    done(answer)["notices"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .iter()
+        .map(|n| (n["to"].as_u64().unwrap(), n["mail"].as_u64().unwrap()))
+        .collect()
+}
+
+/// The one notice of a transition, to `to`.
+fn notice_to(answer: &Value, to: u64) -> u64 {
+    let all = notices(answer);
+    assert_eq!(all.len(), 1, "one notice: {answer}");
+    assert_eq!(all[0].0, to, "{answer}");
+    all[0].1
+}
+
+/// Mail `mail` as worker `worker`'s stand-in was given it, once acknowledged by its completed
+/// turn.
+fn given_to(world: &World, worker: u64, mail: u64) -> Value {
+    eventually("the notice acknowledged", || {
+        acknowledged(&world.mail(mail))
+    });
+    world
+        .batches(worker)
+        .into_iter()
+        .flatten()
+        .find(|m| m["mail"] == mail)
+        .unwrap_or_else(|| panic!("mail {mail} was not given to {worker}"))
+}
+
+/// Mail `mail` in the Human's inbox.
+fn in_inbox(c: &mut Connection, daemon: &Daemon, mail: u64) -> Value {
+    let inbox = c.call("inbox", &json!({"credential": daemon.human_credential()}));
+    inbox["result"]["mails"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{inbox}"))
+        .iter()
+        .find(|m| m["mail"] == mail)
+        .cloned()
+        .unwrap_or_else(|| panic!("mail {mail} is not in the inbox: {inbox}"))
+}
+
+/// The kinds of assignment `n`'s events, with their actors.
+fn history(c: &mut Connection, caller: &Caller, n: u64) -> Vec<(String, u64)> {
+    let shown = caller.call(c, "assignments", json!({"assignment": n}));
+    shown["result"]["assignments"][0]["history"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{shown}"))
+        .iter()
+        .map(|e| {
+            assert!(e["at"].as_i64().unwrap() > 0, "{e}");
+            (
+                e["kind"].as_str().unwrap().to_owned(),
+                e["actor"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Asserts that every refusal of `expected`, by code and method, is in the team's record.
+fn recorded(world: &World, expected: &[(&str, &str)]) {
+    let refusals = world.records(RecordKind::Refusal);
+    for (code, method) in expected {
+        let prefix = format!("{code}: {method}: ");
+        assert!(
+            refusals.iter().any(|r| r.starts_with(&prefix)),
+            "{prefix}: {refusals:?}"
+        );
+    }
+}
+
+/// AC-002, AC-014, AC-025 and the notices' folding under the shipped `slp`, through the control
+/// channel: the lead worker creates, dispatches, answers and decides; the peer worker asks and
+/// hands back; the supervisor, the Human, is refused every transition, and a peer every one but
+/// asking and handing back, each refusal in the team's record. A question reaches the lead once,
+/// though it is both the dispatcher and the role that answers; no notice goes to its actor.
+/// Each notice has its kind and its reply; the history lists every transition with its actor.
+#[test]
+fn ac_002_ac_014_the_read_only_lifecycle_under_slp() {
+    let world = World::new();
+    plan_roles(
+        &world.state,
+        &[("lead", "completed"), ("peer", "completed")],
+    );
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let slp = descant_score::shipped("slp").unwrap();
+    assert!(found(&mut c, &daemon, "slp", slp, &world.project)["result"].is_object());
+    let supervisor = human(&daemon);
+    let lead_id = supervisor.start(&mut c, "lead");
+    let lead = worker(&world, lead_id);
+    let peer_id = lead.start(&mut c, "peer");
+    let peer = worker(&world, peer_id);
+
+    assert_eq!(
+        lead.create(&mut c, "Why is the batch late?")["result"]["assignment"],
+        1
+    );
+    // A role without work rights takes no assignment: the supervisor lists no work tool.
+    let answer = lead.dispatch(&mut c, 1, "supervisor");
+    assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    let dispatched = lead.dispatch(&mut c, 1, "peer");
+    let task = dispatched["result"]["notice"].as_u64().unwrap();
+    given_to(&world, peer_id, task);
+
+    // Only the assignee asks: the supervisor and the lead are refused.
+    for caller in [&supervisor, &lead] {
+        let answer = caller.ask(&mut c, 1, "Which file?");
+        assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    }
+    let asked = peer.ask(&mut c, 1, "Which log, the daemon's or the worker's?");
+    assert_eq!(done(&asked)["state"], "dispatched");
+    // The dispatcher and the role that answers are one participant: one notice, of kind `ask`.
+    let ask_notice = notice_to(&asked, lead_id);
+    let given = given_to(&world, lead_id, ask_notice);
+    assert_eq!(
+        (&given["kind"], &given["from"]),
+        (&json!("ask"), &json!(peer_id))
+    );
+    assert!(given.get("reply_to").is_none(), "{given}");
+    let text = given["text"].as_str().unwrap();
+    assert!(text.starts_with("A question on assignment 1."), "{text}");
+    assert!(
+        text.contains("Which log, the daemon's or the worker's?"),
+        "{text}"
+    );
+
+    // Only a role with `answer`: the supervisor and the peer are refused.
+    for caller in [&supervisor, &peer] {
+        let answer = caller.answer(&mut c, 1, "The daemon's.");
+        assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    }
+    let answered = lead.answer(&mut c, 1, "The daemon's.");
+    let answer_notice = notice_to(&answered, peer_id);
+    let given = given_to(&world, peer_id, answer_notice);
+    // In reply to the question's notice the lead received.
+    assert_eq!(
+        (&given["kind"], &given["reply_to"]),
+        (&json!("note"), &json!(ask_notice))
+    );
+
+    // Only the assignee hands back.
+    for caller in [&supervisor, &lead] {
+        let answer = caller.hand_back(&mut c, 1, "It is late.");
+        assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    }
+    let handed = peer.hand_back(&mut c, 1, "The writer waits on the pid file.");
+    assert_eq!(done(&handed)["state"], "handed_back");
+    let handback = notice_to(&handed, lead_id);
+    let given = given_to(&world, lead_id, handback);
+    assert_eq!(given["kind"], "handback");
+    // Handed back twice: the second is in the wrong state, and mails nothing.
+    let answer = peer.hand_back(&mut c, 1, "Again.");
+    assert_eq!(refusal(&answer), "wrong_state", "{answer}");
+
+    // Only a role with `decide`: the supervisor and the peer are refused; a send back needs its
+    // reason.
+    for caller in [&supervisor, &peer] {
+        let answer = caller.decide(&mut c, 1, "accept");
+        assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    }
+    let answer = lead.call(
+        &mut c,
+        "decide",
+        json!({"assignment": 1, "decision": "send_back"}),
+    );
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    let sent_back = lead.decide(&mut c, 1, "send_back");
+    assert_eq!(done(&sent_back)["state"], "dispatched");
+    let rework = notice_to(&sent_back, peer_id);
+    let given = given_to(&world, peer_id, rework);
+    assert_eq!(
+        (&given["kind"], &given["reply_to"]),
+        (&json!("rework"), &json!(handback))
+    );
+    let handed = peer.hand_back(&mut c, 1, "The writer waits on the pid file, line 40.");
+    let handback = notice_to(&handed, lead_id);
+    given_to(&world, lead_id, handback);
+    let accepted = lead.decide(&mut c, 1, "accept");
+    assert_eq!(done(&accepted)["state"], "accepted");
+    let note = notice_to(&accepted, peer_id);
+    let given = given_to(&world, peer_id, note);
+    assert_eq!(
+        (&given["kind"], &given["reply_to"]),
+        (&json!("note"), &json!(handback))
+    );
+    // A final assignment takes no more transitions.
+    let answer = lead.abandon(&mut c, 1);
+    assert_eq!(refusal(&answer), "wrong_state", "{answer}");
+
+    // Abandon: the supervisor and the peer are refused; the lead abandons a dispatched one,
+    // and its assignee is told; the assignee's handback then is in the wrong state.
+    assert_eq!(
+        lead.create(&mut c, "Count the retries.")["result"]["assignment"],
+        2
+    );
+    assert!(lead.dispatch(&mut c, 2, "peer").get("result").is_some());
+    for caller in [&supervisor, &peer] {
+        let answer = caller.abandon(&mut c, 2);
+        assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    }
+    let abandoned = lead.abandon(&mut c, 2);
+    assert_eq!(done(&abandoned)["state"], "abandoned");
+    let note = notice_to(&abandoned, peer_id);
+    let given = given_to(&world, peer_id, note);
+    assert_eq!(given["kind"], "note");
+    assert!(given.get("reply_to").is_none(), "{given}");
+    let text = given["text"].as_str().unwrap();
+    assert!(text.starts_with("Assignment 2 was abandoned."), "{text}");
+    assert!(text.contains("Not needed now."), "{text}");
+    let answer = peer.hand_back(&mut c, 2, "Done anyway.");
+    assert_eq!(refusal(&answer), "wrong_state", "{answer}");
+    // Created and abandoned before any dispatch: no one to tell.
+    assert_eq!(
+        lead.create(&mut c, "Never mind.")["result"]["assignment"],
+        3
+    );
+    assert_eq!(notices(&lead.abandon(&mut c, 3)), Vec::new());
+    // A number the team has not is `unknown_assignment`, for a role that may act.
+    let answer = lead.answer(&mut c, 9, "x");
+    assert_eq!(refusal(&answer), "unknown_assignment", "{answer}");
+    // An empty text is no question.
+    assert_eq!(lead.create(&mut c, "Once more.")["result"]["assignment"], 4);
+    assert!(lead.dispatch(&mut c, 4, "peer").get("result").is_some());
+    let answer = peer.ask(&mut c, 4, "  ");
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+
+    // The history: every transition, with its actor.
+    let lead_ = |kind: &str| (kind.to_owned(), lead_id);
+    let peer_ = |kind: &str| (kind.to_owned(), peer_id);
+    assert_eq!(
+        history(&mut c, &supervisor, 1),
+        [
+            lead_("created"),
+            lead_("dispatched"),
+            peer_("asked"),
+            lead_("answered"),
+            peer_("handed_back"),
+            lead_("sent_back"),
+            peer_("handed_back"),
+            lead_("accepted"),
+        ]
+    );
+    assert_eq!(
+        history(&mut c, &peer, 2),
+        [lead_("created"), lead_("dispatched"), lead_("abandoned")]
+    );
+    recorded(
+        &world,
+        &[
+            ("work_not_allowed", "dispatch"),
+            ("work_not_allowed", "ask"),
+            ("work_not_allowed", "answer"),
+            ("work_not_allowed", "hand_back"),
+            ("work_not_allowed", "decide"),
+            ("work_not_allowed", "abandon"),
+            ("wrong_state", "hand_back"),
+            ("wrong_state", "abandon"),
+            ("unknown_assignment", "answer"),
+        ],
+    );
+    // The record names acts and states, never a text the participants wrote.
+    let refusals = world.records(RecordKind::Refusal);
+    assert!(
+        refusals
+            .iter()
+            .all(|r| !r.contains("Which file") && !r.contains("It is late")),
+        "{refusals:?}"
+    );
+    // The supervisor was told nothing of the work.
+    let inbox = c.call("inbox", &json!({"credential": daemon.human_credential()}));
+    assert!(
+        inbox["result"]["mails"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["kind"] != "ask" && m["kind"] != "handback"),
+        "{inbox}"
+    );
+}
+
+/// AC-014 under the shipped `lead-reviewer`, through the control channel: the lead, the Human,
+/// creates, dispatches, answers and abandons what it created, but does not decide; a peer asks
+/// and hands back; the reviewer decides and abandons, but neither creates, dispatches nor
+/// answers. A handback reaches the dispatcher and the reviewer, one notice each; a decision the
+/// assignee and the dispatcher, never the decider. AC-025 for the notices the Human gets.
+#[test]
+fn ac_014_each_role_of_lead_reviewer_makes_exactly_its_transitions() {
+    let world = World::new();
+    plan_roles(
+        &world.state,
+        &[("peer", "completed"), ("reviewer", "completed")],
+    );
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let text = descant_score::shipped("lead-reviewer").unwrap();
+    let answer = c.call(
+        "team.found",
+        &json!({"credential": daemon.human_credential(), "score": "lead-reviewer",
+                "score_text": text, "prompts": common::shipped_prompts("lead-reviewer"),
+                "directory": world.project, "name": "crew"}),
+    );
+    assert_eq!(answer["result"]["role"], "lead", "{answer}");
+    let lead = human(&daemon);
+    let lead_id = 1;
+    let peer_id = lead.start(&mut c, "peer");
+    let peer = worker(&world, peer_id);
+    let reviewer_id = lead.start(&mut c, "reviewer");
+    let reviewer = worker(&world, reviewer_id);
+
+    // Only the lead creates and dispatches.
+    for caller in [&peer, &reviewer] {
+        let answer = caller.create(&mut c, "x");
+        assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    }
+    assert_eq!(
+        lead.create(&mut c, "Review the parser.")["result"]["assignment"],
+        1
+    );
+    for caller in [&peer, &reviewer] {
+        let answer = caller.dispatch(&mut c, 1, "peer");
+        assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    }
+    let dispatched = lead.dispatch(&mut c, 1, "peer");
+    given_to(
+        &world,
+        peer_id,
+        dispatched["result"]["notice"].as_u64().unwrap(),
+    );
+
+    // The peer asks; the lead, the dispatcher and the one who may answer, is told once.
+    let asked = peer.ask(&mut c, 1, "Which grammar?");
+    let ask_notice = notice_to(&asked, lead_id);
+    let shown = in_inbox(&mut c, &daemon, ask_notice);
+    assert_eq!(shown["kind"], "ask", "{shown}");
+    let answer = reviewer.answer(&mut c, 1, "The new one.");
+    assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    let answered = lead.answer(&mut c, 1, "The new one.");
+    let given = given_to(&world, peer_id, notice_to(&answered, peer_id));
+    assert_eq!(given["reply_to"], ask_notice, "{given}");
+
+    // The peer hands back: the dispatcher and the reviewer each get one notice.
+    let handed = peer.hand_back(&mut c, 1, "Two rules overlap.");
+    let mut told = notices(&handed);
+    told.sort_unstable();
+    assert_eq!(
+        told.iter().map(|(to, _)| *to).collect::<Vec<_>>(),
+        [lead_id, reviewer_id],
+        "{handed}"
+    );
+    let to_lead = told[0].1;
+    let to_reviewer = told[1].1;
+    assert_eq!(in_inbox(&mut c, &daemon, to_lead)["kind"], "handback");
+    assert_eq!(
+        given_to(&world, reviewer_id, to_reviewer)["kind"],
+        "handback"
+    );
+
+    // The lead may not decide; the peer neither. The reviewer sends back, then accepts.
+    for caller in [&lead, &peer] {
+        let answer = caller.decide(&mut c, 1, "accept");
+        assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    }
+    // A handed-back assignment is abandoned by a decision, not by `abandon`.
+    let answer = lead.abandon(&mut c, 1);
+    assert_eq!(refusal(&answer), "wrong_state", "{answer}");
+    let sent_back = reviewer.decide(&mut c, 1, "send_back");
+    let mut told = notices(&sent_back);
+    told.sort_unstable();
+    assert_eq!(
+        told.iter().map(|(to, _)| *to).collect::<Vec<_>>(),
+        [lead_id, peer_id],
+        "the assignee and the dispatcher, not the decider: {sent_back}"
+    );
+    let rework = in_inbox(&mut c, &daemon, told[0].1);
+    // The Human's notice names the handback notice the reviewer received.
+    assert_eq!(
+        (&rework["kind"], &rework["reply_to"]),
+        (&json!("rework"), &json!(to_reviewer))
+    );
+    let given = given_to(&world, peer_id, told[1].1);
+    assert_eq!(
+        (&given["kind"], &given["reply_to"]),
+        (&json!("rework"), &json!(to_reviewer))
+    );
+    let handed = peer.hand_back(&mut c, 1, "Two rules overlap; the second wins.");
+    assert_eq!(notices(&handed).len(), 2, "{handed}");
+    let accepted = reviewer.decide(&mut c, 1, "accept");
+    assert_eq!(done(&accepted)["state"], "accepted");
+    assert_eq!(notices(&accepted).len(), 2, "{accepted}");
+
+    // Abandon: the lead its own dispatched one, by `create`; the reviewer any, by `decide`;
+    // never a peer.
+    for n in [2, 3] {
+        assert_eq!(lead.create(&mut c, "More.")["result"]["assignment"], n);
+        assert!(lead.dispatch(&mut c, n, "peer").get("result").is_some());
+    }
+    let answer = peer.abandon(&mut c, 2);
+    assert_eq!(refusal(&answer), "work_not_allowed", "{answer}");
+    let abandoned = lead.abandon(&mut c, 2);
+    assert_eq!(notice_to(&abandoned, peer_id), notices(&abandoned)[0].1);
+    let abandoned = reviewer.abandon(&mut c, 3);
+    let mut told = notices(&abandoned);
+    told.sort_unstable();
+    assert_eq!(
+        told.iter().map(|(to, _)| *to).collect::<Vec<_>>(),
+        [lead_id, peer_id]
+    );
+    // Read-only work goes to the reviewer too, whose role has rights; it hands back.
+    assert_eq!(
+        lead.create(&mut c, "Check the release notes.")["result"]["assignment"],
+        4
+    );
+    assert!(lead.dispatch(&mut c, 4, "reviewer").get("result").is_some());
+    let handed = reviewer.hand_back(&mut c, 4, "They are complete.");
+    assert_eq!(
+        notices(&handed)
+            .iter()
+            .map(|(to, _)| *to)
+            .collect::<Vec<_>>(),
+        [lead_id],
+        "the reviewer, its actor, is not told: {handed}"
+    );
+    recorded(
+        &world,
+        &[
+            ("work_not_allowed", "create_assignment"),
+            ("work_not_allowed", "dispatch"),
+            ("work_not_allowed", "answer"),
+            ("work_not_allowed", "decide"),
+            ("work_not_allowed", "abandon"),
+            ("wrong_state", "abandon"),
+        ],
+    );
+}
+
+/// AC-001 for workers: each worker lists the work tools of its role, chosen at its launch: under
+/// `slp` the lead the coordinator's, a peer asking, handing back and the list, and in a
+/// conversation-only team none. That team, founded inside a repository, made no repository
+/// record, ref, copy, assignment or lease.
+#[test]
+fn ac_001_a_workers_tools_are_chosen_from_its_role_and_a_conversation_only_team_has_no_work() {
+    let world = World::new();
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let slp = descant_score::shipped("slp").unwrap();
+    assert!(found(&mut c, &daemon, "slp", slp, &world.project)["result"].is_object());
+    let supervisor = human(&daemon);
+    let lead_id = supervisor.start(&mut c, "lead");
+    let peer_id = worker(&world, lead_id).start(&mut c, "peer");
+    let talk = descant_score::shipped("lead-peer").unwrap();
+    let answer = c.call(
+        "team.found",
+        &json!({"credential": daemon.human_credential(), "score": "lead-peer",
+                "score_text": talk, "prompts": common::shipped_prompts("lead-peer"),
+                "directory": world.project, "name": "talk"}),
+    );
+    assert_eq!(answer["result"]["team"], "talk", "{answer}");
+    let talker = Caller {
+        credential: daemon.human_credential(),
+        team: Some("talk".into()),
+    };
+    let talk_peer = talker.start(&mut c, "peer");
+    let tools = |worker: u64| -> String {
+        let mut args = None;
+        eventually("the worker started", || {
+            args = common::started(&world.state, worker).map(|(_, _, args)| args);
+            args.is_some()
+        });
+        let args = args.unwrap();
+        let at = args
+            .find("\"--tools\",\"")
+            .unwrap_or_else(|| panic!("{args}"));
+        let rest = &args[at + "\"--tools\",\"".len()..];
+        rest[..rest.find('"').unwrap()].to_owned()
+    };
+    assert_eq!(
+        tools(lead_id),
+        "team,send,start,retry,create_assignment,dispatch,ask,answer,hand_back,decide,abandon,\
+         assignments"
+    );
+    assert_eq!(
+        tools(peer_id),
+        "team,send,start,retry,ask,hand_back,assignments"
+    );
+    assert_eq!(tools(talk_peer), "team,send,start,retry");
+    // Every work call in the conversation-only team is refused.
+    for (method, args) in [
+        ("ask", json!({"assignment": 1, "text": "x"})),
+        ("answer", json!({"assignment": 1, "text": "x"})),
+        ("hand_back", json!({"assignment": 1, "text": "x"})),
+        ("decide", json!({"assignment": 1, "decision": "accept"})),
+        ("abandon", json!({"assignment": 1, "reason": "x"})),
+    ] {
+        let answer = talker.call(&mut c, method, args);
+        assert_eq!(refusal(&answer), "work_not_allowed", "{method}: {answer}");
+    }
+    drop(c);
+    drop(daemon);
+    let store = world.store();
+    let team = store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "talk")
+        .unwrap()
+        .id;
+    assert_eq!(store.team_repository(team).unwrap(), None);
+    assert_eq!(store.assignments(team, false, 10).unwrap(), Vec::new());
+    assert_eq!(store.holding_leases(team).unwrap(), Vec::new());
+    assert_eq!(store.copy_of(ParticipantId::new(talk_peer)).unwrap(), None);
+    assert!(!world.state.root().join("copies").exists());
+    // The repository has refs of the slp team, which created nothing, and none of the other.
+    assert_eq!(git(&world.project, &["for-each-ref", "refs/descant/"]), "");
+}
+
+/// What a crash test acts: its method, by whom, and the state the assignment is left in when
+/// the act stands.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Ask,
+    Answer,
+    HandBack,
+    Accept,
+    SendBack,
+    DecideAbandon,
+    Abandon,
+}
+
+impl Step {
+    const ALL: [Self; 7] = [
+        Self::Ask,
+        Self::Answer,
+        Self::HandBack,
+        Self::Accept,
+        Self::SendBack,
+        Self::DecideAbandon,
+        Self::Abandon,
+    ];
+
+    /// The event it records.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Ask => "asked",
+            Self::Answer => "answered",
+            Self::HandBack => "handed_back",
+            Self::Accept => "accepted",
+            Self::SendBack => "sent_back",
+            Self::DecideAbandon | Self::Abandon => "abandoned",
+        }
+    }
+
+    /// The daemon's point after its transaction.
+    fn after(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Answer => "answer",
+            Self::HandBack => "hand_back",
+            Self::Accept | Self::SendBack | Self::DecideAbandon => "decide",
+            Self::Abandon => "abandon",
+        }
+    }
+
+    /// What must be done before it.
+    fn before(self, c: &mut Connection, peer: &Caller) {
+        match self {
+            Self::Answer => assert!(peer.ask(c, 1, "Which?").get("result").is_some()),
+            Self::Accept | Self::SendBack | Self::DecideAbandon => {
+                assert!(peer.hand_back(c, 1, "Found.").get("result").is_some());
+            }
+            Self::Ask | Self::HandBack | Self::Abandon => {}
+        }
+    }
+
+    /// Makes it, by the peer or the Human; `None` when the daemon ends before it answers.
+    fn act(self, c: &mut Connection, lead: &Caller, peer: &Caller) -> Option<Value> {
+        let (by, method, args) = match self {
+            Self::Ask => (peer, "ask", json!({"assignment": 1, "text": "Which?"})),
+            Self::Answer => (lead, "answer", json!({"assignment": 1, "text": "That."})),
+            Self::HandBack => (
+                peer,
+                "hand_back",
+                json!({"assignment": 1, "text": "Found."}),
+            ),
+            Self::Accept => (
+                lead,
+                "decide",
+                json!({"assignment": 1, "decision": "accept"}),
+            ),
+            Self::SendBack => (
+                lead,
+                "decide",
+                json!({"assignment": 1, "decision": "send_back", "reason": "Say more."}),
+            ),
+            Self::DecideAbandon => (
+                lead,
+                "decide",
+                json!({"assignment": 1, "decision": "abandon", "reason": "Late."}),
+            ),
+            Self::Abandon => (lead, "abandon", json!({"assignment": 1, "reason": "Late."})),
+        };
+        by.try_call(c, method, args)
+    }
+
+    /// Whether the act changes the assignment's state, so that making it again is refused.
+    fn moves(self) -> bool {
+        !matches!(self, Self::Ask | Self::Answer)
+    }
+}
+
+/// Every mail the store holds.
+fn mails(world: &World) -> Vec<MailRow> {
+    let store = world.store();
+    (1..=40)
+        .filter_map(|m| store.mail(MailId::new(m)).unwrap())
+        .map(|m| m.row())
+        .collect()
+}
+
+/// AC-003 for ask, answer, hand back, decide and abandon: the daemon killed at each step,
+/// inside the store's transaction or after it, leaves after a restart the transition with its
+/// notice, or neither; then the act goes on as it would have: made again, it is recorded once
+/// more if the first was lost, and a moving one is refused `wrong_state` if the first stands.
+#[test]
+fn ac_003_a_daemon_killed_at_each_step_of_the_read_only_transitions_leaves_both_or_neither() {
+    for step in Step::ALL {
+        let mut points: Vec<(&str, &str, bool)> = vec![
+            ("DESCANT_TEST_CRASH_POINT", "state", false),
+            ("DESCANT_TEST_CRASH_POINT", "event", false),
+            ("DESCANT_TEST_CRASH_POINT", "notice", false),
+            ("DESCANT_CRASH_AFTER", step.after(), true),
+        ];
+        if matches!(step, Step::Accept | Step::DecideAbandon | Step::Abandon) {
+            points.push(("DESCANT_TEST_CRASH_POINT", "lease", false));
+        }
+        for (variable, point, stands) in points {
+            let at = format!("{step:?} at {point}");
+            let world = World::new();
+            plan_roles(&world.state, &[("peer", "completed")]);
+            let daemon = Daemon::start(&world.state);
+            let mut c = daemon.connect();
+            assert!(found(&mut c, &daemon, "work", SCORE, &world.project)["result"].is_object());
+            let lead = human(&daemon);
+            let peer_id = lead.start(&mut c, "peer");
+            assert_eq!(lead.create(&mut c, "Read it.")["result"]["assignment"], 1);
+            assert!(lead.dispatch(&mut c, 1, "peer").get("result").is_some());
+            step.before(&mut c, &worker(&world, peer_id));
+            let before = mails(&world).len();
+            drop(c);
+            daemon.kill();
+
+            let daemon = Daemon::start_with(&world.state, &[(variable, point)]);
+            let mut c = daemon.connect();
+            lead.start_again(&mut c, peer_id);
+            let peer = worker(&world, peer_id);
+            assert_eq!(step.act(&mut c, &lead, &peer), None, "{at}");
+            daemon.wait_crashed();
+
+            let daemon = Daemon::start(&world.state);
+            let mut c = daemon.connect();
+            let events = {
+                let store = world.store();
+                store.events(AssignmentId::new(1), 20).unwrap()
+            };
+            let last = events.last().unwrap();
+            let after = mails(&world);
+            let to = if matches!(step, Step::Ask | Step::HandBack) {
+                1
+            } else {
+                peer_id
+            };
+            if stands {
+                assert_eq!(last.kind, step.kind(), "{at}");
+                assert_eq!(after.len(), before + 1, "{at}: one notice");
+                let notice = world
+                    .store()
+                    .notice_of(last.id, ParticipantId::new(to))
+                    .unwrap();
+                assert!(notice.is_some(), "{at}: the notice of its event");
+            } else {
+                assert_ne!(last.kind, step.kind(), "{at}");
+                assert_eq!(after.len(), before, "{at}: no notice");
+            }
+            // Made again, it is recorded, or refused for its state if it moved it.
+            lead.start_again(&mut c, peer_id);
+            let peer = worker(&world, peer_id);
+            let again = step.act(&mut c, &lead, &peer).unwrap();
+            if stands && step.moves() {
+                assert_eq!(refusal(&again), "wrong_state", "{at}: {again}");
+                assert_eq!(mails(&world).len(), before + 1, "{at}");
+            } else {
+                assert_eq!(notices(&again).len(), 1, "{at}: {again}");
+                let expected = before + 1 + usize::from(stands);
+                assert_eq!(mails(&world).len(), expected, "{at}");
+            }
+        }
+    }
+}

@@ -16,6 +16,7 @@ use descant_domain::mail::{Body, Label};
 use descant_domain::score::{Isolation, Permissions, RoleName};
 use descant_domain::team;
 use descant_domain::waiting::Attending;
+use descant_protocol::tools::Tool;
 use descant_protocol::{
     Call, Caller, Credential, DaemonStatus, Faulted, FoundArgs, FoundResult, Health, Inbox,
     InboxMail, MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, RetryResult, RoleEntry,
@@ -35,8 +36,8 @@ use crate::{credential, status, waking, work};
 pub(crate) enum Served {
     /// The answer.
     Answer(Response),
-    /// The answer, and `worker` may have mail to be offered.
-    Deliver(Response, ParticipantId),
+    /// The answer, and these participants may have mail to be offered.
+    Deliver(Response, Vec<ParticipantId>),
     /// Start this worker, then answer with its id.
     Start { id: u64, plan: StartPlan },
     /// Stop this worker, then answer.
@@ -377,7 +378,12 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         | Call::SessionWait(_)
         | Call::CreateAssignment(_)
         | Call::Dispatch(_)
-        | Call::Assignments(_) => {
+        | Call::Assignments(_)
+        | Call::Ask(_)
+        | Call::Answer(_)
+        | Call::HandBack(_)
+        | Call::Decide(_)
+        | Call::Abandon(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }
@@ -605,7 +611,7 @@ fn retry(
             retries,
         },
     );
-    Ok(Served::Deliver(response, worker))
+    Ok(Served::Deliver(response, vec![worker]))
 }
 
 /// A call within `membership`'s team; `by_human` when the Human made it.
@@ -650,7 +656,7 @@ fn team_call(
         }
         (Ok(Allowed::Send(recipient)), Call::Send(send)) => {
             let response = send_mail(store, id, membership, recipient, call, &send.args)?;
-            Ok(Served::Deliver(response, recipient))
+            Ok(Served::Deliver(response, vec![recipient]))
         }
         (Ok(Allowed::Start(role)), Call::Start(start)) => start_new(
             store,
@@ -688,6 +694,17 @@ fn team_call(
         (Ok(Allowed::Assignments), Call::Assignments(list)) => {
             let work = work_call(id, call, membership, rules, &members);
             work::list(store, &work, &list.args)
+        }
+        (Ok(Allowed::OnAssignment(_)), _) => {
+            let work = work_call(id, call, membership, rules, &members);
+            match call {
+                Call::Ask(ask) => work::ask(store, &work, &ask.args),
+                Call::Answer(answer) => work::answer(store, &work, &answer.args),
+                Call::HandBack(hand_back) => work::hand_back(store, &work, &hand_back.args),
+                Call::Decide(decide) => work::decide(store, &work, &decide.args),
+                Call::Abandon(abandon) => work::abandon(store, &work, &abandon.args),
+                _ => unreachable!("`Call::action` maps only the acts on one assignment here"),
+            }
         }
         (Ok(Allowed::Describe(reach)), Call::TeamDescribe(_)) => {
             describe(store, id, membership, &checked, reach).map(Served::Answer)
@@ -875,6 +892,8 @@ fn start_plan(
             (role.permissions, role.isolation)
         });
     let card = card_of(store, checked, membership, worker.id, &worker.role)?;
+    // Chosen at each start from the role, as the score the team keeps gives it.
+    let tools = Tool::list(&Tool::of_role(rules, &worker.role));
     Ok(Served::Start {
         id,
         plan: StartPlan {
@@ -882,6 +901,7 @@ fn start_plan(
             permissions,
             isolation,
             card,
+            tools,
         },
     })
 }

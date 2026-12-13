@@ -12,6 +12,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use descant_protocol::tools::Tool;
 use descant_protocol::{MailKind, MailText, SendArgs, StartArgs, StateDir, StopArgs};
 
 #[derive(Debug, Parser)]
@@ -133,6 +134,10 @@ enum Command {
             conflicts_with = "attended"
         )]
         credential_file: Option<std::path::PathBuf>,
+        /// The tools a worker lists, their names joined by commas, as the daemon chose them at
+        /// its launch from its role; `team,send,start,retry` when left out.
+        #[arg(long, conflicts_with = "attended")]
+        tools: Option<String>,
         /// Serve an attended session of the Human's: as that session, with the tools `team`,
         /// `send`, `start`, `retry`, the work tools, `found` and `attend`.
         #[arg(long)]
@@ -314,6 +319,19 @@ fn hook(agent: &str, event: &str, state_dir: &std::path::Path, wait: bool) -> Ex
     ExitCode::SUCCESS
 }
 
+/// `descant mcp` for a worker: the tools `tools` names, or a worker's four.
+fn mcp_worker(
+    state: StateDir,
+    credential_file: std::path::PathBuf,
+    tools: Option<&str>,
+) -> Result<(), String> {
+    let tools = match tools {
+        Some(names) => Tool::parse_list(names).map_err(|e| format!("--tools: {e}"))?,
+        None => Tool::BASE.to_vec(),
+    };
+    descant_mcp::run(state, credential_file, tools).map_err(|e| e.to_string())
+}
+
 fn run(command: Command) -> Result<(), String> {
     if let Command::Score {
         action: ScoreAction::Check { files },
@@ -336,8 +354,9 @@ fn run(command: Command) -> Result<(), String> {
         Command::Setup(args) => setup::setup(&state, &args),
         Command::Mcp {
             credential_file: Some(credential_file),
+            tools,
             ..
-        } => descant_mcp::run(state, credential_file).map_err(|e| e.to_string()),
+        } => mcp_worker(state, credential_file, tools.as_deref()),
         Command::Mcp { .. } => {
             descant_mcp::run_attended(state, &team::Founding).map_err(|e| e.to_string())
         }

@@ -1,7 +1,8 @@
 //! Assignments as the Human meets them from the terminal, and as a worker's tools reach them
-//! (FEAT-004/WP-006): `descant team found` refuses a score with work rules outside a Git
-//! repository, and `descant assignment create|dispatch|list|show` and the work tools of `descant
-//! mcp` create, dispatch and list read-only assignments, refused with the same codes.
+//! (FEAT-004/WP-006, WP-007): `descant team found` refuses a score with work rules outside a Git
+//! repository, and `descant assignment create|dispatch|answer|decide|abandon|list|show` and the
+//! work tools of `descant mcp` carry read-only assignments through their lifecycle, refused with
+//! the same codes.
 
 #![allow(clippy::too_many_lines)]
 
@@ -60,11 +61,15 @@ fn repository(home: &Home) -> (PathBuf, PathBuf) {
     (repo.canonicalize().unwrap(), score)
 }
 
-/// A worker's `descant mcp`, with its credential file.
-fn serve(home: &Home, worker: u64) -> Mcp {
+/// Every tool a worker may list: a server serving them all shows what the daemon itself refuses.
+const ALL_TOOLS: &str = "team,send,start,retry,create_assignment,dispatch,ask,answer,hand_back,\
+                         decide,abandon,assignments";
+
+/// A worker's `descant mcp`, with its credential file, serving `tools`.
+fn serve(home: &Home, worker: u64, tools: &str) -> Mcp {
     let mut command = Command::new(env!("CARGO_BIN_EXE_descant"));
     command
-        .args(["mcp", "--credential-file"])
+        .args(["mcp", "--tools", tools, "--credential-file"])
         .arg(home.state.join(format!("workers/{worker}.credential")))
         .env("DESCANT_STATE_DIR", &home.state);
     Mcp::spawn(command)
@@ -159,7 +164,7 @@ fn the_human_creates_dispatches_lists_and_shows_assignments_and_a_worker_uses_it
     );
 
     // The peer's tools: it lists, and may neither create nor dispatch, with the CLI's codes.
-    let mut tools = serve(&home, peer);
+    let mut tools = serve(&home, peer, ALL_TOOLS);
     let listed = tools.call("assignments", &json!({})).unwrap();
     let states: Vec<&str> = listed["assignments"]
         .as_array()
@@ -187,7 +192,7 @@ fn the_human_creates_dispatches_lists_and_shows_assignments_and_a_worker_uses_it
         "work_not_allowed"
     );
     // The coordinator's: it creates and dispatches.
-    let mut tools = serve(&home, coord);
+    let mut tools = serve(&home, coord, ALL_TOOLS);
     let created = tools
         .call(
             "create_assignment",
@@ -216,4 +221,113 @@ fn the_human_creates_dispatches_lists_and_shows_assignments_and_a_worker_uses_it
     ] {
         assert!(shown_status.contains(refused), "{refused}: {shown_status}");
     }
+}
+
+/// The read-only lifecycle from the terminal and a worker's tools: the peer asks and hands
+/// back through `descant mcp`; the Human answers, sends back, accepts and abandons with
+/// `descant assignment`, each answered with the notices it mailed, and refused with the codes
+/// the tools get.
+#[test]
+fn the_human_answers_decides_and_abandons_and_a_worker_asks_and_hands_back() {
+    let home = Home::new();
+    let (repo, score) = repository(&home);
+    let out = home.descant_in(&repo, &["team", "found", score.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let peer = home.start(&["peer"]);
+    let code = |args: &[&str]| home.refused(args).split(": ").nth(1).unwrap().to_owned();
+    home.ok(&["assignment", "create", "Find where the batch is written."]);
+    home.ok(&["assignment", "dispatch", "1", "--to", "peer"]);
+    // The peer's tools, as the daemon chose them for its role.
+    let mut tools = serve(
+        &home,
+        peer,
+        "team,send,start,retry,ask,hand_back,assignments",
+    );
+
+    let asked = tools
+        .call("ask", &json!({"assignment": 1, "text": "Which writer?"}))
+        .unwrap();
+    assert_eq!(asked["state"], "dispatched", "{asked}");
+    assert_eq!(asked["notices"][0]["to"], 1, "{asked}");
+    let answered = home.ok(&["assignment", "answer", "1", "The daemon's."]);
+    assert!(
+        answered.starts_with("assignment 1 dispatched, event ")
+            && answered.ends_with(&format!(" to participant {peer}\n")),
+        "{answered}"
+    );
+    let handed = tools
+        .call(
+            "hand_back",
+            &json!({"assignment": 1, "text": "In delivery.rs."}),
+        )
+        .unwrap();
+    assert_eq!(handed["state"], "handed_back", "{handed}");
+    // The Human's inbox shows the handback, by its kind.
+    let inbox = home.ok(&["inbox"]);
+    assert!(inbox.contains("In delivery.rs."), "{inbox}");
+
+    // A send back needs its reason.
+    let said = home.refused(&["assignment", "decide", "1", "send-back"]);
+    assert!(said.contains("give a reason"), "{said}");
+    let sent_back = home.ok(&[
+        "assignment",
+        "decide",
+        "1",
+        "send-back",
+        "--reason",
+        "Name the line.",
+    ]);
+    assert!(
+        sent_back.starts_with("assignment 1 dispatched, event "),
+        "{sent_back}"
+    );
+    tools
+        .call("hand_back", &json!({"assignment": 1, "text": "Line 40."}))
+        .unwrap();
+    let accepted = home.ok(&["assignment", "decide", "1", "accept"]);
+    assert!(
+        accepted.starts_with("assignment 1 accepted, event "),
+        "{accepted}"
+    );
+    assert_eq!(
+        code(&["assignment", "decide", "1", "accept"]),
+        "wrong_state"
+    );
+    // The peer may not decide, and its server does not even list it.
+    let listed = tools.request("tools/list", &json!({}));
+    assert!(!listed.to_string().contains("\"decide\""), "{listed}");
+
+    // Abandoned before any dispatch: no one to tell.
+    home.ok(&["assignment", "create", "Never mind."]);
+    assert_eq!(
+        home.ok(&["assignment", "abandon", "2", "Not needed."])
+            .split("; ")
+            .nth(1),
+        Some("no notice\n")
+    );
+    assert_eq!(
+        code(&["assignment", "abandon", "9", "x"]),
+        "unknown_assignment"
+    );
+    assert_eq!(code(&["assignment", "answer", "2", "x"]), "wrong_state");
+    let shown = home.ok(&["assignment", "show", "1"]);
+    for kind in [
+        "asked by participant",
+        "answered by participant 1",
+        "handed_back by participant",
+        "sent_back by participant 1",
+        "accepted by participant 1",
+    ] {
+        assert!(shown.contains(kind), "{kind}: {shown}");
+    }
+    // The peer's own calls, refused by the daemon whatever its server lists.
+    let mut all = serve(&home, peer, ALL_TOOLS);
+    assert_eq!(
+        all.refused("answer", &json!({"assignment": 1, "text": "x"})),
+        "work_not_allowed"
+    );
+    assert_eq!(
+        all.refused("abandon", &json!({"assignment": 1, "reason": "x"})),
+        "work_not_allowed"
+    );
 }

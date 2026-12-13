@@ -60,6 +60,9 @@ pub(crate) struct StartPlan {
     pub(crate) isolation: Isolation,
     /// Its role card (D-015), added to its agent's own instructions at launch.
     pub(crate) card: String,
+    /// Descant's tools it lists, chosen from its role, their names joined by commas
+    /// (FEAT-004 design, "Tools and commands").
+    pub(crate) tools: String,
 }
 
 /// What a worker's task is asked to do.
@@ -253,6 +256,8 @@ struct ToolPaths {
     card_file: String,
     /// Descant's extension for pi.
     pi_extension: String,
+    /// Descant's tools the worker lists, their names joined by commas.
+    tools: String,
 }
 
 impl ToolPaths {
@@ -261,6 +266,7 @@ impl ToolPaths {
         descant: &std::path::Path,
         credential_file: &std::path::Path,
         card_file: &std::path::Path,
+        tools: &str,
     ) -> Result<Self, String> {
         let utf8 = |what: &str, path: &std::path::Path| {
             let path = std::path::absolute(path).map_err(|e| format!("{what}: {e}"))?;
@@ -277,6 +283,7 @@ impl ToolPaths {
             card_file: utf8("the role card file", card_file)?,
             state_dir: utf8("the state directory", state.root())?,
             pi_extension: utf8("Descant's extension for pi", &state.pi_extension())?,
+            tools: tools.to_owned(),
         })
     }
 
@@ -286,6 +293,7 @@ impl ToolPaths {
             credential_file: &self.credential_file,
             state_dir: &self.state_dir,
             card_file: Some(&self.card_file),
+            tools: &self.tools,
         }
     }
 
@@ -294,6 +302,7 @@ impl ToolPaths {
             program: &self.program,
             credential_file: &self.credential_file,
             state_dir: &self.state_dir,
+            tools: &self.tools,
         }
     }
 }
@@ -695,7 +704,7 @@ impl Workers {
         let card_file = self.state.worker_card(id.get());
         // The program is the file whose version was just asked for.
         let descant = self.descant.as_deref().map_err(Clone::clone)?;
-        let paths = ToolPaths::new(&self.state, descant, &path, &card_file)?;
+        let paths = ToolPaths::new(&self.state, descant, &path, &card_file, &plan.tools)?;
         let Spoken {
             args,
             env,

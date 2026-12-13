@@ -85,6 +85,11 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "create_assignment",
         "dispatch",
         "assignments",
+        "ask",
+        "answer",
+        "hand_back",
+        "decide",
+        "abandon",
     ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
@@ -123,6 +128,11 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::SessionFault(_)
         | Call::CreateAssignment(_)
         | Call::Dispatch(_)
-        | Call::Assignments(_) => {}
+        | Call::Assignments(_)
+        | Call::Ask(_)
+        | Call::Answer(_)
+        | Call::HandBack(_)
+        | Call::Decide(_)
+        | Call::Abandon(_) => {}
     };
 }

@@ -8,19 +8,25 @@
 //! `start`. A tool answers with the method's result as JSON; a refusal is an error whose text is
 //! the JSON of a [`ToolError`] carrying the same code the CLI gets.
 //!
-//! An attended session (FEAT-003) has two tools more, `found` and `attend`
-//! ([`Tool::ATTENDED`]), and makes each call as its session, with the registration key, instead
-//! of a credential; a worker's set stays [`Tool::WORKER`].
+//! A worker's set is chosen at its launch from its role ([`Tool::of_role`], FEAT-004 design,
+//! "Tools and commands"): `team`, `send`, `start` and `retry`, and the work tools its rights and
+//! its being a possible assignee can use; none of them for a role without rights. An attended
+//! session (FEAT-003) lists every work tool whatever team it attends, and two tools more, `found`
+//! and `attend` ([`Tool::ATTENDED`]), and makes each call as its session, with the registration
+//! key, instead of a credential.
 
 use schemars::generate::{SchemaGenerator, SchemaSettings};
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use descant_domain::assignment::{self, Act};
+use descant_domain::score::{RoleName, Score};
+
 use crate::{
-    AssignmentsArgs, AttendArgs, Authenticated, Call, CreateAssignmentArgs, Credential,
-    DispatchArgs, FoundArgs, MailKind, MailText, ReadScore, Refusal, SendArgs, SessionCaller,
-    StartArgs, StopArgs, TeamArgs,
+    AbandonArgs, AssignmentText, AssignmentsArgs, AttendArgs, Authenticated, Call,
+    CreateAssignmentArgs, Credential, DecideArgs, DecisionKind, DispatchArgs, FoundArgs, MailKind,
+    MailText, ReadScore, Refusal, SendArgs, SessionCaller, StartArgs, StopArgs, TeamArgs,
 };
 
 /// What Descant's MCP server tells an agent at `initialize`: Descant's own text, the same for
@@ -97,6 +103,59 @@ pub struct DispatchParams {
     pub assignment: u64,
     /// The assignee: a participant id, or a role name that one participant holds.
     pub to: String,
+}
+
+/// The params of the `ask` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskParams {
+    /// The id of the assignment dispatched to you.
+    pub assignment: u64,
+    /// Your question, in words.
+    pub text: MailText,
+}
+
+/// The params of the `answer` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerParams {
+    /// The id of the assignment the question is on, as its notice names it.
+    pub assignment: u64,
+    /// Your answer, in words.
+    pub text: MailText,
+}
+
+/// The params of the `hand_back` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandBackParams {
+    /// The id of the assignment dispatched to you.
+    pub assignment: u64,
+    /// What the assignment asked for, in words: your findings or your answer.
+    pub text: MailText,
+}
+
+/// The params of the `decide` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DecideParams {
+    /// The id of the handed-back assignment.
+    pub assignment: u64,
+    /// `accept` what was handed back, `send_back` to have it done again, or `abandon` it.
+    pub decision: DecisionKind,
+    /// Why, in words: needed to send back or abandon; the assignee reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<MailText>,
+}
+
+/// The params of the `abandon` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AbandonParams {
+    /// The id of the created or dispatched assignment.
+    pub assignment: u64,
+    /// Why, in words; its assignee and dispatcher read it.
+    pub reason: MailText,
 }
 
 /// The params of the `assignments` tool.
@@ -184,6 +243,16 @@ pub enum Tool {
     CreateAssignment,
     /// `dispatch`.
     Dispatch,
+    /// `ask`.
+    Ask,
+    /// `answer`.
+    Answer,
+    /// `hand_back`.
+    HandBack,
+    /// `decide`.
+    Decide,
+    /// `abandon`.
+    Abandon,
     /// `assignments`.
     Assignments,
     /// `found`, of an attended session only.
@@ -193,30 +262,102 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// A worker's tools, in the design's order. Every worker lists the work tools for now;
-    /// a worker's set is chosen from its role in a later package (FEAT-004/WP-007).
-    pub const WORKER: [Self; 7] = [
+    /// Every tool a worker may be given, in the design's order: [`Tool::BASE`], then the work
+    /// tools. A worker lists those of [`Tool::of_role`].
+    pub const WORKER: [Self; 12] = [
         Self::Team,
         Self::Send,
         Self::Start,
         Self::Retry,
         Self::CreateAssignment,
         Self::Dispatch,
+        Self::Ask,
+        Self::Answer,
+        Self::HandBack,
+        Self::Decide,
+        Self::Abandon,
         Self::Assignments,
     ];
 
-    /// An attended session's tools, the same on every agent (REQ-006).
-    pub const ATTENDED: [Self; 9] = [
+    /// The tools every worker lists, whatever its role.
+    pub const BASE: [Self; 4] = [Self::Team, Self::Send, Self::Start, Self::Retry];
+
+    /// An attended session's tools, the same on every agent (REQ-006): every worker's tool, and
+    /// `found` and `attend`.
+    pub const ATTENDED: [Self; 14] = [
         Self::Team,
         Self::Send,
         Self::Start,
         Self::Retry,
         Self::CreateAssignment,
         Self::Dispatch,
+        Self::Ask,
+        Self::Answer,
+        Self::HandBack,
+        Self::Decide,
+        Self::Abandon,
         Self::Assignments,
         Self::Found,
         Self::Attend,
     ];
+
+    /// The act of a work tool, which a role's rights give or not; `None` for the others.
+    #[must_use]
+    pub fn act(self) -> Option<Act> {
+        match self {
+            Self::CreateAssignment => Some(Act::Create),
+            Self::Dispatch => Some(Act::Dispatch),
+            Self::Ask => Some(Act::Ask),
+            Self::Answer => Some(Act::Answer),
+            Self::HandBack => Some(Act::HandBack),
+            Self::Decide => Some(Act::Decide),
+            Self::Abandon => Some(Act::Abandon),
+            Self::Assignments => Some(Act::List),
+            Self::Team | Self::Send | Self::Start | Self::Retry | Self::Found | Self::Attend => {
+                None
+            }
+        }
+    }
+
+    /// The tools a worker of `role` lists under `score`, chosen at its launch (FEAT-004 design,
+    /// "Tools and commands"): [`Tool::BASE`], and each work tool whose act the role may make
+    /// (`domain::assignment::acts`), in [`Tool::WORKER`]'s order. A role without rights, as
+    /// every role of a conversation-only score, lists no work tool.
+    #[must_use]
+    pub fn of_role(score: &Score, role: &RoleName) -> Vec<Self> {
+        let acts = assignment::acts(score, role);
+        Self::WORKER
+            .into_iter()
+            .filter(|tool| tool.act().is_none_or(|act| acts.contains(&act)))
+            .collect()
+    }
+
+    /// `set`'s names, joined by commas, as `descant mcp --tools` and pi's `--tools` take them.
+    #[must_use]
+    pub fn list(set: &[Self]) -> String {
+        set.iter()
+            .map(|tool| tool.name())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// The worker's tools a list of [`Tool::list`] names: each one of [`Tool::WORKER`], once.
+    ///
+    /// # Errors
+    ///
+    /// The name that is not a worker's tool, or is named twice, in words.
+    pub fn parse_list(text: &str) -> Result<Vec<Self>, String> {
+        let mut set = Vec::new();
+        for name in text.split(',').filter(|name| !name.is_empty()) {
+            let tool = Self::named(&Self::WORKER, name)
+                .ok_or_else(|| format!("`{name}` is not a worker's tool"))?;
+            if set.contains(&tool) {
+                return Err(format!("`{name}` is named twice"));
+            }
+            set.push(tool);
+        }
+        Ok(set)
+    }
 
     /// The tool's name; each agent shows it under its own prefix, such as Claude Code's
     /// `mcp__descant__send`.
@@ -229,6 +370,11 @@ impl Tool {
             Self::Retry => "retry",
             Self::CreateAssignment => "create_assignment",
             Self::Dispatch => "dispatch",
+            Self::Ask => "ask",
+            Self::Answer => "answer",
+            Self::HandBack => "hand_back",
+            Self::Decide => "decide",
+            Self::Abandon => "abandon",
             Self::Assignments => "assignments",
             Self::Found => "found",
             Self::Attend => "attend",
@@ -276,6 +422,32 @@ impl Tool {
                  assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only \
                  read-only assignments are dispatched for now."
             }
+            Self::Ask => {
+                "Ask a question about an assignment dispatched to you in Descant. Its dispatcher \
+                 and the participants who may answer get it as a notice of kind `ask`; the answer \
+                 comes to you as mail."
+            }
+            Self::Answer => {
+                "Answer a question on an assignment in your team in Descant, if your role has the \
+                 work right `answer`: the assignee gets your answer as a notice in reply to the \
+                 question's."
+            }
+            Self::HandBack => {
+                "Hand back a read-only assignment dispatched to you in Descant, with what it \
+                 asked for in words. Its dispatcher and the participants who may decide get a \
+                 notice of kind `handback`, to accept it, send it back or abandon it."
+            }
+            Self::Decide => {
+                "Decide on a handed-back assignment in your team in Descant, if your role has the \
+                 work right `decide`: `accept` it, `send_back` with a reason to have it done \
+                 again, or `abandon` it with a reason. Its assignee and dispatcher get a notice."
+            }
+            Self::Abandon => {
+                "Abandon a created or dispatched assignment in your team in Descant, with a \
+                 reason: one you created, if your role has the work right `create`, or any, if \
+                 it has `decide`. Its assignee and dispatcher get a notice; a handed-back one is \
+                 abandoned with `decide`."
+            }
             Self::Assignments => {
                 "The assignments of your team in Descant, newest first: each one's state, what \
                  it asks for, its base commit, creator, assignee and dispatcher. Name one to see \
@@ -305,6 +477,11 @@ impl Tool {
             Self::Retry => "retry",
             Self::CreateAssignment => "create_assignment",
             Self::Dispatch => "dispatch",
+            Self::Ask => "ask",
+            Self::Answer => "answer",
+            Self::HandBack => "hand_back",
+            Self::Decide => "decide",
+            Self::Abandon => "abandon",
             Self::Assignments => "assignments",
             Self::Found => "team.found",
             Self::Attend => "team.attend",
@@ -334,6 +511,11 @@ impl Tool {
             Self::Retry => generator.root_schema_for::<RetryParams>(),
             Self::CreateAssignment => generator.root_schema_for::<CreateAssignmentParams>(),
             Self::Dispatch => generator.root_schema_for::<DispatchParams>(),
+            Self::Ask => generator.root_schema_for::<AskParams>(),
+            Self::Answer => generator.root_schema_for::<AnswerParams>(),
+            Self::HandBack => generator.root_schema_for::<HandBackParams>(),
+            Self::Decide => generator.root_schema_for::<DecideParams>(),
+            Self::Abandon => generator.root_schema_for::<AbandonParams>(),
             Self::Assignments => generator.root_schema_for::<AssignmentsParams>(),
             Self::Found => generator.root_schema_for::<FoundParams>(),
             Self::Attend => generator.root_schema_for::<AttendParams>(),
@@ -346,6 +528,8 @@ impl Tool {
     /// # Errors
     ///
     /// The arguments' fault, in words, when they are not the tool's params.
+    // One arm per tool: the closed list reads best whole.
+    #[allow(clippy::too_many_lines)]
     pub fn call(self, arguments: Value, by: &By) -> Result<Call, String> {
         // An agent may send no arguments, or `null`, for a tool that takes none.
         let arguments = if arguments.is_null() {
@@ -415,6 +599,47 @@ impl Tool {
                     all: params.all,
                 }))
             }
+            Self::Ask => {
+                let params: AskParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Ask(by.authenticated(AssignmentText {
+                    team: None,
+                    assignment: params.assignment,
+                    text: params.text,
+                }))
+            }
+            Self::Answer => {
+                let params: AnswerParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Answer(by.authenticated(AssignmentText {
+                    team: None,
+                    assignment: params.assignment,
+                    text: params.text,
+                }))
+            }
+            Self::HandBack => {
+                let params: HandBackParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::HandBack(by.authenticated(AssignmentText {
+                    team: None,
+                    assignment: params.assignment,
+                    text: params.text,
+                }))
+            }
+            Self::Decide => {
+                let params: DecideParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Decide(by.authenticated(DecideArgs {
+                    team: None,
+                    assignment: params.assignment,
+                    decision: params.decision,
+                    reason: params.reason,
+                }))
+            }
+            Self::Abandon => {
+                let params: AbandonParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Abandon(by.authenticated(AbandonArgs {
+                    team: None,
+                    assignment: params.assignment,
+                    reason: params.reason,
+                }))
+            }
             Self::Attend => {
                 let params: AttendParams = serde_json::from_value(arguments).map_err(fault)?;
                 Call::TeamAttend(by.authenticated(AttendArgs { team: params.team }))
@@ -464,6 +689,11 @@ pub(crate) fn document(generator: &mut SchemaGenerator, set: &[Tool]) -> Value {
             Tool::Retry => generator.subschema_for::<RetryParams>(),
             Tool::CreateAssignment => generator.subschema_for::<CreateAssignmentParams>(),
             Tool::Dispatch => generator.subschema_for::<DispatchParams>(),
+            Tool::Ask => generator.subschema_for::<AskParams>(),
+            Tool::Answer => generator.subschema_for::<AnswerParams>(),
+            Tool::HandBack => generator.subschema_for::<HandBackParams>(),
+            Tool::Decide => generator.subschema_for::<DecideParams>(),
+            Tool::Abandon => generator.subschema_for::<AbandonParams>(),
             Tool::Assignments => generator.subschema_for::<AssignmentsParams>(),
             Tool::Found => generator.subschema_for::<FoundParams>(),
             Tool::Attend => generator.subschema_for::<AttendParams>(),

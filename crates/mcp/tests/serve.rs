@@ -15,7 +15,7 @@ struct StandIn {
 }
 
 impl Daemon for StandIn {
-    fn tools(&self) -> &'static [Tool] {
+    fn tools(&self) -> &[Tool] {
         &Tool::WORKER
     }
 

@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use crate::assignment::Act;
 use crate::ids::{MailId, ParticipantId, ParticipantKind, SessionId, TeamId};
 use crate::mail::MailKind;
 use crate::score::{RoleName, Score};
@@ -127,6 +128,10 @@ pub enum TeamAction<'a> {
     },
     /// List the team's assignments, or one with its history (`assignment::list` decides).
     Assignments,
+    /// Act on one assignment: ask, answer, hand back, decide or abandon. The act is decided by
+    /// `assignment::may_act` and then its own function; notices follow the work rights, not
+    /// `may_message`, so no route is checked.
+    OnAssignment(Act),
 }
 
 /// One participant of a team, as the store holds it.
@@ -180,6 +185,8 @@ pub enum Allowed {
     Dispatch(ParticipantId),
     /// List assignments, as `assignment::list` decides.
     Assignments,
+    /// Act on one assignment, as `assignment::may_act` and the act's function decide.
+    OnAssignment(Act),
 }
 
 /// What a participant may reach in its team under the score: the participants and roles it may
@@ -556,6 +563,7 @@ pub fn authorize(
         TeamAction::CreateAssignment => Ok(Allowed::CreateAssignment),
         TeamAction::Dispatch { to } => recipient(score, members, to).map(Allowed::Dispatch),
         TeamAction::Assignments => Ok(Allowed::Assignments),
+        TeamAction::OnAssignment(act) => Ok(Allowed::OnAssignment(act)),
     }
 }
 
@@ -1055,6 +1063,17 @@ mod tests {
                 "{allowed:?}"
             );
         }
+        // An act on one assignment is decided by `assignment`, which reads it.
+        let act = crate::assignment::Act::HandBack;
+        assert_eq!(
+            authorize(
+                &score(),
+                &team,
+                ParticipantId::new(2),
+                TeamAction::OnAssignment(act)
+            ),
+            Ok(Allowed::OnAssignment(act))
+        );
     }
 
     #[test]

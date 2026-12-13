@@ -32,7 +32,7 @@ fn mcp_config(tools: &DescantTools<'_>) -> String {
             TOOLS_SERVER: {
                 "type": "stdio",
                 "command": tools.program,
-                "args": ["mcp", "--credential-file", tools.credential_file],
+                "args": tools.server_args(),
                 "env": {"DESCANT_STATE_DIR": tools.state_dir},
             }
         }

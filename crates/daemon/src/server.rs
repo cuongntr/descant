@@ -396,8 +396,10 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
             name_versions(&mut health);
             Response::result(id, &health)
         }
-        Served::Deliver(response, worker) => {
-            shared.workers.deliver(worker);
+        Served::Deliver(response, recipients) => {
+            for recipient in recipients {
+                shared.workers.deliver(recipient);
+            }
             response
         }
         Served::Status(id, teams) => {

@@ -1,5 +1,6 @@
 //! The work calls (FEAT-004 design, "The assignment lifecycle", "Tools and commands"):
-//! `create_assignment`, `dispatch` and `assignments`, on the writer's thread.
+//! `create_assignment`, `dispatch`, `ask`, `answer`, `hand_back`, `decide`, `abandon` and
+//! `assignments`, on the writer's thread.
 //!
 //! Each is decided in `domain::assignment` against the team's score and members (INV-003), and
 //! each transition is written with its notices in one store transaction; a refusal is appended
@@ -8,14 +9,18 @@
 
 use std::path::Path;
 
-use descant_domain::assignment::{self, Act, Actor, CommitId, Scope, Work, WorkRefusal};
+use descant_domain::assignment::{
+    self, AcceptFacts, Act, Actor, Assignment, CommitId, Decision, Handback, Reason, Scope, State,
+    Transition, Work, WorkRefusal,
+};
 use descant_domain::authorize::{Member, Membership};
 use descant_domain::ids::{AssignmentId, ParticipantId, TeamId};
 use descant_domain::mail::Body;
 use descant_domain::score::{Right, Score};
 use descant_protocol::{
-    AssignmentCreated, AssignmentEvent, AssignmentStatus, Assignments, AssignmentsArgs, Call,
-    CreateAssignmentArgs, DispatchArgs, Dispatched, MailText, Response, rpc_error,
+    AbandonArgs, AssignmentCreated, AssignmentEvent, AssignmentStatus, AssignmentText, Assignments,
+    AssignmentsArgs, Call, CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs,
+    Dispatched, MailText, NoticeSent, Response, Transitioned, rpc_error,
 };
 use descant_repo::{Git, Repository};
 use descant_store::{
@@ -269,9 +274,227 @@ pub(crate) fn dispatch(
         },
     );
     Ok(match notice {
-        Some(_) => Served::Deliver(response, to),
+        Some(_) => Served::Deliver(response, vec![to]),
         None => Served::Answer(response),
     })
+}
+
+/// Why a writable assignment's act is refused in this version: its handback of a commit, and the
+/// decisions on one, come with FEAT-004/WP-009.
+fn writable_not_yet(act: Act) -> WorkRefusal {
+    WorkRefusal::WorkNotAllowed {
+        act,
+        why: "the assignment is writable, and a writable assignment's handback of a commit, and \
+              a decision on it, are not available in this version of Descant yet"
+            .into(),
+    }
+}
+
+/// An act on assignment `number`: decided by `domain` first from the caller's role alone, so
+/// that one that may not learns nothing of the team's assignments; then `invalid`, the params'
+/// fault, if any; then `decide` on the assignment as the store holds it. The transition is
+/// written with its notices in one transaction, and each recipient may then be offered them.
+fn on_assignment(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    act: Act,
+    number: u64,
+    invalid: Option<&str>,
+    decide: impl FnOnce(&Actor, &Assignment) -> Result<Transition, WorkRefusal>,
+) -> Result<Served, StoreError> {
+    let actor = work.actor();
+    if let Err(refusal) = assignment::may_act(work.team(), &actor, act) {
+        return work.refuse(store, &refusal);
+    }
+    if let Some(message) = invalid {
+        return Ok(work.invalid(message));
+    }
+    let team = work.membership.team;
+    let Some(a) = store.assignment(team, AssignmentId::new(number))? else {
+        return work.refuse(store, &WorkRefusal::UnknownAssignment(number));
+    };
+    let transition = match decide(&actor, &a) {
+        Ok(transition) => transition,
+        Err(refusal) => return work.refuse(store, &refusal),
+    };
+    let event = store.write_transition(&Write {
+        team,
+        assignment: a.id,
+        actor: Some(actor.id),
+        sender: None,
+        read: a.state,
+        transition: &transition,
+        lease: None,
+        reference: None,
+        run_end: None,
+    })?;
+    // A kill here leaves the transition and its notices, written together: the caller that
+    // asks again is refused `wrong_state`, or, for a question or an answer, makes another.
+    crash_point(match act {
+        Act::Ask => "ask",
+        Act::Answer => "answer",
+        Act::HandBack => "hand_back",
+        Act::Decide => "decide",
+        Act::Abandon => "abandon",
+        Act::Create | Act::Dispatch | Act::Verify | Act::Reclaim | Act::List => "work",
+    });
+    let mut notices = Vec::new();
+    let mut recipients = Vec::new();
+    for &to in &transition.notices {
+        if let Some(mail) = store.notice_of(event, to)? {
+            notices.push(NoticeSent {
+                to: to.get(),
+                mail: mail.get(),
+            });
+            recipients.push(to);
+        }
+    }
+    let response = Response::result(
+        work.id,
+        &Transitioned {
+            assignment: a.id.get(),
+            state: transition.next.into(),
+            event: event.get(),
+            notices,
+        },
+    );
+    Ok(Served::Deliver(response, recipients))
+}
+
+/// The fault of an empty text, which `what` names.
+fn empty(text: &MailText, what: &'static str) -> Option<&'static str> {
+    text.as_str().trim().is_empty().then_some(what)
+}
+
+/// `ask`, by the assignee.
+pub(crate) fn ask(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    args: &AssignmentText,
+) -> Result<Served, StoreError> {
+    let invalid = empty(
+        &args.text,
+        "a question needs a text: what you ask, in words",
+    );
+    on_assignment(
+        store,
+        work,
+        Act::Ask,
+        args.assignment,
+        invalid,
+        |actor, a| assignment::ask(work.team(), actor, a, Body::new(args.text.as_str())),
+    )
+}
+
+/// `answer`, by a role with the right.
+pub(crate) fn answer(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    args: &AssignmentText,
+) -> Result<Served, StoreError> {
+    let invalid = empty(&args.text, "an answer needs a text, in words");
+    on_assignment(
+        store,
+        work,
+        Act::Answer,
+        args.assignment,
+        invalid,
+        |actor, a| assignment::answer(work.team(), actor, a, Body::new(args.text.as_str())),
+    )
+}
+
+/// `hand_back` of a read-only assignment with a text, by its assignee. A writable one's, with a
+/// commit, comes with FEAT-004/WP-009.
+pub(crate) fn hand_back(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    args: &AssignmentText,
+) -> Result<Served, StoreError> {
+    let invalid = empty(
+        &args.text,
+        "a read-only assignment is handed back with a text: what it asked for, in words",
+    );
+    on_assignment(
+        store,
+        work,
+        Act::HandBack,
+        args.assignment,
+        invalid,
+        |actor, a| {
+            let handback = Handback::Text(Body::new(args.text.as_str()));
+            match assignment::hand_back(work.team(), actor, a, None, handback) {
+                // Its own assignee, in the state to hand back: refused for its kind alone.
+                Err(WorkRefusal::WorkNotAllowed { .. })
+                    if matches!(a.work, Work::Writable(_))
+                        && a.assignee == Some(actor.id)
+                        && a.state == State::Dispatched =>
+                {
+                    Err(writable_not_yet(Act::HandBack))
+                }
+                decided => decided,
+            }
+        },
+    )
+}
+
+/// `decide` on a handed-back read-only assignment, by a role with the right.
+pub(crate) fn decide(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    args: &DecideArgs,
+) -> Result<Served, StoreError> {
+    let reason = args.reason.as_ref().and_then(|r| Reason::new(r.as_str()));
+    let decision = match (args.decision, reason) {
+        // A reason given with an acceptance is not recorded: an acceptance of read-only work
+        // needs no override.
+        (DecisionKind::Accept, _) => Some(Decision::Accept {
+            candidate: None,
+            override_reason: None,
+        }),
+        (DecisionKind::SendBack, Some(reason)) => Some(Decision::SendBack(reason)),
+        (DecisionKind::Abandon, Some(reason)) => Some(Decision::Abandon(reason)),
+        (DecisionKind::SendBack | DecisionKind::Abandon, None) => None,
+    };
+    let invalid = decision
+        .is_none()
+        .then_some("to send back or abandon, give a reason, in words");
+    on_assignment(
+        store,
+        work,
+        Act::Decide,
+        args.assignment,
+        invalid,
+        |actor, a| {
+            if let Work::Writable(_) = a.work {
+                return Err(writable_not_yet(Act::Decide));
+            }
+            let decision = decision.expect("a decision without its reason is invalid");
+            assignment::decide(work.team(), actor, a, decision, &AcceptFacts::default())
+        },
+    )
+}
+
+/// `abandon` of a created or dispatched assignment, by its creator or a role with `decide`.
+pub(crate) fn abandon(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    args: &AbandonArgs,
+) -> Result<Served, StoreError> {
+    let reason = Reason::new(args.reason.as_str());
+    let invalid = reason
+        .is_none()
+        .then_some("an assignment is abandoned with a reason, in words");
+    on_assignment(
+        store,
+        work,
+        Act::Abandon,
+        args.assignment,
+        invalid,
+        |actor, a| {
+            let reason = reason.expect("an abandonment without its reason is invalid");
+            assignment::abandon(work.team(), actor, a, reason)
+        },
+    )
 }
 
 /// `assignments`: the team's list, or one with its history.

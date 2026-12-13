@@ -1,6 +1,8 @@
 //! The MCP server that gives Claude Code and Codex workers Descant's tools (FEAT-002 design,
-//! "Agent tools"; D-005). The agent starts `descant mcp --credential-file <path>` and speaks
-//! MCP to it over stdio: JSON-RPC 2.0, one message per line.
+//! "Agent tools"; D-005). The agent starts `descant mcp --credential-file <path> --tools
+//! <names>` and speaks MCP to it over stdio: JSON-RPC 2.0, one message per line. The tools are
+//! those the daemon chose at the worker's launch from its role (FEAT-004 design, "Tools and
+//! commands").
 //!
 //! The server keeps nothing of its own. It lists the tools `protocol` defines, and makes each
 //! call as one call of the control channel, reading the worker's credential file and connecting
@@ -42,7 +44,7 @@ mod code {
 /// Where a tool call goes: the daemon, in [`Connected`] or [`Attended`].
 pub trait Daemon {
     /// The tools this server serves.
-    fn tools(&self) -> &'static [Tool];
+    fn tools(&self) -> &[Tool];
 
     /// Makes `tool`'s call with `arguments`, and answers with the method's result. `meta` is
     /// the call's `_meta`, `null` when it has none.
@@ -58,22 +60,24 @@ pub trait Daemon {
 pub struct Connected {
     state: StateDir,
     credential_file: PathBuf,
+    tools: Vec<Tool>,
 }
 
 impl Connected {
-    /// The daemon of `state`, as the participant of `credential_file`.
+    /// The daemon of `state`, as the participant of `credential_file`, serving `tools`.
     #[must_use]
-    pub fn new(state: StateDir, credential_file: PathBuf) -> Self {
+    pub fn new(state: StateDir, credential_file: PathBuf, tools: Vec<Tool>) -> Self {
         Self {
             state,
             credential_file,
+            tools,
         }
     }
 }
 
 impl Daemon for Connected {
-    fn tools(&self) -> &'static [Tool] {
-        &Tool::WORKER
+    fn tools(&self) -> &[Tool] {
+        &self.tools
     }
 
     fn call(&mut self, tool: Tool, arguments: Value, _meta: &Value) -> Result<Value, ToolError> {
@@ -224,7 +228,7 @@ pub fn found(
 }
 
 impl Daemon for Attended<'_> {
-    fn tools(&self) -> &'static [Tool] {
+    fn tools(&self) -> &[Tool] {
         &Tool::ATTENDED
     }
 
@@ -464,13 +468,13 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-/// Serves the tools on stdin and stdout, as `descant mcp --credential-file <path>`.
+/// Serves `tools` on stdin and stdout, as `descant mcp --credential-file <path> --tools <names>`.
 ///
 /// # Errors
 ///
 /// When stdin cannot be read or stdout written.
-pub fn run(state: StateDir, credential_file: PathBuf) -> io::Result<()> {
-    let mut daemon = Connected::new(state, credential_file);
+pub fn run(state: StateDir, credential_file: PathBuf, tools: Vec<Tool>) -> io::Result<()> {
+    let mut daemon = Connected::new(state, credential_file, tools);
     serve(io::stdin().lock(), io::stdout().lock(), &mut daemon)
 }
 

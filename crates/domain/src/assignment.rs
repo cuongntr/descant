@@ -770,7 +770,7 @@ pub struct Transition {
 }
 
 /// The act a refusal is about, in words.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Act {
     /// Create an assignment.
     Create,
@@ -1143,6 +1143,68 @@ pub fn may(team: Team<'_>, actor: &Actor, right: Right, act: Act) -> Result<(), 
     team.require(actor, right, act)
 }
 
+/// The acts a participant of `role` may make on assignments under `score`, which its tools
+/// list (FEAT-004 design, "Tools and commands"): those its rights give, and, for a role with any
+/// right, the acts of a possible assignee (`ask` and `hand_back`) and listing. A role without
+/// rights, as every role of a conversation-only score, has none, and takes no assignment.
+#[must_use]
+pub fn acts(score: &Score, role: &RoleName) -> BTreeSet<Act> {
+    let Some(rights) = score.role(role).map(|r| &r.work) else {
+        return BTreeSet::new();
+    };
+    if rights.is_empty() {
+        return BTreeSet::new();
+    }
+    let has = |right| rights.contains(&right);
+    let mut acts = BTreeSet::from([Act::Ask, Act::HandBack, Act::List]);
+    for (act, given) in [
+        (Act::Create, has(Right::Create)),
+        (Act::Dispatch, has(Right::Dispatch)),
+        (Act::Answer, has(Right::Answer)),
+        (Act::Verify, has(Right::Verify)),
+        (Act::Decide, has(Right::Decide)),
+        (Act::Abandon, has(Right::Create) || has(Right::Decide)),
+        (Act::Reclaim, has(Right::Dispatch)),
+    ] {
+        if given {
+            acts.insert(act);
+        }
+    }
+    acts
+}
+
+/// Whether `actor`'s role may make `act` at all ([`acts`]), for the shell to decide before it
+/// reads the assignment an act names, so that a participant that may not learns nothing of the
+/// team's assignments. The act itself is then decided by its own function.
+///
+/// # Errors
+///
+/// `work_not_allowed` in a conversation-only team, or for a role whose rights do not give `act`.
+pub fn may_act(team: Team<'_>, actor: &Actor, act: Act) -> Result<(), WorkRefusal> {
+    if !team.score.has_work_rules() {
+        return Err(WorkRefusal::WorkNotAllowed {
+            act,
+            why: "the team's score has no work rules".into(),
+        });
+    }
+    if acts(team.score, &actor.role).contains(&act) {
+        return Ok(());
+    }
+    let role = &actor.role;
+    let why = match act {
+        Act::Create => format!("role `{role}` does not have the right `create`"),
+        Act::Dispatch | Act::Reclaim => format!("role `{role}` does not have the right `dispatch`"),
+        Act::Answer => format!("role `{role}` does not have the right `answer`"),
+        Act::Verify => format!("role `{role}` does not have the right `verify`"),
+        Act::Decide => format!("role `{role}` does not have the right `decide`"),
+        Act::Abandon => format!("role `{role}` has neither the right `create` nor `decide`"),
+        Act::Ask | Act::HandBack | Act::List => {
+            format!("role `{role}` has no work right, and takes no assignment")
+        }
+    };
+    Err(WorkRefusal::WorkNotAllowed { act, why })
+}
+
 /// Decides a listing of the team's assignments, or of one with its history: any participant
 /// of a team with work rules may read them.
 ///
@@ -1182,7 +1244,8 @@ pub fn create(team: Team<'_>, actor: &Actor) -> Result<Transition, WorkRefusal> 
 ///
 /// # Errors
 ///
-/// `work_not_allowed` without the `dispatch` right, or when a writable one goes to a
+/// `work_not_allowed` without the `dispatch` right, when the assignee's role has no work right
+/// (it lists no work tool, so it could not hand back), or when a writable one goes to a
 /// participant whose role may not write; `wrong_state` unless created.
 pub fn dispatch(
     team: Team<'_>,
@@ -1192,6 +1255,16 @@ pub fn dispatch(
 ) -> Result<Transition, WorkRefusal> {
     team.require(actor, Right::Dispatch, Act::Dispatch)?;
     state_is(a, Act::Dispatch, &[State::Created])?;
+    if acts(team.score, &to.role).is_empty() {
+        return Err(WorkRefusal::WorkNotAllowed {
+            act: Act::Dispatch,
+            why: format!(
+                "participant {}'s role `{}` has no work right, and takes no assignment",
+                to.id.get(),
+                to.role
+            ),
+        });
+    }
     if let Work::Writable(_) = a.work
         && (to.kind == ParticipantKind::Human || !team.score.may(&to.role, Right::Write))
     {

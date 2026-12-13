@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "AbandonParams": {
+      "additionalProperties": false,
+      "description": "The params of the `abandon` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the created or dispatched assignment.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "$ref": "#/$defs/MailText",
+          "description": "Why, in words; its assignee and dispatcher read it."
+        }
+      },
+      "required": [
+        "assignment",
+        "reason"
+      ],
+      "type": "object"
+    },
     "AgentHealth": {
       "description": "One coding agent in [`Health`]: its version and how Descant stands with it (REQ-041).",
       "properties": {
@@ -61,6 +82,48 @@
           "type": "string"
         }
       ]
+    },
+    "AnswerParams": {
+      "additionalProperties": false,
+      "description": "The params of the `answer` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment the question is on, as its notice names it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "$ref": "#/$defs/MailText",
+          "description": "Your answer, in words."
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
+      ],
+      "type": "object"
+    },
+    "AskParams": {
+      "additionalProperties": false,
+      "description": "The params of the `ask` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment dispatched to you.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "$ref": "#/$defs/MailText",
+          "description": "Your question, in words."
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
+      ],
+      "type": "object"
     },
     "AssignmentCreated": {
       "description": "The result of `create_assignment`.",
@@ -282,6 +345,104 @@
       ],
       "type": "object"
     },
+    "Authenticated_AbandonArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "reason": {
+          "$ref": "#/$defs/MailText",
+          "description": "Why, in words."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "assignment",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "Authenticated_AssignmentText": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/MailText",
+          "description": "The question, the answer, or what a read-only assignment hands back, in words."
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
+      ],
+      "type": "object"
+    },
     "Authenticated_AssignmentsArgs": {
       "description": "Params that carry the caller's credential, besides the method's own.",
       "properties": {
@@ -455,6 +616,66 @@
       "required": [
         "outcome",
         "base"
+      ],
+      "type": "object"
+    },
+    "Authenticated_DecideArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "decision": {
+          "$ref": "#/$defs/DecisionKind",
+          "description": "What is decided."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why, in words: needed to send back or abandon."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "assignment",
+        "decision"
       ],
       "type": "object"
     },
@@ -1114,6 +1335,58 @@
       ],
       "type": "object"
     },
+    "DecideParams": {
+      "additionalProperties": false,
+      "description": "The params of the `decide` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the handed-back assignment.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decision": {
+          "$ref": "#/$defs/DecisionKind",
+          "description": "`accept` what was handed back, `send_back` to have it done again, or `abandon` it."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why, in words: needed to send back or abandon; the assignee reads it."
+        }
+      },
+      "required": [
+        "assignment",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "DecisionKind": {
+      "description": "What a decision on a handed-back assignment is.",
+      "oneOf": [
+        {
+          "const": "accept",
+          "description": "Accept what was handed back. The assignment ends.",
+          "type": "string"
+        },
+        {
+          "const": "send_back",
+          "description": "Return it to its assignee, with a reason, to be done again.",
+          "type": "string"
+        },
+        {
+          "const": "abandon",
+          "description": "End it, with a reason.",
+          "type": "string"
+        }
+      ]
+    },
     "DispatchParams": {
       "additionalProperties": false,
       "description": "The params of the `dispatch` tool.",
@@ -1261,6 +1534,27 @@
         "team",
         "participant",
         "role"
+      ],
+      "type": "object"
+    },
+    "HandBackParams": {
+      "additionalProperties": false,
+      "description": "The params of the `hand_back` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The id of the assignment dispatched to you.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "$ref": "#/$defs/MailText",
+          "description": "What the assignment asked for, in words: your findings or your answer."
+        }
+      },
+      "required": [
+        "assignment",
+        "text"
       ],
       "type": "object"
     },
@@ -1611,6 +1905,28 @@
     "MailText": {
       "description": "A mail's text on the wire.",
       "type": "string"
+    },
+    "NoticeSent": {
+      "description": "One notice of a transition.",
+      "properties": {
+        "mail": {
+          "description": "The mail's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "description": "Its recipient's participant id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "to",
+        "mail"
+      ],
+      "type": "object"
     },
     "ParticipantState": {
       "description": "What a participant is doing.",
@@ -2331,6 +2647,91 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "Asks about a dispatched assignment: its assignee only. The dispatcher and the\nparticipants whose role may `answer` get a notice of kind `ask` (FEAT-004). Answered with\n[`Transitioned`].",
+          "properties": {
+            "method": {
+              "const": "ask",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_AssignmentText"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answers a question on a dispatched assignment, as the work right `answer` allows. The\nassignee gets a notice of kind `note`, in reply to the question's notice the answerer\nreceived (FEAT-004). Answered with [`Transitioned`].",
+          "properties": {
+            "method": {
+              "const": "answer",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_AssignmentText"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Hands a dispatched read-only assignment back with a text: its assignee only. The\ndispatcher and the participants whose role may `decide` get a notice of kind `handback`\n(FEAT-004). Answered with [`Transitioned`].",
+          "properties": {
+            "method": {
+              "const": "hand_back",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_AssignmentText"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Accepts, sends back or abandons a handed-back assignment, as the work right `decide`\nallows. Its assignee and dispatcher get a notice, of kind `rework` for a send back and\n`note` otherwise (FEAT-004). Answered with [`Transitioned`].",
+          "properties": {
+            "method": {
+              "const": "decide",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_DecideArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Abandons a created or dispatched assignment, with a reason: its creator, with the right\n`create`, or a role with `decide`. Its assignee and dispatcher get a notice of kind\n`note` (FEAT-004). Answered with [`Transitioned`].",
+          "properties": {
+            "method": {
+              "const": "abandon",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_AbandonArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -2922,6 +3323,41 @@
       ],
       "type": "object"
     },
+    "Transitioned": {
+      "description": "The result of `ask`, `answer`, `hand_back`, `decide` and `abandon`: the transition recorded,\nand the notices it mailed.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "event": {
+          "description": "The id of the event recorded in its history.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notices": {
+          "description": "The notices mailed about it, one per recipient; the caller gets none.",
+          "items": {
+            "$ref": "#/$defs/NoticeSent"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/AssignmentState",
+          "description": "Where it is now."
+        }
+      },
+      "required": [
+        "assignment",
+        "state",
+        "event",
+        "notices"
+      ],
+      "type": "object"
+    },
     "TurnEnded": {
       "description": "The answer of `session.turn_end`.",
       "properties": {
@@ -3066,6 +3502,27 @@
   "description": "One line of the control channel: a request or a response.",
   "title": "Descant control channel",
   "x-attended-tools": {
+    "abandon": {
+      "description": "Abandon a created or dispatched assignment in your team in Descant, with a reason: one you created, if your role has the work right `create`, or any, if it has `decide`. Its assignee and dispatcher get a notice; a handed-back one is abandoned with `decide`.",
+      "method": "abandon",
+      "params": {
+        "$ref": "#/$defs/AbandonParams"
+      }
+    },
+    "answer": {
+      "description": "Answer a question on an assignment in your team in Descant, if your role has the work right `answer`: the assignee gets your answer as a notice in reply to the question's.",
+      "method": "answer",
+      "params": {
+        "$ref": "#/$defs/AnswerParams"
+      }
+    },
+    "ask": {
+      "description": "Ask a question about an assignment dispatched to you in Descant. Its dispatcher and the participants who may answer get it as a notice of kind `ask`; the answer comes to you as mail.",
+      "method": "ask",
+      "params": {
+        "$ref": "#/$defs/AskParams"
+      }
+    },
     "assignments": {
       "description": "The assignments of your team in Descant, newest first: each one's state, what it asks for, its base commit, creator, assignee and dispatcher. Name one to see its history: every event with who acted and when.",
       "method": "assignments",
@@ -3087,6 +3544,13 @@
         "$ref": "#/$defs/CreateAssignmentParams"
       }
     },
+    "decide": {
+      "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, `send_back` with a reason to have it done again, or `abandon` it with a reason. Its assignee and dispatcher get a notice.",
+      "method": "decide",
+      "params": {
+        "$ref": "#/$defs/DecideParams"
+      }
+    },
     "dispatch": {
       "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
       "method": "dispatch",
@@ -3099,6 +3563,13 @@
       "method": "team.found",
       "params": {
         "$ref": "#/$defs/FoundParams"
+      }
+    },
+    "hand_back": {
+      "description": "Hand back a read-only assignment dispatched to you in Descant, with what it asked for in words. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
+      "method": "hand_back",
+      "params": {
+        "$ref": "#/$defs/HandBackParams"
       }
     },
     "retry": {
@@ -3132,6 +3603,15 @@
   },
   "x-protocol": 5,
   "x-results": {
+    "abandon": {
+      "$ref": "#/$defs/Transitioned"
+    },
+    "answer": {
+      "$ref": "#/$defs/Transitioned"
+    },
+    "ask": {
+      "$ref": "#/$defs/Transitioned"
+    },
     "assignments": {
       "$ref": "#/$defs/Assignments"
     },
@@ -3144,8 +3624,14 @@
     "daemon.stop": {
       "$ref": "#/$defs/Stopping"
     },
+    "decide": {
+      "$ref": "#/$defs/Transitioned"
+    },
     "dispatch": {
       "$ref": "#/$defs/Dispatched"
+    },
+    "hand_back": {
+      "$ref": "#/$defs/Transitioned"
     },
     "health": {
       "$ref": "#/$defs/Health"
@@ -3209,6 +3695,27 @@
     "$ref": "#/$defs/ToolError"
   },
   "x-tools": {
+    "abandon": {
+      "description": "Abandon a created or dispatched assignment in your team in Descant, with a reason: one you created, if your role has the work right `create`, or any, if it has `decide`. Its assignee and dispatcher get a notice; a handed-back one is abandoned with `decide`.",
+      "method": "abandon",
+      "params": {
+        "$ref": "#/$defs/AbandonParams"
+      }
+    },
+    "answer": {
+      "description": "Answer a question on an assignment in your team in Descant, if your role has the work right `answer`: the assignee gets your answer as a notice in reply to the question's.",
+      "method": "answer",
+      "params": {
+        "$ref": "#/$defs/AnswerParams"
+      }
+    },
+    "ask": {
+      "description": "Ask a question about an assignment dispatched to you in Descant. Its dispatcher and the participants who may answer get it as a notice of kind `ask`; the answer comes to you as mail.",
+      "method": "ask",
+      "params": {
+        "$ref": "#/$defs/AskParams"
+      }
+    },
     "assignments": {
       "description": "The assignments of your team in Descant, newest first: each one's state, what it asks for, its base commit, creator, assignee and dispatcher. Name one to see its history: every event with who acted and when.",
       "method": "assignments",
@@ -3223,11 +3730,25 @@
         "$ref": "#/$defs/CreateAssignmentParams"
       }
     },
+    "decide": {
+      "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, `send_back` with a reason to have it done again, or `abandon` it with a reason. Its assignee and dispatcher get a notice.",
+      "method": "decide",
+      "params": {
+        "$ref": "#/$defs/DecideParams"
+      }
+    },
     "dispatch": {
       "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
       "method": "dispatch",
       "params": {
         "$ref": "#/$defs/DispatchParams"
+      }
+    },
+    "hand_back": {
+      "description": "Hand back a read-only assignment dispatched to you in Descant, with what it asked for in words. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
+      "method": "hand_back",
+      "params": {
+        "$ref": "#/$defs/HandBackParams"
       }
     },
     "retry": {

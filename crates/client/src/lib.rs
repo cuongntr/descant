@@ -11,11 +11,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use descant_protocol::{
-    AssignmentCreated, Assignments, AssignmentsArgs, Authenticated, Call, CloseArgs, CloseResult,
-    CreateAssignmentArgs, Credential, DaemonStatus, DispatchArgs, Dispatched, FoundArgs,
-    FoundResult, Health, Hello, HelloResult, Inbox, JsonRpc, MustExist, NoArgs, Outcome,
-    PROTOCOL_VERSION, Refusal, Request, Response, RetryResult, SendArgs, SendResult, StartArgs,
-    StartResult, StateDir, Status, StopArgs, StopResult, Stopping, UnsafeState, View, ViewArgs,
+    AbandonArgs, AssignmentCreated, AssignmentText, Assignments, AssignmentsArgs, Authenticated,
+    Call, CloseArgs, CloseResult, CreateAssignmentArgs, Credential, DaemonStatus, DecideArgs,
+    DispatchArgs, Dispatched, FoundArgs, FoundResult, Health, Hello, HelloResult, Inbox, JsonRpc,
+    MustExist, NoArgs, Outcome, PROTOCOL_VERSION, Refusal, Request, Response, RetryResult,
+    SendArgs, SendResult, StartArgs, StartResult, StateDir, Status, StopArgs, StopResult, Stopping,
+    Transitioned, UnsafeState, View, ViewArgs,
 };
 use serde::de::DeserializeOwned;
 
@@ -369,6 +370,45 @@ impl Client {
         args: AssignmentsArgs,
     ) -> Result<Assignments, ClientError> {
         self.call(Call::Assignments(authenticated(credential, args)))
+    }
+
+    /// `answer` (FEAT-004).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn answer(
+        &mut self,
+        credential: &Credential,
+        args: AssignmentText,
+    ) -> Result<Transitioned, ClientError> {
+        self.call(Call::Answer(authenticated(credential, args)))
+    }
+
+    /// `decide` (FEAT-004).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn decide(
+        &mut self,
+        credential: &Credential,
+        args: DecideArgs,
+    ) -> Result<Transitioned, ClientError> {
+        self.call(Call::Decide(authenticated(credential, args)))
+    }
+
+    /// `abandon` (FEAT-004).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn abandon(
+        &mut self,
+        credential: &Credential,
+        args: AbandonArgs,
+    ) -> Result<Transitioned, ClientError> {
+        self.call(Call::Abandon(authenticated(credential, args)))
     }
 
     /// `send`.
