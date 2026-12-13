@@ -29,5 +29,5 @@ Changed only through `work_items.py set`. The plan holds content and order; this
 | WP-013 | done | d8bb51a — full verification pass at tree 7bc122446f68 — check: PASS by Sonnet subagent, round 2; macOS run for WP-017 |
 | WP-014 | done | 587e14f — full verification pass at tree 600a30e3ac19 — check: PASS by Sonnet subagent; Codex real attended test at capacity, repeated in WP-017 |
 | WP-015 | done | c8e9a06 — full verification pass at tree b6200e5a081f — check: not required (risk none) |
-| WP-016 | todo |  |
+| WP-016 | doing |  |
 | WP-017 | todo |  |
