@@ -333,3 +333,61 @@ fn the_human_answers_decides_and_abandons_and_a_worker_asks_and_hands_back() {
         "work_not_allowed"
     );
 }
+
+/// A writable assignment from the terminal and a writer's tools (FEAT-004/WP-009): the peer
+/// commits in its copy and hands back through `descant mcp`, refused `copy_dirty` before it
+/// commits; the Human accepts the candidate by its number with `descant assignment decide
+/// --candidate`, refused `not_latest` for another; `--override` needs `--reason`.
+#[test]
+fn the_human_accepts_a_writers_candidate_by_its_number() {
+    let home = Home::new();
+    let (repo, score) = repository(&home);
+    let out = home.descant_in(&repo, &["team", "found", score.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let peer = home.start(&["peer"]);
+    let code = |args: &[&str]| home.refused(args).split(": ").nth(1).unwrap().to_owned();
+    home.ok(&[
+        "assignment",
+        "create",
+        "--writable",
+        "--scope",
+        "src",
+        "Add the parser.",
+    ]);
+    home.ok(&["assignment", "dispatch", "1", "--to", "peer"]);
+    let tree = home.state.join(format!("copies/1/{peer}/tree"));
+    std::fs::create_dir(tree.join("src")).unwrap();
+    std::fs::write(tree.join("src/parse.rs"), "fn parse() {}\n").unwrap();
+    let mut tools = serve(
+        &home,
+        peer,
+        "team,send,start,retry,ask,hand_back,assignments",
+    );
+    assert_eq!(
+        tools.refused("hand_back", &json!({"assignment": 1})),
+        "copy_dirty"
+    );
+    git(&tree, &["add", "src/parse.rs"]);
+    git(&tree, &["commit", "--quiet", "--message=parser"]);
+    let handed = tools.call("hand_back", &json!({"assignment": 1})).unwrap();
+    assert_eq!(handed["state"], "handed_back", "{handed}");
+    assert_eq!(handed["candidate"], 1, "{handed}");
+
+    assert_eq!(
+        code(&["assignment", "decide", "1", "accept", "--candidate", "2"]),
+        "not_latest"
+    );
+    let said = home.refused(&["assignment", "decide", "1", "accept", "--override"]);
+    assert!(said.contains("--reason"), "{said}");
+    let accepted = home.ok(&["assignment", "decide", "1", "accept", "--candidate", "1"]);
+    assert!(
+        accepted.starts_with("assignment 1 accepted, event "),
+        "{accepted}"
+    );
+    let shown = home.ok(&["assignment", "show", "1"]);
+    assert!(
+        shown.contains(r#"accepted by participant 1 {"candidate":1,"verified":false}"#),
+        "{shown}"
+    );
+    assert!(shown.contains(r#""paths":["src/parse.rs"]"#), "{shown}");
+}

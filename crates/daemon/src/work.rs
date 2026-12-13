@@ -7,7 +7,9 @@
 //! to the team's record before the reply, as any refusal within a team is. Git is reached only
 //! through `repo`, in the team's repository the team was founded in, and in writers' copies
 //! (`copies`): a writable dispatch is two transactions with its copy's preparation between them,
-//! off the writer's thread (design, "Writers' copies and leases").
+//! off the writer's thread (design, "Writers' copies and leases"), and a writable handback
+//! checks the copy and fetches its commit there before its one transaction (design, "Handback
+//! and candidates").
 
 use std::path::Path;
 
@@ -22,7 +24,7 @@ use descant_domain::score::{Isolation, Right, Score};
 use descant_protocol::{
     AbandonArgs, AssignmentCreated, AssignmentEvent, AssignmentStatus, AssignmentText, Assignments,
     AssignmentsArgs, Call, CreateAssignmentArgs, DecideArgs, DecisionKind, DispatchArgs,
-    Dispatched, MailText, NoticeSent, Response, Transitioned, rpc_error,
+    Dispatched, HandBackArgs, MailText, NoticeSent, Response, Transitioned, rpc_error,
 };
 use descant_repo::{Git, Repository};
 use descant_store::{
@@ -494,17 +496,6 @@ pub(crate) fn release_preparing(store: &mut Store, copies: &Copies) -> Result<()
     Ok(())
 }
 
-/// Why a writable assignment's act is refused in this version: its handback of a commit, and the
-/// decisions on one, come with FEAT-004/WP-009.
-fn writable_not_yet(act: Act) -> WorkRefusal {
-    WorkRefusal::WorkNotAllowed {
-        act,
-        why: "the assignment is writable, and a writable assignment's handback of a commit, and \
-              a decision on it, are not available in this version of Descant yet"
-            .into(),
-    }
-}
-
 /// An act on assignment `number`: decided by `domain` first from the caller's role alone, so
 /// that one that may not learns nothing of the team's assignments; then `invalid`, the params'
 /// fault, if any; then `decide` on the assignment as the store holds it. The transition is
@@ -553,6 +544,19 @@ fn on_assignment(
         Act::Abandon => "abandon",
         Act::Create | Act::Dispatch | Act::Verify | Act::Reclaim | Act::List => "work",
     });
+    transitioned(store, work.id, a.id, &transition, event, None)
+}
+
+/// The answer to a transition written as `event`: its notices, each recipient then offered
+/// them; `candidate`, the number a writable handback recorded.
+fn transitioned(
+    store: &Store,
+    id: u64,
+    a: AssignmentId,
+    transition: &Transition,
+    event: EventId,
+    candidate: Option<u32>,
+) -> Result<Served, StoreError> {
     let mut notices = Vec::new();
     let mut recipients = Vec::new();
     for &to in &transition.notices {
@@ -565,11 +569,12 @@ fn on_assignment(
         }
     }
     let response = Response::result(
-        work.id,
+        id,
         &Transitioned {
-            assignment: a.id.get(),
+            assignment: a.get(),
             state: transition.next.into(),
             event: event.get(),
+            candidate,
             notices,
         },
     );
@@ -618,17 +623,35 @@ pub(crate) fn answer(
     )
 }
 
-/// `hand_back` of a read-only assignment with a text, by its assignee. A writable one's, with a
-/// commit, comes with FEAT-004/WP-009.
+/// `hand_back`, by the assignee: a read-only assignment's with a text, written at once; a
+/// writable one's with a commit, which is checked and fetched in the copy's queue, outside the
+/// writer's thread, and then recorded by [`finish_hand_back`] (design, "Handback and
+/// candidates").
 pub(crate) fn hand_back(
     store: &mut Store,
     work: &WorkCall<'_>,
-    args: &AssignmentText,
+    args: &HandBackArgs,
 ) -> Result<Served, StoreError> {
-    let invalid = empty(
-        &args.text,
-        "a read-only assignment is handed back with a text: what it asked for, in words",
-    );
+    let actor = work.actor();
+    if let Err(refusal) = assignment::may_act(work.team(), &actor, Act::HandBack) {
+        return work.refuse(store, &refusal);
+    }
+    let team = work.membership.team;
+    let Some(a) = store.assignment(team, AssignmentId::new(args.assignment))? else {
+        return work.refuse(store, &WorkRefusal::UnknownAssignment(args.assignment));
+    };
+    if let Work::Writable(_) = a.work {
+        return hand_back_commit(store, work, &actor, &a, args);
+    }
+    let text = args.text.clone().unwrap_or_else(|| MailText::new(""));
+    let invalid = if args.commit.is_some() {
+        Some("a read-only assignment is handed back with a text, not a commit")
+    } else {
+        empty(
+            &text,
+            "a read-only assignment is handed back with a text: what it asked for, in words",
+        )
+    };
     on_assignment(
         store,
         work,
@@ -636,43 +659,246 @@ pub(crate) fn hand_back(
         args.assignment,
         invalid,
         |actor, a| {
-            let handback = Handback::Text(Body::new(args.text.as_str()));
-            match assignment::hand_back(work.team(), actor, a, None, handback) {
-                // Its own assignee, in the state to hand back: refused for its kind alone.
-                Err(WorkRefusal::WorkNotAllowed { .. })
-                    if matches!(a.work, Work::Writable(_))
-                        && a.assignee == Some(actor.id)
-                        && a.state == State::Dispatched =>
-                {
-                    Err(writable_not_yet(Act::HandBack))
-                }
-                decided => decided,
-            }
+            let handback = Handback::Text(Body::new(text.as_str()));
+            assignment::hand_back(work.team(), actor, a, None, handback)
         },
     )
 }
 
-/// `decide` on a handed-back read-only assignment, by a role with the right.
+/// A writable handback whose copy is checked next, in that copy's queue, and whose commit is
+/// then fetched into the team's repository; [`finish_hand_back`] records it.
+#[derive(Debug)]
+pub(crate) struct Handing {
+    /// The call's id.
+    pub(crate) id: u64,
+    team: TeamId,
+    /// The assignee, whose copy is checked.
+    pub(crate) caller: ParticipantId,
+    actor: Actor,
+    method: &'static str,
+    score: Score,
+    assignment: AssignmentId,
+    pub(crate) repository: Repository,
+    /// The branch the copy must be on.
+    pub(crate) branch: String,
+    /// The recorded base.
+    pub(crate) base: descant_repo::CommitId,
+    /// The assignment's latest candidate's commit, if it has one.
+    pub(crate) previous: Option<descant_repo::CommitId>,
+    /// The commit the call named, if it named one.
+    pub(crate) named: Option<String>,
+    /// The ref the candidate is fetched into, but for its commit id.
+    pub(crate) refs: String,
+}
+
+impl Handing {
+    /// The team of the assignment.
+    pub(crate) fn team(&self) -> TeamId {
+        self.team
+    }
+}
+
+/// What the copy's checks and the fetch found: the candidate's commit, its ref in the team's
+/// repository, and the paths Git says it changed from the base.
+#[derive(Debug)]
+pub(crate) struct Fetched {
+    pub(crate) commit: descant_repo::CommitId,
+    pub(crate) reference: String,
+    pub(crate) paths: Vec<String>,
+}
+
+/// Why a writable handback's copy step gave no candidate.
+#[derive(Debug)]
+pub(crate) enum NotFetched {
+    /// A refusal of the call, with its code.
+    Refused(WorkRefusal),
+    /// Git failed otherwise, in words.
+    Fault(String),
+}
+
+/// Step one of a writable handback, on the writer's thread: everything the store decides
+/// before the copy is looked at.
+fn hand_back_commit(
+    store: &mut Store,
+    work: &WorkCall<'_>,
+    actor: &Actor,
+    a: &Assignment,
+    args: &HandBackArgs,
+) -> Result<Served, StoreError> {
+    let team = work.membership.team;
+    let lease = store.latest_lease(a.id, actor.id)?;
+    if let Err(refusal) = assignment::may_hand_back(work.team(), actor, a, lease.as_ref()) {
+        return work.refuse(store, &refusal);
+    }
+    if args.text.is_some() {
+        return Ok(work.invalid(
+            "a writable assignment is handed back with its commit, not a text: say what you did \
+             in the commit's message",
+        ));
+    }
+    // A revision is one line of text: a control character names nothing and is not given to
+    // Git.
+    if let Some(named) = &args.commit
+        && (named.is_empty() || named.chars().any(char::is_control))
+    {
+        return Ok(work.invalid("`commit` must name a commit, as its id"));
+    }
+    let Some(repository) = repository(store, team)? else {
+        return work.refuse(store, &WorkRefusal::NotARepository);
+    };
+    let Some(base) = descant_repo::CommitId::parse(a.base.as_str()) else {
+        return Ok(Served::Answer(internal(
+            work.id,
+            "the assignment's base is not a commit id Git takes",
+        )));
+    };
+    Ok(Served::HandBack(Handing {
+        id: work.id,
+        team,
+        caller: actor.id,
+        actor: actor.clone(),
+        method: work.call.method(),
+        score: work.score.clone(),
+        assignment: a.id,
+        repository,
+        branch: assignment::branch(&team.get().to_string(), a.id),
+        base,
+        previous: a
+            .latest
+            .as_ref()
+            .and_then(|(_, commit)| descant_repo::CommitId::parse(commit.as_str())),
+        named: args.commit.clone(),
+        refs: format!("refs/descant/{}/{}", team.get(), a.id.get()),
+    }))
+}
+
+/// The last step of a writable handback, once its copy was checked and its commit fetched, or
+/// not: the candidate is recorded with its paths, the handback event and its notices, in one
+/// transaction that checks the assignment is still dispatched with the caller's lease live.
+pub(crate) fn finish_hand_back(
+    store: &mut Store,
+    h: &Handing,
+    fetched: Result<Fetched, NotFetched>,
+) -> Result<Served, StoreError> {
+    let refuse = |store: &mut Store, refusal: &WorkRefusal| {
+        refuse_as(store, h.id, h.team, h.caller, h.method, refusal)
+    };
+    let fetched = match fetched {
+        Ok(fetched) => fetched,
+        Err(NotFetched::Refused(refusal)) => return refuse(store, &refusal),
+        Err(NotFetched::Fault(why)) => {
+            return Ok(Served::Answer(internal(
+                h.id,
+                &format!("Git, handing back from the copy: {why}"),
+            )));
+        }
+    };
+    let Some(a) = store.assignment(h.team, h.assignment)? else {
+        return refuse(store, &WorkRefusal::UnknownAssignment(h.assignment.get()));
+    };
+    let Work::Writable(scope) = &a.work else {
+        unreachable!("an assignment's kind never changes");
+    };
+    let others: Vec<Scope> = store
+        .holding_leases(h.team)?
+        .into_iter()
+        .filter(|l| l.assignment != a.id)
+        .map(|l| l.scope)
+        .collect();
+    let others: Vec<&Scope> = others.iter().collect();
+    let open = store.open_candidate_paths(h.team, a.id)?;
+    let paths = assignment::changed_paths(&fetched.paths, scope, &others, &open);
+    let Some(commit) = CommitId::new(fetched.commit.as_str()) else {
+        return Ok(Served::Answer(internal(
+            h.id,
+            "Git gave a commit id Descant does not read",
+        )));
+    };
+    let members = store.members(h.team)?;
+    let team = assignment::Team {
+        score: &h.score,
+        members: &members,
+    };
+    let lease = store.latest_lease(a.id, h.caller)?;
+    let handback = Handback::Candidate { commit, paths };
+    let transition = match assignment::hand_back(team, &h.actor, &a, lease.as_ref(), handback) {
+        Ok(transition) => transition,
+        Err(refusal) => return refuse(store, &refusal),
+    };
+    let candidate = match &transition.event {
+        Event::HandedBack { candidate, .. } => *candidate,
+        _ => None,
+    };
+    let written = store.write_transition(&Write {
+        team: h.team,
+        assignment: a.id,
+        actor: Some(h.caller),
+        sender: None,
+        read: a.state,
+        transition: &transition,
+        lease: lease.as_ref().map(|l| l.id),
+        reference: Some(&fetched.reference),
+        run_end: None,
+    });
+    let event = match written {
+        Ok(event) => event,
+        // The assignment or the lease moved since they were read: refused for the state now.
+        Err(StoreError::Stale(_)) => {
+            let state = store
+                .assignment(h.team, a.id)?
+                .map_or(State::Abandoned, |a| a.state);
+            let refusal = WorkRefusal::WrongState {
+                act: Act::HandBack,
+                state,
+            };
+            return refuse(store, &refusal);
+        }
+        Err(e) => return Err(e),
+    };
+    // A kill here leaves the candidate, its handback event and its notices, written together.
+    crash_point("hand_back");
+    transitioned(store, h.id, a.id, &transition, event, candidate)
+}
+
+/// `decide` on a handed-back assignment, by a role with the right. Accepting a writable one
+/// names its latest candidate, and is judged on that candidate's contested paths and on
+/// whether a run of its commit passed; it writes the store only (design, "Acceptance").
 pub(crate) fn decide(
     store: &mut Store,
     work: &WorkCall<'_>,
     args: &DecideArgs,
 ) -> Result<Served, StoreError> {
     let reason = args.reason.as_ref().and_then(|r| Reason::new(r.as_str()));
-    let decision = match (args.decision, reason) {
-        // A reason given with an acceptance is not recorded: an acceptance of read-only work
-        // needs no override.
-        (DecisionKind::Accept, _) => Some(Decision::Accept {
-            candidate: None,
-            override_reason: None,
-        }),
-        (DecisionKind::SendBack, Some(reason)) => Some(Decision::SendBack(reason)),
-        (DecisionKind::Abandon, Some(reason)) => Some(Decision::Abandon(reason)),
-        (DecisionKind::SendBack | DecisionKind::Abandon, None) => None,
+    let invalid = match (args.decision, &reason) {
+        (DecisionKind::Accept, None) if args.override_ => {
+            Some("an override is given with its reason, in words")
+        }
+        (DecisionKind::SendBack | DecisionKind::Abandon, _) if args.override_ => {
+            Some("only an acceptance takes an override")
+        }
+        (DecisionKind::SendBack | DecisionKind::Abandon, None) => {
+            Some("to send back or abandon, give a reason, in words")
+        }
+        (DecisionKind::Accept, _) | (DecisionKind::SendBack | DecisionKind::Abandon, Some(_)) => {
+            None
+        }
     };
-    let invalid = decision
-        .is_none()
-        .then_some("to send back or abandon, give a reason, in words");
+    let invalid = invalid.or_else(|| {
+        (args.candidate.is_some() && args.decision != DecisionKind::Accept)
+            .then_some("only an acceptance names a candidate")
+    });
+    // The facts of the candidate named, when it is the latest: the domain refuses any other.
+    let team = work.membership.team;
+    let facts = match store.assignment(team, AssignmentId::new(args.assignment))? {
+        Some(a) => match (&a.latest, args.candidate) {
+            (Some((n, commit)), Some(named)) if *n == named => AcceptFacts {
+                contested: store.contested_paths(a.id, *n)?,
+                passed: store.passed(a.id, commit)?,
+            },
+            _ => AcceptFacts::default(),
+        },
+        None => AcceptFacts::default(),
+    };
     on_assignment(
         store,
         work,
@@ -680,11 +906,22 @@ pub(crate) fn decide(
         args.assignment,
         invalid,
         |actor, a| {
-            if let Work::Writable(_) = a.work {
-                return Err(writable_not_yet(Act::Decide));
-            }
-            let decision = decision.expect("a decision without its reason is invalid");
-            assignment::decide(work.team(), actor, a, decision, &AcceptFacts::default())
+            let reason = reason.clone();
+            let decision = match args.decision {
+                // A reason given with an acceptance and no override is not recorded: nothing
+                // is overridden.
+                DecisionKind::Accept => Decision::Accept {
+                    candidate: args.candidate,
+                    override_reason: reason.filter(|_| args.override_),
+                },
+                DecisionKind::SendBack => {
+                    Decision::SendBack(reason.expect("a send back without its reason is invalid"))
+                }
+                DecisionKind::Abandon => {
+                    Decision::Abandon(reason.expect("an abandonment without its reason is invalid"))
+                }
+            };
+            assignment::decide(work.team(), actor, a, decision, &facts)
         },
     )
 }

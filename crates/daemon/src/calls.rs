@@ -44,6 +44,8 @@ pub(crate) enum Served {
     Stop { id: u64, worker: ParticipantId },
     /// Prepare the copy of a writable dispatch whose lease is taken, then finish it.
     Prepare(work::Preparing),
+    /// Check the copy of a writable handback and fetch its commit, then record it.
+    HandBack(work::Handing),
     /// `health` of the daemon and its teams: answer it once the agents are added.
     Health(u64, Health),
     /// `status` of the teams: answer it once the running workers are added.

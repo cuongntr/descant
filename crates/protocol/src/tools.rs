@@ -25,8 +25,9 @@ use descant_domain::score::{RoleName, Score};
 
 use crate::{
     AbandonArgs, AssignmentText, AssignmentsArgs, AttendArgs, Authenticated, Call,
-    CreateAssignmentArgs, Credential, DecideArgs, DecisionKind, DispatchArgs, FoundArgs, MailKind,
-    MailText, ReadScore, Refusal, SendArgs, SessionCaller, StartArgs, StopArgs, TeamArgs,
+    CreateAssignmentArgs, Credential, DecideArgs, DecisionKind, DispatchArgs, FoundArgs,
+    HandBackArgs, MailKind, MailText, ReadScore, Refusal, SendArgs, SessionCaller, StartArgs,
+    StopArgs, TeamArgs,
 };
 
 /// What Descant's MCP server tells an agent at `initialize`: Descant's own text, the same for
@@ -131,8 +132,14 @@ pub struct AnswerParams {
 pub struct HandBackParams {
     /// The id of the assignment dispatched to you.
     pub assignment: u64,
-    /// What the assignment asked for, in words: your findings or your answer.
-    pub text: MailText,
+    /// For a read-only assignment: what it asked for, in words, your findings or your answer.
+    /// A writable one takes none: say what you did in your commit's message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<MailText>,
+    /// For a writable assignment: the commit you hand back, which must be your copy's `HEAD`
+    /// on the assignment's branch; left out, `HEAD` is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// The params of the `decide` tool.
@@ -143,9 +150,22 @@ pub struct DecideParams {
     pub assignment: u64,
     /// `accept` what was handed back, `send_back` to have it done again, or `abandon` it.
     pub decision: DecisionKind,
-    /// Why, in words: needed to send back or abandon; the assignee reads it.
+    /// Why, in words: needed to send back or abandon, and with `override`; the assignee reads
+    /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<MailText>,
+    /// To accept a writable assignment: the number of its latest candidate, as its handback
+    /// notice names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u32>,
+    /// Accept although the candidate changed paths another writer holds or another open
+    /// candidate changed, or has no passed verification your role requires; give the reason.
+    #[serde(
+        default,
+        rename = "override",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub override_: bool,
 }
 
 /// The params of the `abandon` tool.
@@ -419,8 +439,9 @@ impl Tool {
             Self::Dispatch => {
                 "Dispatch a created assignment in your team in Descant to a participant, by \
                  participant id or by role name, if your role has the work right `dispatch`. The \
-                 assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only \
-                 read-only assignments are dispatched for now."
+                 assignee is mailed a notice of kind `task`; it answers with `hand_back`. A \
+                 writable one goes to a participant whose role may write, in its own copy of the \
+                 repository, on the assignment's branch."
             }
             Self::Ask => {
                 "Ask a question about an assignment dispatched to you in Descant. Its dispatcher \
@@ -433,14 +454,21 @@ impl Tool {
                  question's."
             }
             Self::HandBack => {
-                "Hand back a read-only assignment dispatched to you in Descant, with what it \
-                 asked for in words. Its dispatcher and the participants who may decide get a \
-                 notice of kind `handback`, to accept it, send it back or abandon it."
+                "Hand back an assignment dispatched to you in Descant: a read-only one with what \
+                 it asked for in words; a writable one once your work is committed on its \
+                 branch in your copy, with nothing uncommitted left (commit first: a dirty copy \
+                 is refused), naming the commit or leaving it to `HEAD`. Its dispatcher and the \
+                 participants who may decide get a notice of kind `handback`, to accept it, send \
+                 it back or abandon it."
             }
             Self::Decide => {
                 "Decide on a handed-back assignment in your team in Descant, if your role has the \
-                 work right `decide`: `accept` it, `send_back` with a reason to have it done \
-                 again, or `abandon` it with a reason. Its assignee and dispatcher get a notice."
+                 work right `decide`: `accept` it, naming a writable one's latest candidate, \
+                 `send_back` with a reason to have it done again, or `abandon` it with a reason. \
+                 Accepting records the decision only; it changes no branch. A candidate with \
+                 contested paths, or without a passed verification your role requires, is \
+                 accepted only with `override` and a reason. Its assignee and dispatcher get a \
+                 notice."
             }
             Self::Abandon => {
                 "Abandon a created or dispatched assignment in your team in Descant, with a \
@@ -617,10 +645,11 @@ impl Tool {
             }
             Self::HandBack => {
                 let params: HandBackParams = serde_json::from_value(arguments).map_err(fault)?;
-                Call::HandBack(by.authenticated(AssignmentText {
+                Call::HandBack(by.authenticated(HandBackArgs {
                     team: None,
                     assignment: params.assignment,
                     text: params.text,
+                    commit: params.commit,
                 }))
             }
             Self::Decide => {
@@ -630,6 +659,8 @@ impl Tool {
                     assignment: params.assignment,
                     decision: params.decision,
                     reason: params.reason,
+                    candidate: params.candidate,
+                    override_: params.override_,
                 }))
             }
             Self::Abandon => {

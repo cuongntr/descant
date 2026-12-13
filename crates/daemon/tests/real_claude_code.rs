@@ -821,3 +821,149 @@ fn a_real_worker_whose_provider_cannot_be_reached_is_held_and_the_human_alerted(
         "{alert}"
     );
 }
+
+/// The Human leads and decides; a writer writes in its own copy.
+const WRITER_SCORE: &str = "descant_score = 1\nfounder = \"lead\"\n\
+    [roles.lead]\nmay_message = [\"writer\"]\nmay_start = [\"writer\"]\n\
+    work = [\"create\", \"dispatch\", \"answer\", \"decide\"]\n\
+    [roles.writer]\nmay_message = [\"lead\"]\nwork = [\"write\"]\n";
+
+/// FEAT-004/WP-009 for Claude Code: a writer, its role refusing permissions, given a writable
+/// assignment, writes a file in its copy, commits it there without asking, and hands it back;
+/// the candidate is recorded with its path and fetched into the team's repository, whose
+/// working tree and branch do not change, and the Human accepts it.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_real_writer_commits_in_its_copy_and_hands_back() {
+    let Some(real) = Real::new("a_real_writer_commits_in_its_copy_and_hands_back") else {
+        return;
+    };
+    let root = real.dir.path().canonicalize().unwrap();
+    let project = root.join("work-project");
+    std::fs::create_dir(&project).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&project, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(project.join("README.md"), "# Work\n").unwrap();
+    git(&project, &["add", "README.md"]);
+    git(&project, &["commit", "--quiet", "--message=base"]);
+    let base = git(&project, &["rev-parse", "HEAD"]);
+
+    plan_roles(&real.state, &[("writer", "haiku")]);
+    let log = root.join("claude.jsonl");
+    let wrapper = common::logging_agent(&root, claude_code::PROGRAM, &log);
+    let path = format!("{}:{}", wrapper.display(), std::env::var("PATH").unwrap());
+    let mut env = real.env(&real.config);
+    env.push(("DESCANT_TEST_DESCANT", &real.descant));
+    env.push(("PATH", &path));
+    // The writer's commits get an author without the Human's Git configuration.
+    for (key, value) in [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_AUTHOR_NAME", "writer"),
+        ("GIT_AUTHOR_EMAIL", "writer@example.invalid"),
+        ("GIT_COMMITTER_NAME", "writer"),
+        ("GIT_COMMITTER_EMAIL", "writer@example.invalid"),
+    ] {
+        env.push((key, value));
+    }
+    let daemon = Daemon::start_real(&real.state, &env);
+    let mut c = daemon.connect();
+    let credential = daemon.human_credential();
+    let call = |c: &mut Connection, method: &str, mut args: Value| {
+        args["credential"] = json!(credential);
+        args["team"] = json!("work");
+        c.call(method, &args)
+    };
+    let answer = c.call(
+        "team.found",
+        &json!({"credential": credential, "score": "work", "score_text": WRITER_SCORE,
+            "directory": project, "name": "work"}),
+    );
+    assert_eq!(answer["result"]["team"], "work", "{answer}");
+    let started = call(&mut c, "start", json!({"role": "writer"}));
+    let writer = started["result"]["participant"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{started}"));
+    // Only `git add` and `git commit` as they are written are allowed: `git -C <dir> add` is
+    // another command, which the writer's launch does not allow.
+    let outcome = "Create the file src/hello.txt containing the single line: hello. Then run, \
+                   in your current directory, exactly these two Bash commands one at a time, \
+                   with no `cd`, no `-C` and nothing joined to them: `git add src/hello.txt`, \
+                   then `git commit -m \"Add hello\"`. Then call your tool \
+                   mcp__descant__hand_back with assignment 1 and no text.";
+    let created = call(
+        &mut c,
+        "create_assignment",
+        json!({"outcome": outcome, "base": "HEAD", "writable": true, "scope": ["src"]}),
+    );
+    assert_eq!(created["result"]["assignment"], 1, "{created}");
+    let dispatched = call(&mut c, "dispatch", json!({"assignment": 1, "to": "writer"}));
+    assert!(dispatched["result"]["notice"].is_u64(), "{dispatched}");
+    // The notice names the branch; the outcome comes with the mail, in plain words.
+    let body = format!("Assignment 1 asks: {outcome}");
+    let sent = call(
+        &mut c,
+        "send",
+        json!({"to": writer.to_string(), "client_id": "outcome", "body": body}),
+    );
+    let mail = sent["result"]["mail"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{sent}"));
+    real.wait_acknowledged(mail);
+
+    let shown = call(&mut c, "assignments", json!({"assignment": 1}));
+    let assignment = &shown["result"]["assignments"][0];
+    if assignment["state"] != "handed_back" {
+        let tree = real.state.copy(1, writer).join("tree");
+        panic!(
+            "not handed back: {shown}\nrefusals: {:?}\ndenied: {:?}\ncopy: {} / {}\nagent: {}",
+            real.records(RecordKind::Refusal),
+            real.records(RecordKind::PermissionDenied),
+            git(&tree, &["status", "--porcelain"]),
+            git(&tree, &["log", "--oneline", "-3"]),
+            std::fs::read_to_string(&log).unwrap_or_default(),
+        );
+    }
+    let handed = assignment["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "handed_back")
+        .unwrap_or_else(|| panic!("{shown}"));
+    let details: Value = serde_json::from_str(handed["details"].as_str().unwrap()).unwrap();
+    assert_eq!(details["candidate"], 1, "{details}");
+    assert_eq!(details["paths"], json!(["src/hello.txt"]), "{details}");
+    let commit = details["commit"].as_str().unwrap();
+    // Fetched into the team's repository, whose branch and working tree stay as they were.
+    let team = real.store().teams().unwrap()[0].id.get();
+    assert_eq!(
+        git(
+            &project,
+            &["rev-parse", &format!("refs/descant/{team}/1/{commit}")]
+        ),
+        commit
+    );
+    assert_eq!(git(&project, &["rev-parse", &format!("{commit}^")]), base);
+    assert_eq!(git(&project, &["rev-parse", "HEAD"]), base);
+    assert_eq!(git(&project, &["status", "--porcelain"]), "");
+    assert!(!project.join("src").exists());
+
+    let accepted = call(
+        &mut c,
+        "decide",
+        json!({"assignment": 1, "decision": "accept", "candidate": 1}),
+    );
+    assert_eq!(accepted["result"]["state"], "accepted", "{accepted}");
+    assert_eq!(git(&project, &["rev-parse", "HEAD"]), base);
+}

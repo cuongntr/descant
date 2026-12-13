@@ -211,13 +211,16 @@ fn each_tool_gives_its_params_whole() {
     assert_eq!(required(Tool::Dispatch), [json!("assignment"), json!("to")]);
     assert_eq!(properties(Tool::Assignments), ["all", "assignment"]);
     assert_eq!(required(Tool::Assignments), Vec::<Value>::new());
-    for tool in [Tool::Ask, Tool::Answer, Tool::HandBack] {
+    for tool in [Tool::Ask, Tool::Answer] {
         assert_eq!(properties(tool), ["assignment", "text"], "{}", tool.name());
         assert_eq!(required(tool), [json!("assignment"), json!("text")]);
     }
+    // A read-only assignment is handed back with a text, a writable one with its commit.
+    assert_eq!(properties(Tool::HandBack), ["assignment", "commit", "text"]);
+    assert_eq!(required(Tool::HandBack), [json!("assignment")]);
     assert_eq!(
         properties(Tool::Decide),
-        ["assignment", "decision", "reason"]
+        ["assignment", "candidate", "decision", "override", "reason"]
     );
     assert_eq!(
         required(Tool::Decide),
@@ -234,6 +237,32 @@ fn each_tool_gives_its_params_whole() {
     assert_eq!(
         required(Tool::Abandon),
         [json!("assignment"), json!("reason")]
+    );
+}
+
+/// A writable handback names its commit; an acceptance its candidate, and an override.
+#[test]
+fn a_handback_names_its_commit_and_an_acceptance_its_candidate() {
+    let by = By::Worker(Credential::new("ab"));
+    let call = |tool: Tool, arguments: Value| tool.call(arguments, &by).unwrap();
+    let wire = |call: Call| serde_json::to_value(call).unwrap();
+    assert_eq!(
+        wire(call(
+            Tool::HandBack,
+            json!({"assignment": 3, "commit": "0123abc"})
+        )),
+        json!({"method": "hand_back", "params": {"credential": "ab", "assignment": 3,
+               "commit": "0123abc"}})
+    );
+    assert_eq!(
+        wire(call(
+            Tool::Decide,
+            json!({"assignment": 3, "decision": "accept", "candidate": 2, "override": true,
+                   "reason": "The other writer agreed."})
+        )),
+        json!({"method": "decide", "params": {"credential": "ab", "assignment": 3,
+               "decision": "accept", "candidate": 2, "override": true,
+               "reason": "The other writer agreed."}})
     );
 }
 
@@ -359,6 +388,11 @@ fn arguments_beyond_the_params_are_refused() {
             json!({"assignment": 1, "text": "x", "team": "other"}),
         ),
         (Tool::HandBack, json!({"text": "x"})),
+        (Tool::HandBack, json!({"assignment": 1, "commit": 7})),
+        (
+            Tool::Decide,
+            json!({"assignment": 1, "decision": "accept", "candidate": -1}),
+        ),
         (Tool::Decide, json!({"assignment": 1, "decision": "maybe"})),
         (Tool::Decide, json!({"assignment": 1})),
         (Tool::Abandon, json!({"assignment": 1})),

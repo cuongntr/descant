@@ -59,14 +59,22 @@ pub(crate) enum Action {
     },
     /// Decide on a handed-back assignment, as the Human's role allows: accept it, send it back
     /// with a reason to be done again, or abandon it with a reason. Its assignee and dispatcher
-    /// are mailed a notice.
+    /// are mailed a notice. Accepting records the decision only: no branch, index or working
+    /// tree changes.
     Decide {
         /// The team; may be left out when exactly one team is open.
         #[arg(long)]
         team: Option<String>,
-        /// Why, in words: needed to send back or abandon.
+        /// Why, in words: needed to send back or abandon, and with `--override`.
         #[arg(long)]
         reason: Option<String>,
+        /// To accept a writable assignment: the number of its latest candidate.
+        #[arg(long)]
+        candidate: Option<u32>,
+        /// Accept although the candidate has contested paths or lacks a passed verification the
+        /// Human's role requires, for `--reason`.
+        #[arg(long = "override", requires = "reason")]
+        override_: bool,
         /// The assignment's id.
         assignment: u64,
         /// What is decided.
@@ -135,8 +143,11 @@ fn transitioned(done: &Transitioned) -> String {
     } else {
         format!("notices: {}", notices.join(", "))
     };
+    let candidate = done
+        .candidate
+        .map_or_else(String::new, |n| format!(", candidate {n}"));
     format!(
-        "assignment {} {}, event {}; {notices}",
+        "assignment {} {}{candidate}, event {}; {notices}",
         done.assignment,
         state_name(done.state),
         done.event
@@ -255,6 +266,8 @@ fn transition(
         Action::Decide {
             team,
             reason,
+            candidate,
+            override_,
             assignment,
             decision,
         } => client
@@ -265,6 +278,8 @@ fn transition(
                     assignment,
                     decision: decision.into(),
                     reason: reason.map(MailText::new),
+                    candidate,
+                    override_,
                 },
             )
             .map_err(|e| e.to_string())?,

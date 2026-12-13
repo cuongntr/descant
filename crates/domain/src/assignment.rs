@@ -1339,6 +1339,40 @@ pub fn answer(
     })
 }
 
+/// Whether `actor` may hand `a` back at all, before the shell looks at a writable one's copy:
+/// what [`hand_back`] checks first, with its refusals, but `no_change`.
+///
+/// # Errors
+///
+/// `lease_superseded`, `work_not_allowed` or `wrong_state`, as [`hand_back`].
+pub fn may_hand_back(
+    team: Team<'_>,
+    actor: &Actor,
+    a: &Assignment,
+    lease: Option<&Lease>,
+) -> Result<(), WorkRefusal> {
+    if let Some(lease) = lease
+        && lease.holder == actor.id
+        && lease.state == LeaseState::Superseded
+    {
+        return Err(WorkRefusal::LeaseSuperseded(lease.id));
+    }
+    if !team.score.has_work_rules() || a.assignee != Some(actor.id) {
+        return Err(not_assignee(Act::HandBack));
+    }
+    state_is(a, Act::HandBack, &[State::Dispatched])?;
+    if let Work::Writable(_) = a.work {
+        let live = lease.is_some_and(|l| l.holder == actor.id && l.state == LeaseState::Live);
+        if !live {
+            return Err(WorkRefusal::WorkNotAllowed {
+                act: Act::HandBack,
+                why: "you hold no live lease on it".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Decides a handback. `lease` is the caller's latest lease on this assignment, if it has one;
 /// the shell has run the copy's checks and numbered nothing yet.
 ///
@@ -1354,26 +1388,10 @@ pub fn hand_back(
     lease: Option<&Lease>,
     handback: Handback,
 ) -> Result<Transition, WorkRefusal> {
-    if let Some(lease) = lease
-        && lease.holder == actor.id
-        && lease.state == LeaseState::Superseded
-    {
-        return Err(WorkRefusal::LeaseSuperseded(lease.id));
-    }
-    if !team.score.has_work_rules() || a.assignee != Some(actor.id) {
-        return Err(not_assignee(Act::HandBack));
-    }
-    state_is(a, Act::HandBack, &[State::Dispatched])?;
+    may_hand_back(team, actor, a, lease)?;
     let candidate = match (&a.work, &handback) {
         (Work::ReadOnly, Handback::Text(_)) => None,
         (Work::Writable(_), Handback::Candidate { commit, .. }) => {
-            let live = lease.is_some_and(|l| l.holder == actor.id && l.state == LeaseState::Live);
-            if !live {
-                return Err(WorkRefusal::WorkNotAllowed {
-                    act: Act::HandBack,
-                    why: "you hold no live lease on it".into(),
-                });
-            }
             let previous = a.latest.as_ref().map(|(_, c)| c);
             if *commit == a.base || previous == Some(commit) {
                 return Err(WorkRefusal::NoChange(commit.clone()));

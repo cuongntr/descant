@@ -10,10 +10,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use descant_domain::assignment::WorkRefusal;
+use descant_domain::assignment::{CommitId as DomainCommit, WorkRefusal};
 use descant_domain::ids::{ParticipantId, TeamId};
 use descant_protocol::StateDir;
 use descant_repo::{CommitId, Error, Git, Repository, WorkingCopy};
+
+use crate::work::{Fetched, NotFetched};
 
 /// The copies of this state directory, and the queue of each.
 #[derive(Debug)]
@@ -21,6 +23,9 @@ pub(crate) struct Copies {
     state: StateDir,
     queues: Mutex<HashMap<ParticipantId, Arc<Mutex<()>>>>,
 }
+
+/// The most uncommitted paths a `copy_dirty` refusal names.
+const DIRTY_NAMED: usize = 10;
 
 /// The file a killed Git leaves in a Git directory, which keeps every later Git call there from
 /// writing the index.
@@ -116,6 +121,90 @@ impl Copies {
         git.clean(copy, false).map_err(refusal)?;
         git.checkout_branch(copy, branch, base).map_err(refusal)?;
         Ok(discarded)
+    }
+
+    /// Checks `participant`'s copy for a handback (design, "Handback and candidates"), then
+    /// fetches its commit into the team's repository: the copy is clean, on `branch`, its
+    /// `HEAD` read once and equal to the commit `named`, if one is, a descendant of `base` and
+    /// neither `base` nor `previous`. The commit is fetched by its id into `<refs>/<commit id>`,
+    /// and the paths it changed from `base` read there. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the first check that fails, `copy_tampered` among them; a fault for any
+    /// other failure of Git.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn hand_back(
+        &self,
+        participant: ParticipantId,
+        repository: &Repository,
+        copy: &WorkingCopy,
+        branch: &str,
+        base: &CommitId,
+        previous: Option<&CommitId>,
+        named: Option<&str>,
+        refs: &str,
+    ) -> Result<Fetched, NotFetched> {
+        let queue = self.queue(participant);
+        let _turn = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let git = Git::default();
+        let fault = |e: Error| match e {
+            Error::CopyTampered(what) => {
+                NotFetched::Refused(WorkRefusal::CopyTampered(what.to_string()))
+            }
+            e => NotFetched::Fault(e.to_string()),
+        };
+        let refused = |refusal: WorkRefusal| Err(NotFetched::Refused(refusal));
+        let dirty = git.status(copy).map_err(fault)?;
+        if !dirty.is_empty() {
+            let named = dirty
+                .iter()
+                .take(DIRTY_NAMED)
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            return refused(WorkRefusal::CopyDirty(named));
+        }
+        if git.current_branch(copy).map_err(fault)?.as_deref() != Some(branch) {
+            return refused(WorkRefusal::WrongBranch {
+                expected: branch.to_owned(),
+            });
+        }
+        // Read once: every later step is on this id, whatever the copy does meanwhile.
+        let Some(head) = git.resolve_in_copy(copy, "HEAD").map_err(fault)? else {
+            return refused(WorkRefusal::WrongBranch {
+                expected: branch.to_owned(),
+            });
+        };
+        let head_id = || DomainCommit::new(head.as_str()).expect("Git gives commit ids");
+        if let Some(named) = named
+            && git.resolve_in_copy(copy, named).map_err(fault)?.as_ref() != Some(&head)
+        {
+            return refused(WorkRefusal::NotHead { head: head_id() });
+        }
+        if !git.is_ancestor(copy, base, &head).map_err(fault)? {
+            let base = DomainCommit::new(base.as_str()).expect("Git gives commit ids");
+            return refused(WorkRefusal::NotDescendant { base });
+        }
+        if head == *base || previous == Some(&head) {
+            return refused(WorkRefusal::NoChange(head_id()));
+        }
+        let reference = format!("{refs}/{head}");
+        git.fetch_into(repository, copy, &head, &reference)
+            .map_err(fault)?;
+        // A kill here leaves the ref, named by its content, and no candidate: a retry fetches
+        // it again unchanged.
+        crate::crash_point("fetch");
+        let paths = git
+            .changed_paths(repository, base, &head)
+            .map_err(fault)?
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        Ok(Fetched {
+            commit: head,
+            reference,
+            paths,
+        })
     }
 
     /// Removes the index guard a killed Git left in the copy of a worker that is not running,

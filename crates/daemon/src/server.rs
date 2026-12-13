@@ -448,6 +448,7 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
             Response::result(id, &StopResult {})
         }
         Served::Prepare(preparing) => prepare_copy(preparing, shared).await,
+        Served::HandBack(handing) => hand_back_copy(handing, shared).await,
     };
     let after = if stop && matches!(response.outcome, Outcome::Result(_)) {
         After::StopDaemon
@@ -455,6 +456,54 @@ async fn serve_call(id: u64, call: Call, shared: &Shared) -> Reply {
         After::Continue
     };
     Reply::Now(response, after)
+}
+
+/// A writable handback (FEAT-004 design, "Handback and candidates"): its assignee's copy is
+/// checked and its commit fetched in that copy's queue, off the async threads, then the
+/// candidate is recorded, or the handback refused, on the writer's thread.
+async fn hand_back_copy(handing: work::Handing, shared: &Shared) -> Response {
+    let id = handing.id;
+    let copies = Arc::clone(&shared.workers.copies);
+    let copy = copies.of(handing.team(), handing.caller);
+    let (caller, repository, branch, base, previous, named, refs) = (
+        handing.caller,
+        handing.repository.clone(),
+        handing.branch.clone(),
+        handing.base.clone(),
+        handing.previous.clone(),
+        handing.named.clone(),
+        handing.refs.clone(),
+    );
+    let fetched = tokio::task::spawn_blocking(move || {
+        copies.hand_back(
+            caller,
+            &repository,
+            &copy,
+            &branch,
+            &base,
+            previous.as_ref(),
+            named.as_deref(),
+            &refs,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| Err(work::NotFetched::Fault(e.to_string())));
+    let finished = shared
+        .writer
+        .run(move |store| work::finish_hand_back(store, &handing, fetched))
+        .await;
+    match finished {
+        None => calls::internal(id, "the daemon is stopping"),
+        Some(Err(e)) => calls::internal(id, &format!("the state database: {e}")),
+        Some(Ok(Served::Deliver(response, recipients))) => {
+            for recipient in recipients {
+                shared.workers.deliver(recipient);
+            }
+            response
+        }
+        Some(Ok(Served::Answer(response))) => response,
+        Some(Ok(_)) => unreachable!("a handback is answered, or answered and delivered"),
+    }
 }
 
 /// Steps 2 and 3 of a writable dispatch whose lease is taken (FEAT-004 design, "Writers' copies

@@ -173,11 +173,12 @@ pub enum Call {
     /// received (FEAT-004). Answered with [`Transitioned`].
     #[serde(rename = "answer")]
     Answer(Authenticated<AssignmentText>),
-    /// Hands a dispatched read-only assignment back with a text: its assignee only. The
+    /// Hands a dispatched assignment back: its assignee only; a read-only one with a text, a
+    /// writable one with the commit its copy's branch is at, recorded as a candidate. The
     /// dispatcher and the participants whose role may `decide` get a notice of kind `handback`
     /// (FEAT-004). Answered with [`Transitioned`].
     #[serde(rename = "hand_back")]
-    HandBack(Authenticated<AssignmentText>),
+    HandBack(Authenticated<HandBackArgs>),
     /// Accepts, sends back or abandons a handed-back assignment, as the work right `decide`
     /// allows. Its assignee and dispatcher get a notice, of kind `rework` for a send back and
     /// `note` otherwise (FEAT-004). Answered with [`Transitioned`].
@@ -329,7 +330,8 @@ impl Call {
             Self::CreateAssignment(call) => call.caller(),
             Self::Dispatch(call) => call.caller(),
             Self::Assignments(call) => call.caller(),
-            Self::Ask(call) | Self::Answer(call) | Self::HandBack(call) => call.caller(),
+            Self::Ask(call) | Self::Answer(call) => call.caller(),
+            Self::HandBack(call) => call.caller(),
             Self::Decide(call) => call.caller(),
             Self::Abandon(call) => call.caller(),
         }
@@ -760,6 +762,24 @@ pub struct AssignmentText {
     pub text: MailText,
 }
 
+/// The params of `hand_back`: an assignment, with a text for a read-only one, and for a
+/// writable one the commit handed back, if the caller names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HandBackArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The assignment's id.
+    pub assignment: u64,
+    /// What a read-only assignment hands back, in words; a writable one takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<MailText>,
+    /// For a writable assignment, the commit handed back, which must be the copy's `HEAD`; left
+    /// out, `HEAD` is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
 /// What a decision on a handed-back assignment is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -782,9 +802,21 @@ pub struct DecideArgs {
     pub assignment: u64,
     /// What is decided.
     pub decision: DecisionKind,
-    /// Why, in words: needed to send back or abandon.
+    /// Why, in words: needed to send back or abandon, and with `override`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<MailText>,
+    /// For accepting a writable assignment, the candidate accepted, by number: it must be the
+    /// latest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u32>,
+    /// Accept although the candidate has contested paths or lacks a passed verification the
+    /// role requires, for `reason`.
+    #[serde(
+        default,
+        rename = "override",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub override_: bool,
 }
 
 /// The params of `abandon`.
@@ -809,6 +841,9 @@ pub struct Transitioned {
     pub state: AssignmentState,
     /// The id of the event recorded in its history.
     pub event: u64,
+    /// For a writable assignment's handback, the number of the candidate recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u32>,
     /// The notices mailed about it, one per recipient; the caller gets none.
     pub notices: Vec<NoticeSent>,
 }

@@ -148,7 +148,7 @@ var TOOLS = {
     }
   },
   "decide": {
-    "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, `send_back` with a reason to have it done again, or `abandon` it with a reason. Its assignee and dispatcher get a notice.",
+    "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, naming a writable one's latest candidate, `send_back` with a reason to have it done again, or `abandon` it with a reason. Accepting records the decision only; it changes no branch. A candidate with contested paths, or without a passed verification your role requires, is accepted only with `override` and a reason. Its assignee and dispatcher get a notice.",
     "method": "decide",
     "parameters": {
       "additionalProperties": false,
@@ -159,6 +159,15 @@ var TOOLS = {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "candidate": {
+          "description": "To accept a writable assignment: the number of its latest candidate, as its handback\nnotice names it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "decision": {
           "description": "`accept` what was handed back, `send_back` to have it done again, or `abandon` it.",
@@ -180,6 +189,10 @@ var TOOLS = {
             }
           ]
         },
+        "override": {
+          "description": "Accept although the candidate changed paths another writer holds or another open\ncandidate changed, or has no passed verification your role requires; give the reason.",
+          "type": "boolean"
+        },
         "reason": {
           "anyOf": [
             {
@@ -190,7 +203,7 @@ var TOOLS = {
               "type": "null"
             }
           ],
-          "description": "Why, in words: needed to send back or abandon; the assignee reads it."
+          "description": "Why, in words: needed to send back or abandon, and with `override`; the assignee reads\nit."
         }
       },
       "required": [
@@ -201,7 +214,7 @@ var TOOLS = {
     }
   },
   "dispatch": {
-    "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
+    "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. A writable one goes to a participant whose role may write, in its own copy of the repository, on the assignment's branch.",
     "method": "dispatch",
     "parameters": {
       "additionalProperties": false,
@@ -226,7 +239,7 @@ var TOOLS = {
     }
   },
   "hand_back": {
-    "description": "Hand back a read-only assignment dispatched to you in Descant, with what it asked for in words. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
+    "description": "Hand back an assignment dispatched to you in Descant: a read-only one with what it asked for in words; a writable one once your work is committed on its branch in your copy, with nothing uncommitted left (commit first: a dirty copy is refused), naming the commit or leaving it to `HEAD`. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
     "method": "hand_back",
     "parameters": {
       "additionalProperties": false,
@@ -238,14 +251,28 @@ var TOOLS = {
           "minimum": 0,
           "type": "integer"
         },
+        "commit": {
+          "description": "For a writable assignment: the commit you hand back, which must be your copy's `HEAD`\non the assignment's branch; left out, `HEAD` is taken.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
-          "description": "What the assignment asked for, in words: your findings or your answer.",
-          "type": "string"
+          "anyOf": [
+            {
+              "description": "A mail's text on the wire.",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a read-only assignment: what it asked for, in words, your findings or your answer.\nA writable one takes none: say what you did in your commit's message."
         }
       },
       "required": [
-        "assignment",
-        "text"
+        "assignment"
       ],
       "type": "object"
     }
@@ -531,7 +558,7 @@ var ATTENDED_TOOLS = {
     }
   },
   "decide": {
-    "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, `send_back` with a reason to have it done again, or `abandon` it with a reason. Its assignee and dispatcher get a notice.",
+    "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, naming a writable one's latest candidate, `send_back` with a reason to have it done again, or `abandon` it with a reason. Accepting records the decision only; it changes no branch. A candidate with contested paths, or without a passed verification your role requires, is accepted only with `override` and a reason. Its assignee and dispatcher get a notice.",
     "method": "decide",
     "parameters": {
       "additionalProperties": false,
@@ -542,6 +569,15 @@ var ATTENDED_TOOLS = {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "candidate": {
+          "description": "To accept a writable assignment: the number of its latest candidate, as its handback\nnotice names it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "decision": {
           "description": "`accept` what was handed back, `send_back` to have it done again, or `abandon` it.",
@@ -563,6 +599,10 @@ var ATTENDED_TOOLS = {
             }
           ]
         },
+        "override": {
+          "description": "Accept although the candidate changed paths another writer holds or another open\ncandidate changed, or has no passed verification your role requires; give the reason.",
+          "type": "boolean"
+        },
         "reason": {
           "anyOf": [
             {
@@ -573,7 +613,7 @@ var ATTENDED_TOOLS = {
               "type": "null"
             }
           ],
-          "description": "Why, in words: needed to send back or abandon; the assignee reads it."
+          "description": "Why, in words: needed to send back or abandon, and with `override`; the assignee reads\nit."
         }
       },
       "required": [
@@ -584,7 +624,7 @@ var ATTENDED_TOOLS = {
     }
   },
   "dispatch": {
-    "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
+    "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. A writable one goes to a participant whose role may write, in its own copy of the repository, on the assignment's branch.",
     "method": "dispatch",
     "parameters": {
       "additionalProperties": false,
@@ -634,7 +674,7 @@ var ATTENDED_TOOLS = {
     }
   },
   "hand_back": {
-    "description": "Hand back a read-only assignment dispatched to you in Descant, with what it asked for in words. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
+    "description": "Hand back an assignment dispatched to you in Descant: a read-only one with what it asked for in words; a writable one once your work is committed on its branch in your copy, with nothing uncommitted left (commit first: a dirty copy is refused), naming the commit or leaving it to `HEAD`. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
     "method": "hand_back",
     "parameters": {
       "additionalProperties": false,
@@ -646,14 +686,28 @@ var ATTENDED_TOOLS = {
           "minimum": 0,
           "type": "integer"
         },
+        "commit": {
+          "description": "For a writable assignment: the commit you hand back, which must be your copy's `HEAD`\non the assignment's branch; left out, `HEAD` is taken.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
-          "description": "What the assignment asked for, in words: your findings or your answer.",
-          "type": "string"
+          "anyOf": [
+            {
+              "description": "A mail's text on the wire.",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a read-only assignment: what it asked for, in words, your findings or your answer.\nA writable one takes none: say what you did in your commit's message."
         }
       },
       "required": [
-        "assignment",
-        "text"
+        "assignment"
       ],
       "type": "object"
     }

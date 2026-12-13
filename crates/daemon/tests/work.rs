@@ -4,7 +4,8 @@
 //! record; the daemon killed at each step of create and dispatch leaves both the transition and
 //! its notice or neither; an alert about a held assignee also goes to its dispatcher. Writers
 //! (WP-008) start in copies of their own, and a writable dispatch takes a lease and prepares the
-//! writer's copy, leaving the team's own repository as it was.
+//! writer's copy, leaving the team's own repository as it was. A writer's commit is handed back
+//! as a candidate, refused with a code for each cause, and accepted in the store alone (WP-009).
 
 #![allow(clippy::too_many_lines)]
 
@@ -2193,4 +2194,618 @@ fn ac_003_a_daemon_killed_as_a_refused_preparation_releases_the_lease() {
         assert!(answer.get("result").is_some(), "{point}: {answer}");
         assert_eq!(world.holding(), [(a, peer, "live")], "{point}");
     }
+}
+
+// --- Handback of a commit and its acceptance (FEAT-004/WP-009). ---
+
+/// Writes each `(path, content)` in `tree`, removing the path where the content is `None`, and
+/// commits everything; the new `HEAD`.
+fn commit(tree: &Path, files: &[(&str, Option<&str>)], message: &str) -> String {
+    for (path, content) in files {
+        let path = tree.join(path);
+        match content {
+            Some(content) => {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, content).unwrap();
+            }
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+    }
+    git(tree, &["add", "--all"]);
+    git(
+        tree,
+        &["commit", "--quiet", &format!("--message={message}")],
+    );
+    git(tree, &["rev-parse", "HEAD"])
+}
+
+/// The paths Git itself says differ between `base` and `candidate` in `repository`, renames
+/// as both of their paths.
+fn gits_own_paths(repository: &Path, base: &str, candidate: &str) -> Vec<String> {
+    git(
+        repository,
+        &["diff", "--name-only", "-z", "--no-renames", base, candidate],
+    )
+    .split('\0')
+    .filter(|p| !p.is_empty())
+    .map(str::to_owned)
+    .collect()
+}
+
+/// The refs Descant keeps in the team's repository for assignment `a`, but for its base.
+fn candidate_refs(world: &World, a: u64) -> Vec<String> {
+    let team = world.store().teams().unwrap()[0].id.get();
+    git(
+        &world.project,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            &format!("refs/descant/{team}/{a}/"),
+        ],
+    )
+    .lines()
+    .filter(|line| !line.contains("/base "))
+    .map(str::to_owned)
+    .collect()
+}
+
+impl Caller {
+    /// A writable handback, with `args` beside the assignment's number.
+    fn hand_back_commit(&self, c: &mut Connection, a: u64, mut args: Value) -> Value {
+        args["assignment"] = json!(a);
+        self.call(c, "hand_back", args)
+    }
+}
+
+/// A team under `score`, its Human leading, with `writers` workers of role `peer` started.
+fn with_writers(world: &World, score: &str, writers: usize) -> (Daemon, Connection, Vec<u64>) {
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "work", score, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peers = (0..writers).map(|_| lead.start(&mut c, "peer")).collect();
+    (daemon, c, peers)
+}
+
+/// AC-004: a writable handback is refused, with its code and in the team's record, from a
+/// dirty copy (naming ten of its paths), off the assignment's branch, naming a commit that is
+/// not the copy's `HEAD`, from a branch rebased onto a commit that does not descend from the
+/// recorded base, and for a commit equal to the base or to the previous candidate; a text is
+/// not what a writable one is handed back with. Each candidate is fetched into its own ref,
+/// named by its commit, and numbered; an abbreviated id names `HEAD`.
+#[test]
+fn ac_004_each_refusal_of_a_writable_handback_names_its_cause() {
+    let world = World::new();
+    // A second commit, so that the writer can rebase its work onto the base's parent.
+    std::fs::write(world.project.join("a.txt"), "two\n").unwrap();
+    git(
+        &world.project,
+        &["commit", "--quiet", "--all", "--message=second"],
+    );
+    let parent = git(&world.project, &["rev-parse", "HEAD^"]);
+    let base = world.head();
+    let (daemon, mut c, peers) = with_writers(&world, SCORE, 1);
+    let lead = human(&daemon);
+    let peer = peers[0];
+    let a = lead.writable(&mut c, &["src"]);
+    assert!(lead.dispatch(&mut c, a, "peer").get("result").is_some());
+    let writer = worker(&world, peer);
+    let tree = world.tree(peer);
+    let team = world.store().teams().unwrap()[0].id.get();
+    let branch = format!("descant/{team}/{a}");
+    let message = |answer: &Value| answer["error"]["message"].as_str().unwrap().to_owned();
+
+    // Nothing committed yet: `HEAD` is the base.
+    let answer = writer.hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(refusal(&answer), "no_change", "{answer}");
+    assert!(message(&answer).contains(&base), "{answer}");
+    // A writable assignment takes a commit, not a text.
+    let answer = writer.hand_back_commit(&mut c, a, json!({"text": "Done."}));
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    assert!(message(&answer).contains("commit's message"), "{answer}");
+
+    // Thirteen uncommitted paths: ten are named.
+    for i in 0..12 {
+        std::fs::create_dir_all(tree.join("src")).unwrap();
+        std::fs::write(tree.join(format!("src/f{i:02}.rs")), "x\n").unwrap();
+    }
+    std::fs::write(tree.join("a.txt"), "changed\n").unwrap();
+    let answer = writer.hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(refusal(&answer), "copy_dirty", "{answer}");
+    let said = message(&answer);
+    let named = said.split(": ").nth(1).unwrap().split(", ").count();
+    assert_eq!(named, 10, "{said}");
+    assert!(said.contains("a.txt"), "{said}");
+    std::fs::remove_dir_all(tree.join("src")).unwrap();
+    git(&tree, &["checkout", "--quiet", "--", "a.txt"]);
+
+    let work = commit(&tree, &[("src/x.rs", Some("fn x() {}\n"))], "work");
+    // Off the branch: detached, then on another branch.
+    git(&tree, &["checkout", "--quiet", "--detach"]);
+    let answer = writer.hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(refusal(&answer), "wrong_branch", "{answer}");
+    assert!(message(&answer).contains(&branch), "{answer}");
+    git(&tree, &["checkout", "--quiet", "-b", "mine"]);
+    let answer = writer.hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(refusal(&answer), "wrong_branch", "{answer}");
+    git(&tree, &["checkout", "--quiet", &branch]);
+
+    // A commit named that is not `HEAD`, or that names nothing.
+    for named in [base.as_str(), "nothing-such"] {
+        let answer = writer.hand_back_commit(&mut c, a, json!({"commit": named}));
+        assert_eq!(refusal(&answer), "not_head", "{named}: {answer}");
+        assert!(message(&answer).contains(&work), "{answer}");
+    }
+
+    // The branch rebased onto the base's parent: the base Descant recorded is not an ancestor.
+    git(&tree, &["rebase", "--quiet", "--onto", &parent, &base]);
+    let rebased = git(&tree, &["rev-parse", "HEAD"]);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), parent);
+    for args in [json!({}), json!({"commit": rebased})] {
+        let answer = writer.hand_back_commit(&mut c, a, args);
+        assert_eq!(refusal(&answer), "not_descendant", "{answer}");
+        assert!(message(&answer).contains(&base), "{answer}");
+    }
+    git(&tree, &["reset", "--quiet", "--hard", &work]);
+    // Nothing was fetched for a refused handback.
+    assert_eq!(candidate_refs(&world, a), Vec::<String>::new());
+    assert_eq!(world.events(a).len(), 2, "created, dispatched");
+
+    // Named by an abbreviated id, `HEAD` is handed back: candidate 1.
+    let answer = writer.hand_back_commit(&mut c, a, json!({"commit": &work[..12]}));
+    assert_eq!(done(&answer)["state"], "handed_back", "{answer}");
+    assert_eq!(done(&answer)["candidate"], 1, "{answer}");
+    assert_eq!(
+        candidate_refs(&world, a),
+        [format!("refs/descant/{team}/{a}/{work} {work}")]
+    );
+    // Handed back already.
+    let answer = writer.hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(refusal(&answer), "wrong_state", "{answer}");
+
+    // Sent back, the same commit again is no change; a new one is candidate 2.
+    assert!(done(&lead.decide(&mut c, a, "send_back")).is_object());
+    let answer = writer.hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(refusal(&answer), "no_change", "{answer}");
+    assert!(message(&answer).contains(&work), "{answer}");
+    let more = commit(&tree, &[("src/y.rs", Some("fn y() {}\n"))], "more");
+    let answer = writer.hand_back_commit(&mut c, a, json!({"commit": more}));
+    assert_eq!(done(&answer)["candidate"], 2, "{answer}");
+    let latest = world
+        .store()
+        .assignment(world.store().teams().unwrap()[0].id, AssignmentId::new(a));
+    let latest = latest.unwrap().unwrap().latest.unwrap();
+    assert_eq!((latest.0, latest.1.as_str()), (2, more.as_str()));
+    assert_eq!(candidate_refs(&world, a).len(), 2);
+    let (kind, details) = world.events(a).pop().unwrap();
+    assert_eq!(kind, "handed_back");
+    assert_eq!(
+        details,
+        json!({"candidate": 2, "commit": more, "paths": ["src/x.rs", "src/y.rs"],
+               "outside": [], "contested": []})
+    );
+    recorded(
+        &world,
+        &[
+            ("no_change", "hand_back"),
+            ("copy_dirty", "hand_back"),
+            ("wrong_branch", "hand_back"),
+            ("not_head", "hand_back"),
+            ("not_descendant", "hand_back"),
+            ("wrong_state", "hand_back"),
+        ],
+    );
+    drop(c);
+    drop(daemon);
+}
+
+/// AC-004's paths and AC-006: the paths a candidate records are Git's own comparison of base
+/// and candidate, a rename as both of its paths, those outside the scope marked; then
+/// acceptance, refused for a candidate that is not the latest, writes the store only: no
+/// branch, index or working tree of the team's repository or of any writer's copy changes, and
+/// the record names the candidate, the participant that accepted, no override, and no passed
+/// verification. The lease is released; the assignee is told.
+#[test]
+fn ac_004_ac_006_paths_are_gits_own_and_acceptance_changes_no_branch_index_or_tree() {
+    let world = World::new();
+    std::fs::create_dir_all(world.project.join("docs")).unwrap();
+    std::fs::create_dir_all(world.project.join("lib")).unwrap();
+    std::fs::write(world.project.join("docs/old name.md"), "# Old\n").unwrap();
+    std::fs::write(world.project.join("lib/gone.rs"), "fn gone() {}\n").unwrap();
+    git(&world.project, &["add", "--all"]);
+    git(&world.project, &["commit", "--quiet", "--message=more"]);
+    let base = world.head();
+    let (daemon, mut c, peers) = with_writers(&world, SCORE, 2);
+    let lead = human(&daemon);
+    let (peer, idle) = (peers[0], peers[1]);
+    let a = lead.writable(&mut c, &["src"]);
+    assert!(
+        lead.dispatch(&mut c, a, &peer.to_string())
+            .get("result")
+            .is_some()
+    );
+    let writer = worker(&world, peer);
+    let tree = world.tree(peer);
+    std::fs::create_dir(tree.join("src")).unwrap();
+    git(&tree, &["mv", "docs/old name.md", "src/new name.md"]);
+    let candidate = commit(
+        &tree,
+        &[
+            ("a.txt", Some("changed\n")),
+            ("lib/gone.rs", None),
+            ("src/\u{fc}.rs", Some("fn u() {}\n")),
+        ],
+        "work",
+    );
+    let answer = writer.hand_back_commit(&mut c, a, json!({}));
+    let handed = done(&answer);
+    assert_eq!(handed["candidate"], 1, "{answer}");
+
+    let expected = gits_own_paths(&world.project, &base, &candidate);
+    assert!(
+        expected.contains(&"docs/old name.md".to_owned())
+            && expected.contains(&"src/new name.md".to_owned()),
+        "a rename is both paths: {expected:?}"
+    );
+    let (kind, details) = world.events(a).pop().unwrap();
+    assert_eq!(kind, "handed_back");
+    assert_eq!(details["paths"], json!(expected));
+    assert_eq!(
+        details["outside"],
+        json!(["a.txt", "docs/old name.md", "lib/gone.rs"])
+    );
+    assert_eq!(details["contested"], json!([]));
+    // The Human, dispatcher and decider, is told, with the paths outside the scope.
+    let notice = notice_to(&answer, 1);
+    let body = in_inbox(&mut c, &daemon, notice)["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        body.contains(r#""outside":["a.txt","docs/old name.md","lib/gone.rs"]"#),
+        "{body}"
+    );
+
+    // Before the decision: the team's repository, every copy, and every ref.
+    let copies = world
+        .tree(peer)
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let before = (
+        repository_snapshot(&world.project),
+        repository_snapshot(&copies),
+        git(&world.project, &["for-each-ref"]),
+    );
+    for named in [json!(null), json!(2)] {
+        let answer = lead.call(
+            &mut c,
+            "decide",
+            json!({"assignment": a, "decision": "accept", "candidate": named}),
+        );
+        assert_eq!(refusal(&answer), "not_latest", "{answer}");
+    }
+    let answer = lead.call(
+        &mut c,
+        "decide",
+        json!({"assignment": a, "decision": "accept", "candidate": 1,
+               "reason": "Looks right."}),
+    );
+    assert_eq!(done(&answer)["state"], "accepted", "{answer}");
+    notice_to(&answer, peer);
+    let after = (
+        repository_snapshot(&world.project),
+        repository_snapshot(&copies),
+        git(&world.project, &["for-each-ref"]),
+    );
+    assert!(before == after, "acceptance changed a repository or a copy");
+    assert_eq!(
+        branch_of(&tree),
+        format!("descant/{}/{a}", slp_team(&world.store()))
+    );
+    assert_eq!(branch_of(&world.tree(idle)), "HEAD");
+    let (kind, details) = world.events(a).pop().unwrap();
+    assert_eq!(kind, "accepted");
+    // A reason without an override overrides nothing, and is not recorded.
+    assert_eq!(details, json!({"candidate": 1, "verified": false}));
+    let entry = world.store().events(AssignmentId::new(a), 20).unwrap();
+    assert_eq!(entry.last().unwrap().actor, Some(ParticipantId::new(1)));
+    assert_eq!(world.holding(), []);
+    recorded(&world, &[("not_latest", "decide")]);
+}
+
+/// The lead decides, and requires a passed verification of what it accepts.
+const WORKTREE_SCORE: &str = r#"descant_score = 1
+founder = "lead"
+
+[roles.lead]
+may_message = ["peer"]
+may_start = ["peer"]
+work = ["create", "dispatch", "answer", "decide"]
+require_verification = true
+
+[roles.peer]
+max_instances = 4
+may_message = ["lead"]
+work = ["write"]
+isolation = "worktree"
+"#;
+
+/// AC-011's report and AC-007's refusal: a path changed outside the lease's scope is contested
+/// when it is inside another live lease's scope or among another open candidate's paths, and
+/// the handback notice lists the outside paths and the contested ones. Acceptance of a
+/// candidate with contested paths, or without the passed verification the deciding role
+/// requires, is refused `override_needed` naming both; an override needs a reason, and with one
+/// the record names what it covered.
+#[test]
+fn contested_paths_are_reported_and_acceptance_needs_an_override_with_a_reason() {
+    let world = World::new();
+    let (daemon, mut c, peers) = with_writers(&world, WORKTREE_SCORE, 2);
+    let lead = human(&daemon);
+    let first = lead.writable(&mut c, &["src"]);
+    let second = lead.writable(&mut c, &["docs"]);
+    assert!(
+        lead.dispatch(&mut c, first, &peers[0].to_string())
+            .get("result")
+            .is_some()
+    );
+    assert!(
+        lead.dispatch(&mut c, second, &peers[1].to_string())
+            .get("result")
+            .is_some()
+    );
+    assert_eq!(world.holding().len(), 2);
+
+    // The first writer changes a path the second holds, and one nobody holds.
+    commit(
+        &world.tree(peers[0]),
+        &[
+            ("src/x.rs", Some("x\n")),
+            ("docs/shared.md", Some("first\n")),
+            ("lib/free.md", Some("first\n")),
+        ],
+        "first",
+    );
+    let answer = worker(&world, peers[0]).hand_back_commit(&mut c, first, json!({}));
+    let (_, details) = world.events(first).pop().unwrap();
+    assert_eq!(details["outside"], json!(["docs/shared.md", "lib/free.md"]));
+    assert_eq!(details["contested"], json!(["docs/shared.md"]));
+    let body = in_inbox(&mut c, &daemon, notice_to(&answer, 1))["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(body.contains(r#""contested":["docs/shared.md"]"#), "{body}");
+
+    // The second changes a path of the first's open candidate.
+    commit(
+        &world.tree(peers[1]),
+        &[
+            ("docs/y.md", Some("y\n")),
+            ("lib/free.md", Some("second\n")),
+        ],
+        "second",
+    );
+    worker(&world, peers[1]).hand_back_commit(&mut c, second, json!({}));
+    let (_, details) = world.events(second).pop().unwrap();
+    assert_eq!(details["outside"], json!(["lib/free.md"]));
+    assert_eq!(details["contested"], json!(["lib/free.md"]));
+
+    let accept = |c: &mut Connection, args: Value| {
+        let mut call = json!({"assignment": first, "decision": "accept", "candidate": 1});
+        for (k, v) in args.as_object().unwrap() {
+            call[k] = v.clone();
+        }
+        lead.call(c, "decide", call)
+    };
+    let answer = accept(&mut c, json!({}));
+    assert_eq!(refusal(&answer), "override_needed", "{answer}");
+    let said = answer["error"]["message"].as_str().unwrap();
+    assert!(said.contains("contested paths: docs/shared.md"), "{said}");
+    assert!(said.contains("no passed verification"), "{said}");
+    let answer = accept(&mut c, json!({"override": true}));
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    let answer = accept(
+        &mut c,
+        json!({"override": true, "reason": "Agreed with docs."}),
+    );
+    assert_eq!(done(&answer)["state"], "accepted", "{answer}");
+    let (kind, details) = world.events(first).pop().unwrap();
+    assert_eq!(kind, "accepted");
+    assert_eq!(
+        details,
+        json!({"candidate": 1, "verified": false,
+               "override_covers": ["contested", "unverified"],
+               "override_reason": "Agreed with docs."})
+    );
+    recorded(&world, &[("override_needed", "decide")]);
+}
+
+/// AC-003 for a writable handback: the daemon killed after the fetch, inside the transaction
+/// that records the candidate, or after it, leaves after a restart either the candidate with
+/// its event and notice, or none of them; a retry then fetches into the same ref, named by its
+/// commit, and there is one candidate.
+#[test]
+fn ac_003_a_daemon_killed_at_each_step_of_a_writable_handback_leaves_both_or_neither() {
+    for (variable, point, stands) in [
+        ("DESCANT_CRASH_AFTER", "fetch", false),
+        ("DESCANT_TEST_CRASH_POINT", "candidate", false),
+        ("DESCANT_TEST_CRASH_POINT", "state", false),
+        ("DESCANT_TEST_CRASH_POINT", "event", false),
+        ("DESCANT_TEST_CRASH_POINT", "notice", false),
+        ("DESCANT_CRASH_AFTER", "hand_back", true),
+    ] {
+        let world = World::new();
+        let (daemon, mut c, peers) = with_writers(&world, SCORE, 1);
+        let lead = human(&daemon);
+        let peer = peers[0];
+        let a = lead.writable(&mut c, &["src"]);
+        assert!(lead.dispatch(&mut c, a, "peer").get("result").is_some());
+        let work = commit(&world.tree(peer), &[("src/x.rs", Some("x\n"))], "work");
+        let before = mails(&world).len();
+        drop(c);
+        daemon.kill();
+
+        let daemon = Daemon::start_with(&world.state, &[(variable, point)]);
+        let mut c = daemon.connect();
+        lead.start_again(&mut c, peer);
+        let call = json!({"assignment": a, "commit": work});
+        assert_eq!(
+            worker(&world, peer).try_call(&mut c, "hand_back", call),
+            None,
+            "{point}"
+        );
+        daemon.wait_crashed();
+
+        let daemon = Daemon::start(&world.state);
+        let mut c = daemon.connect();
+        let kinds: Vec<String> = world.events(a).into_iter().map(|(k, _)| k).collect();
+        let team = world.store().teams().unwrap()[0].id;
+        let latest = world
+            .store()
+            .assignment(team, AssignmentId::new(a))
+            .unwrap()
+            .unwrap()
+            .latest;
+        let fetched = vec![format!("refs/descant/{}/{a}/{work} {work}", team.get())];
+        assert_eq!(
+            candidate_refs(&world, a),
+            fetched,
+            "{point}: the ref, fetched"
+        );
+        if stands {
+            assert_eq!(kinds, ["created", "dispatched", "handed_back"], "{point}");
+            assert_eq!(latest.map(|(n, _)| n), Some(1), "{point}");
+            assert_eq!(mails(&world).len(), before + 1, "{point}");
+        } else {
+            assert_eq!(kinds, ["created", "dispatched"], "{point}");
+            assert_eq!(latest, None, "{point}");
+            assert_eq!(mails(&world).len(), before, "{point}");
+        }
+        // Retried: the same ref, and one candidate.
+        lead.start_again(&mut c, peer);
+        let again = worker(&world, peer).hand_back_commit(&mut c, a, json!({"commit": work}));
+        if stands {
+            assert_eq!(refusal(&again), "wrong_state", "{point}: {again}");
+        } else {
+            assert_eq!(done(&again)["candidate"], 1, "{point}: {again}");
+        }
+        assert_eq!(candidate_refs(&world, a), fetched, "{point}");
+        let kinds: Vec<String> = world.events(a).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(kinds, ["created", "dispatched", "handed_back"], "{point}");
+        assert_eq!(mails(&world).len(), before + 1, "{point}");
+        drop(c);
+    }
+}
+
+/// AC-003 for the acceptance of a candidate: killed inside its transaction or after it, the
+/// daemon leaves the acceptance with its released lease and its notice, or none of them; made
+/// again, it is recorded once.
+#[test]
+fn ac_003_a_daemon_killed_at_each_step_of_an_acceptance_leaves_both_or_neither() {
+    for (variable, point, stands) in [
+        ("DESCANT_TEST_CRASH_POINT", "state", false),
+        ("DESCANT_TEST_CRASH_POINT", "lease", false),
+        ("DESCANT_TEST_CRASH_POINT", "event", false),
+        ("DESCANT_TEST_CRASH_POINT", "notice", false),
+        ("DESCANT_CRASH_AFTER", "decide", true),
+    ] {
+        let world = World::new();
+        let (daemon, mut c, peers) = with_writers(&world, SCORE, 1);
+        let lead = human(&daemon);
+        let peer = peers[0];
+        let a = lead.writable(&mut c, &["src"]);
+        assert!(lead.dispatch(&mut c, a, "peer").get("result").is_some());
+        commit(&world.tree(peer), &[("src/x.rs", Some("x\n"))], "work");
+        let handed = worker(&world, peer).hand_back_commit(&mut c, a, json!({}));
+        assert_eq!(done(&handed)["candidate"], 1);
+        let before = mails(&world).len();
+        drop(c);
+        daemon.kill();
+
+        let daemon = Daemon::start_with(&world.state, &[(variable, point)]);
+        let mut c = daemon.connect();
+        let accept = json!({"assignment": a, "decision": "accept", "candidate": 1});
+        assert_eq!(
+            lead.try_call(&mut c, "decide", accept.clone()),
+            None,
+            "{point}"
+        );
+        daemon.wait_crashed();
+
+        let daemon = Daemon::start(&world.state);
+        let mut c = daemon.connect();
+        let (kind, _) = world.events(a).pop().unwrap();
+        if stands {
+            assert_eq!(kind, "accepted", "{point}");
+            assert_eq!(world.holding(), [], "{point}");
+            assert_eq!(mails(&world).len(), before + 1, "{point}");
+        } else {
+            assert_eq!(kind, "handed_back", "{point}");
+            assert_eq!(world.holding(), [(a, peer, "live")], "{point}");
+            assert_eq!(mails(&world).len(), before, "{point}");
+        }
+        let again = lead.call(&mut c, "decide", accept);
+        if stands {
+            assert_eq!(refusal(&again), "wrong_state", "{point}: {again}");
+        } else {
+            assert_eq!(done(&again)["state"], "accepted", "{point}: {again}");
+        }
+        assert_eq!(world.holding(), [], "{point}");
+        assert_eq!(mails(&world).len(), before + 1, "{point}");
+        drop(c);
+    }
+}
+
+/// RISK-003: the Human prunes the team's repository with `git gc --prune=now`, its reflogs
+/// expired, while the base of a dispatched assignment is on no branch of it any more; the
+/// base, kept by its ref, survives, the writer's copy still reads it through its alternates,
+/// and the handback is checked and fetched whole.
+#[test]
+fn risk_003_a_pruned_repository_keeps_what_a_handback_needs() {
+    let world = World::new();
+    git(&world.project, &["checkout", "--quiet", "-b", "topic"]);
+    std::fs::write(world.project.join("t.txt"), "topic\n").unwrap();
+    git(&world.project, &["add", "t.txt"]);
+    git(&world.project, &["commit", "--quiet", "--message=topic"]);
+    let base = world.head();
+    git(&world.project, &["checkout", "--quiet", "main"]);
+    let (daemon, mut c, peers) = with_writers(&world, SCORE, 1);
+    let lead = human(&daemon);
+    let peer = peers[0];
+    let answer = lead.call(
+        &mut c,
+        "create_assignment",
+        json!({"outcome": "Change it.", "base": "topic", "writable": true, "scope": ["src"]}),
+    );
+    let a = done(&answer)["assignment"].as_u64().unwrap();
+    assert!(lead.dispatch(&mut c, a, "peer").get("result").is_some());
+    let tree = world.tree(peer);
+    let work = commit(&tree, &[("src/x.rs", Some("x\n"))], "work");
+
+    // The branch is gone, the reflogs expired, everything unreachable pruned.
+    git(&world.project, &["branch", "--quiet", "-D", "topic"]);
+    git(
+        &world.project,
+        &["reflog", "expire", "--expire=now", "--all"],
+    );
+    git(&world.project, &["gc", "--quiet", "--prune=now"]);
+    git(
+        &world.project,
+        &["cat-file", "-e", &format!("{base}^{{commit}}")],
+    );
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), base);
+    git(&tree, &["log", "--oneline"]);
+
+    let answer = worker(&world, peer).hand_back_commit(&mut c, a, json!({}));
+    assert_eq!(done(&answer)["candidate"], 1, "{answer}");
+    git(
+        &world.project,
+        &["cat-file", "-e", &format!("{work}^{{commit}}")],
+    );
+    let (_, details) = world.events(a).pop().unwrap();
+    assert_eq!(details["paths"], json!(["src/x.rs"]));
+    assert_eq!(gits_own_paths(&world.project, &base, &work), ["src/x.rs"]);
 }

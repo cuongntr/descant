@@ -628,6 +628,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "candidate": {
+          "description": "For accepting a writable assignment, the candidate accepted, by number: it must be the\nlatest.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "credential": {
           "anyOf": [
             {
@@ -643,6 +652,10 @@
           "$ref": "#/$defs/DecisionKind",
           "description": "What is decided."
         },
+        "override": {
+          "description": "Accept although the candidate has contested paths or lacks a passed verification the\nrole requires, for `reason`.",
+          "type": "boolean"
+        },
         "reason": {
           "anyOf": [
             {
@@ -652,7 +665,7 @@
               "type": "null"
             }
           ],
-          "description": "Why, in words: needed to send back or abandon."
+          "description": "Why, in words: needed to send back or abandon, and with `override`."
         },
         "session": {
           "anyOf": [
@@ -824,6 +837,68 @@
         "score",
         "score_text",
         "directory"
+      ],
+      "type": "object"
+    },
+    "Authenticated_HandBackArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "commit": {
+          "description": "For a writable assignment, the commit handed back, which must be the copy's `HEAD`; left\nout, `HEAD` is taken.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a read-only assignment hands back, in words; a writable one takes none."
+        }
+      },
+      "required": [
+        "assignment"
       ],
       "type": "object"
     },
@@ -1345,9 +1420,22 @@
           "minimum": 0,
           "type": "integer"
         },
+        "candidate": {
+          "description": "To accept a writable assignment: the number of its latest candidate, as its handback\nnotice names it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "decision": {
           "$ref": "#/$defs/DecisionKind",
           "description": "`accept` what was handed back, `send_back` to have it done again, or `abandon` it."
+        },
+        "override": {
+          "description": "Accept although the candidate changed paths another writer holds or another open\ncandidate changed, or has no passed verification your role requires; give the reason.",
+          "type": "boolean"
         },
         "reason": {
           "anyOf": [
@@ -1358,7 +1446,7 @@
               "type": "null"
             }
           ],
-          "description": "Why, in words: needed to send back or abandon; the assignee reads it."
+          "description": "Why, in words: needed to send back or abandon, and with `override`; the assignee reads\nit."
         }
       },
       "required": [
@@ -1547,14 +1635,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "commit": {
+          "description": "For a writable assignment: the commit you hand back, which must be your copy's `HEAD`\non the assignment's branch; left out, `HEAD` is taken.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
-          "$ref": "#/$defs/MailText",
-          "description": "What the assignment asked for, in words: your findings or your answer."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a read-only assignment: what it asked for, in words, your findings or your answer.\nA writable one takes none: say what you did in your commit's message."
         }
       },
       "required": [
-        "assignment",
-        "text"
+        "assignment"
       ],
       "type": "object"
     },
@@ -2683,14 +2784,14 @@
           "type": "object"
         },
         {
-          "description": "Hands a dispatched read-only assignment back with a text: its assignee only. The\ndispatcher and the participants whose role may `decide` get a notice of kind `handback`\n(FEAT-004). Answered with [`Transitioned`].",
+          "description": "Hands a dispatched assignment back: its assignee only; a read-only one with a text, a\nwritable one with the commit its copy's branch is at, recorded as a candidate. The\ndispatcher and the participants whose role may `decide` get a notice of kind `handback`\n(FEAT-004). Answered with [`Transitioned`].",
           "properties": {
             "method": {
               "const": "hand_back",
               "type": "string"
             },
             "params": {
-              "$ref": "#/$defs/Authenticated_AssignmentText"
+              "$ref": "#/$defs/Authenticated_HandBackArgs"
             }
           },
           "required": [
@@ -3332,6 +3433,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "candidate": {
+          "description": "For a writable assignment's handback, the number of the candidate recorded.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "event": {
           "description": "The id of the event recorded in its history.",
           "format": "uint64",
@@ -3545,14 +3655,14 @@
       }
     },
     "decide": {
-      "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, `send_back` with a reason to have it done again, or `abandon` it with a reason. Its assignee and dispatcher get a notice.",
+      "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, naming a writable one's latest candidate, `send_back` with a reason to have it done again, or `abandon` it with a reason. Accepting records the decision only; it changes no branch. A candidate with contested paths, or without a passed verification your role requires, is accepted only with `override` and a reason. Its assignee and dispatcher get a notice.",
       "method": "decide",
       "params": {
         "$ref": "#/$defs/DecideParams"
       }
     },
     "dispatch": {
-      "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
+      "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. A writable one goes to a participant whose role may write, in its own copy of the repository, on the assignment's branch.",
       "method": "dispatch",
       "params": {
         "$ref": "#/$defs/DispatchParams"
@@ -3566,7 +3676,7 @@
       }
     },
     "hand_back": {
-      "description": "Hand back a read-only assignment dispatched to you in Descant, with what it asked for in words. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
+      "description": "Hand back an assignment dispatched to you in Descant: a read-only one with what it asked for in words; a writable one once your work is committed on its branch in your copy, with nothing uncommitted left (commit first: a dirty copy is refused), naming the commit or leaving it to `HEAD`. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
       "method": "hand_back",
       "params": {
         "$ref": "#/$defs/HandBackParams"
@@ -3731,21 +3841,21 @@
       }
     },
     "decide": {
-      "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, `send_back` with a reason to have it done again, or `abandon` it with a reason. Its assignee and dispatcher get a notice.",
+      "description": "Decide on a handed-back assignment in your team in Descant, if your role has the work right `decide`: `accept` it, naming a writable one's latest candidate, `send_back` with a reason to have it done again, or `abandon` it with a reason. Accepting records the decision only; it changes no branch. A candidate with contested paths, or without a passed verification your role requires, is accepted only with `override` and a reason. Its assignee and dispatcher get a notice.",
       "method": "decide",
       "params": {
         "$ref": "#/$defs/DecideParams"
       }
     },
     "dispatch": {
-      "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
+      "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. A writable one goes to a participant whose role may write, in its own copy of the repository, on the assignment's branch.",
       "method": "dispatch",
       "params": {
         "$ref": "#/$defs/DispatchParams"
       }
     },
     "hand_back": {
-      "description": "Hand back a read-only assignment dispatched to you in Descant, with what it asked for in words. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
+      "description": "Hand back an assignment dispatched to you in Descant: a read-only one with what it asked for in words; a writable one once your work is committed on its branch in your copy, with nothing uncommitted left (commit first: a dirty copy is refused), naming the commit or leaving it to `HEAD`. Its dispatcher and the participants who may decide get a notice of kind `handback`, to accept it, send it back or abandon it.",
       "method": "hand_back",
       "params": {
         "$ref": "#/$defs/HandBackParams"
