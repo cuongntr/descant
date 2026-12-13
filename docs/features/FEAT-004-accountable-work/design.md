@@ -241,7 +241,10 @@ and the stale index guard file a killed Git leaves in a copy whose worker is not
 (the copy of each such lease's holder); the next dispatch
 resets the copy whatever state the crash left it in, and its event names what it discarded, so
 paths a crashed step 2 discarded are named in no event. The
-worker is not stopped; its next turn gets the dispatch notice, which names its branch and scope. A writable dispatch's notice also tells the writer to run Git from its copy's directory as
+worker is not stopped; its next turn gets the dispatch notice, which names its branch and scope
+(the dispatch event's details carry the scope), and says that the `assignments` tool gives what
+it asks: the notice carries no outcome, and a real Codex writer of WP-016 asked its dispatcher
+for it instead. A writable dispatch's notice also tells the writer to run Git from its copy's directory as
 plain `git add` and `git commit`, without `git -C` or `cd … &&`, each as a command of its own,
 not joined to another with `&&` or `;`: the writer's launch allows Git commands without asking
 only as written there, and the boundary stays that narrow.

@@ -479,13 +479,15 @@ pub enum Holder {
 pub enum Event {
     /// Created.
     Created,
-    /// Dispatched to `to`; for a writable one, on its branch, with the paths a preparation
-    /// discarded from the copy.
+    /// Dispatched to `to`; for a writable one, on its branch, within its scope, with the paths
+    /// a preparation discarded from the copy.
     Dispatched {
         /// The assignee.
         to: ParticipantId,
         /// The branch its writer works on, for a writable one.
         branch: Option<String>,
+        /// The paths a writable one may change; none for a read-only one.
+        scope: Vec<String>,
         /// What was uncommitted in the copy and discarded.
         discarded: Vec<String>,
     },
@@ -595,11 +597,15 @@ impl Event {
             Self::Dispatched {
                 to,
                 branch,
+                scope,
                 discarded,
             } => {
                 o.number("to", to.get());
                 if let Some(branch) = branch {
                     o.text("branch", branch);
+                }
+                if !scope.is_empty() {
+                    o.texts("scope", scope);
                 }
                 if !discarded.is_empty() {
                     o.texts("discarded", discarded);
@@ -698,16 +704,26 @@ impl Event {
             Self::Created => format!("Assignment {a} was created."),
             Self::Dispatched {
                 branch: Some(branch),
+                scope,
                 ..
             } => format!(
                 "Assignment {a} is dispatched to you: work on branch `{branch}` in your copy, \
-                 commit, and hand it back. Run Git from your copy's directory, as plain \
+                 changing only {}, commit, and hand it back. What it asks your tool \
+                 `assignments` gives, naming it. Run Git from your copy's directory, as plain \
                  `git add` and `git commit`, without `git -C` or `cd … &&`, each as a command \
                  of its own, not joined to another with `&&` or `;`: only those are allowed \
-                 without asking."
+                 without asking.",
+                scope
+                    .iter()
+                    .map(|p| format!("`{p}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             Self::Dispatched { branch: None, .. } => {
-                format!("Assignment {a} is dispatched to you: answer it with hand_back.")
+                format!(
+                    "Assignment {a} is dispatched to you: answer it with hand_back. What it \
+                     asks your tool `assignments` gives, naming it."
+                )
             }
             Self::Asked(_) => format!("A question on assignment {a}."),
             Self::Answered(_) => format!("An answer on assignment {a}."),
@@ -1292,6 +1308,10 @@ pub fn dispatch(
         event: Event::Dispatched {
             to: to.id,
             branch: None,
+            scope: match &a.work {
+                Work::ReadOnly => Vec::new(),
+                Work::Writable(scope) => scope.paths().map(ToString::to_string).collect(),
+            },
             discarded: Vec::new(),
         },
         notices: recipients(actor, [to.id]),

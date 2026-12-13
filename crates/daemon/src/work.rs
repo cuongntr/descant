@@ -391,9 +391,14 @@ pub(crate) fn finish_dispatch(
         }
     };
     let mut transition = p.transition.clone();
+    let scope = match &p.transition.event {
+        Event::Dispatched { scope, .. } => scope.clone(),
+        _ => Vec::new(),
+    };
     transition.event = Event::Dispatched {
         to: p.to,
         branch: Some(p.branch.clone()),
+        scope,
         discarded,
     };
     let written = store.write_transition(&Write {

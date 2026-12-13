@@ -395,6 +395,11 @@ fn ac_002_an_assignment_created_by_the_lead_of_slp_is_dispatched_to_a_peer_and_l
         text.starts_with("Assignment 1 is dispatched to you: answer it with hand_back."),
         "{text}"
     );
+    // Where to read what it asks: the notice carries no outcome.
+    assert!(
+        text.contains("What it asks your tool `assignments` gives, naming it."),
+        "{text}"
+    );
     let details: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
     assert_eq!(details["kind"], "dispatched");
     assert_eq!(details["by"], lead_id);
@@ -1643,7 +1648,10 @@ fn ac_008_a_second_writable_dispatch_at_none_is_refused_and_the_teams_repository
     let (kind, details) = world.events(a).pop().unwrap();
     assert_eq!(
         (kind.as_str(), details),
-        ("dispatched", json!({"to": first, "branch": branch}))
+        (
+            "dispatched",
+            json!({"to": first, "branch": branch, "scope": ["src"]})
+        )
     );
     eventually("the notice acknowledged", || {
         acknowledged(&world.mail(notice))
@@ -1663,6 +1671,13 @@ fn ac_008_a_second_writable_dispatch_at_none_is_refused_and_the_teams_repository
             .as_str()
             .unwrap()
             .contains("as plain `git add` and `git commit`, without `git -C` or `cd … &&`"),
+        "{given}"
+    );
+    assert!(
+        given["text"].as_str().unwrap().contains(
+            "in your copy, changing only `src`, commit, and hand it back. What it asks your \
+             tool `assignments` gives, naming it."
+        ),
         "{given}"
     );
 
