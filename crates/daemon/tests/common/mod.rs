@@ -664,8 +664,11 @@ pub mod stand_in_codex {
             serde_json::from_str(setting(args, "mcp_servers.descant.args")).unwrap();
         let env = setting(args, "mcp_servers.descant.env");
         let state = &env[env.find('"').unwrap() + 1..env.rfind('"').unwrap()];
+        // The recordings predate a worker's `--tools`: their arguments are replaced whole.
+        let recorded = r#"["mcp","--credential-file","/work/state/workers/7.credential"]"#;
         let text = message
             .to_string()
+            .replace(recorded, &serde_json::to_string(&tool_args).unwrap())
             .replace("/work/state/workers/7.credential", &tool_args[2])
             .replace("/work/bin/descant", &program)
             .replace("/work/state", state);
