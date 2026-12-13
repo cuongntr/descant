@@ -382,7 +382,25 @@ The work tools, in `protocol` (D-005), the same for the three agents: `create_as
   takes the set as an argument and the pi extension as configuration, both written by the
   daemon at launch.
 - **Attended sessions.** A session's tools are listed when its agent starts it, before it
-  attends any team, so they depend on the team only as decision 5 settles (Q-104). The CLI gains `descant assignment
+  attends any team, so they depend on the team only as decision 5 settles (Q-104). As built
+  (WP-014):
+  - `session.register`, `team.attend` and `session.turn_start` answer `work`, whether the team
+    the session attends is open and has work rules.
+  - `descant mcp --attended` takes a client for Claude Code when `initialize`'s
+    `clientInfo.name` is `claude-code`. To it the server lists the work tools while `work`
+    holds, asked of the daemon at each `tools/list` and after each tool call, and sends
+    `notifications/tools/list_changed` when that changes. Any other client is served as Codex
+    is: every tool, always.
+  - A session another session took its team from keeps its list until its next call of a
+    Descant tool; nothing polls the daemon. With the daemon down the list stays as it was.
+  - pi's extension registers the work tools inactive and makes them active or not with pi's
+    `setActiveTools`, from `work` at the session's start, at each run's start and after each
+    of its tools.
+  - Every work call in a conversation-only team is refused `work_not_allowed` before its
+    recipient or assignment is looked at, and so is one of a session attending no team, unless
+    it was replaced (`replaced`).
+
+  The CLI gains `descant assignment
   create|dispatch|answer|decide|abandon|reclaim|verify|show|list` and `descant verification
   log`, for the Human's participant; with them the Human coordinates from a terminal whatever
   the session can list.

@@ -90,6 +90,9 @@ async function main(): Promise<void> {
     "/** Each tool of an attended session: its description, the method it calls and its parameters. */",
     `export const ATTENDED_TOOLS = ${JSON.stringify(attendedTools, null, 2)} as const;`,
     "",
+    "/** The attended tools a session lists while it attends no team with work rules. */",
+    `export const ATTENDED_BASE_TOOLS = ${JSON.stringify(schema["x-attended-base-tools"])} as const;`,
+    "",
     types,
   ].join("\n");
   mkdirSync(dirname(generatedFile), { recursive: true });

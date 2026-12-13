@@ -13,10 +13,18 @@
 //! framing can be tested without one.
 //!
 //! With `--attended` (FEAT-003 design, "Attending") the server is an attended session's, the
-//! Human's own Claude Code or Codex session: it serves [`Tool::ATTENDED`] and makes each call as
-//! that session, with the registration key read from the state directory at each call and the
-//! session as the agent names it: Codex's session id from each call's `_meta`, or for Claude
-//! Code, which gives its server none, the `claude` process the server runs under ([`Attended`]).
+//! Human's own Claude Code or Codex session: it makes each call as that session, with the
+//! registration key read from the state directory at each call and the session as the agent
+//! names it: Codex's session id from each call's `_meta`, or for Claude Code, which gives its
+//! server none, the `claude` process the server runs under ([`Attended`]).
+//!
+//! Its work tools follow the FEAT-004 design's decision 5. Claude Code takes a changed tool
+//! list: to it the server lists [`Tool::ATTENDED`] while the session attends a team with work
+//! rules and [`Tool::ATTENDED_BASE`] otherwise, learning which from the daemon at each
+//! `tools/list` and after each call, and sends `notifications/tools/list_changed` when that
+//! changes. Codex does not (CHG-002): to it, and to any client that does not name itself Claude
+//! Code at `initialize`, the server lists [`Tool::ATTENDED`] always, and the daemon refuses each
+//! work call `work_not_allowed` in a conversation-only team or before the session attends one.
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -43,8 +51,21 @@ mod code {
 
 /// Where a tool call goes: the daemon, in [`Connected`] or [`Attended`].
 pub trait Daemon {
-    /// The tools this server serves.
+    /// The tools this server serves now.
     fn tools(&self) -> &[Tool];
+
+    /// Takes the client's `initialize` params, and answers whether this server tells the client
+    /// when its tools change. A worker's never change.
+    fn client(&mut self, params: &Value) -> bool {
+        let _ = params;
+        false
+    }
+
+    /// Learns again which tools to serve, and answers whether they changed since [`Daemon::tools`]
+    /// last answered. A worker's never change.
+    fn refresh(&mut self) -> bool {
+        false
+    }
 
     /// Makes `tool`'s call with `arguments`, and answers with the method's result. `meta` is
     /// the call's `_meta`, `null` when it has none.
@@ -116,6 +137,10 @@ pub struct Attended<'a> {
     founding: &'a dyn Founding,
     /// The session's working directory, the server's: a team it founds runs there.
     directory: String,
+    /// Whether the client takes a changed tool list: Claude Code, named so at `initialize`.
+    changing: bool,
+    /// Whether the session attends a team with work rules, as last learned from the daemon.
+    work: bool,
 }
 
 impl std::fmt::Debug for Attended<'_> {
@@ -123,6 +148,8 @@ impl std::fmt::Debug for Attended<'_> {
         f.debug_struct("Attended")
             .field("state", &self.state)
             .field("directory", &self.directory)
+            .field("changing", &self.changing)
+            .field("work", &self.work)
             .finish_non_exhaustive()
     }
 }
@@ -135,7 +162,23 @@ impl<'a> Attended<'a> {
             state,
             founding,
             directory,
+            changing: false,
+            work: false,
         }
+    }
+
+    /// Whether the session attends a team with work rules, asked of the daemon as Claude Code's
+    /// session; `None` when that cannot be learned, the daemon being down among others.
+    fn attends_work(&self) -> Option<bool> {
+        let by = self.session(&Value::Null).ok()?;
+        let mut client = Client::connect_within(&self.state, "mcp", CONNECT_WITHIN).ok()?;
+        client.answers_within(CONNECT_WITHIN).ok()?;
+        let state = client
+            .call(Call::SessionRegister(by.authenticated(NoArgs {})))
+            .ok()?;
+        serde_json::from_value::<SessionState>(state)
+            .ok()
+            .map(|state| state.work)
     }
 
     /// The session making a call with `meta`: Codex's, by the session id in `_meta`; otherwise
@@ -229,7 +272,35 @@ pub fn found(
 
 impl Daemon for Attended<'_> {
     fn tools(&self) -> &[Tool] {
-        &Tool::ATTENDED
+        if self.work || !self.changing {
+            &Tool::ATTENDED
+        } else {
+            &Tool::ATTENDED_BASE
+        }
+    }
+
+    fn client(&mut self, params: &Value) -> bool {
+        self.changing = params
+            .get("clientInfo")
+            .and_then(|info| info.get("name"))
+            .and_then(Value::as_str)
+            == Some(CLAUDE_CODE_CLIENT);
+        self.changing
+    }
+
+    fn refresh(&mut self) -> bool {
+        if !self.changing {
+            return false;
+        }
+        // Unknown, the daemon being down among others: the list stays as it is, and a work
+        // tool's call then answers `daemon_unreachable` (INV-009).
+        match self.attends_work() {
+            Some(work) if work != self.work => {
+                self.work = work;
+                true
+            }
+            Some(_) | None => false,
+        }
     }
 
     fn call(&mut self, tool: Tool, arguments: Value, meta: &Value) -> Result<Value, ToolError> {
@@ -316,6 +387,10 @@ fn connect(state: &StateDir) -> Result<Client, ToolError> {
 /// How long an attended session's server waits to reach the daemon.
 const CONNECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The name Claude Code gives itself in `initialize`'s `clientInfo`: the one client known to
+/// take a changed tool list (FEAT-004/WP-001).
+pub const CLAUDE_CODE_CLIENT: &str = "claude-code";
+
 /// Makes `call` and answers with its result.
 fn make(client: &mut Client, call: Call) -> Result<Value, ToolError> {
     client.call(call).map_err(|e| match e {
@@ -367,12 +442,27 @@ pub fn serve(
         if line.trim().is_empty() {
             continue;
         }
+        let called = is_call(&line);
         if let Some(answer) = answer(&line, daemon) {
             writeln!(output, "{answer}")?;
             output.flush()?;
         }
+        // A call may have changed the team the session attends, and with it the tools listed.
+        if called && daemon.refresh() {
+            let changed = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+            writeln!(output, "{changed}")?;
+            output.flush()?;
+        }
     }
     Ok(())
+}
+
+/// Whether `line` is a `tools/call` request.
+fn is_call(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|message| message.get("method")?.as_str().map(|m| m == "tools/call"))
+        .unwrap_or(false)
 }
 
 /// The answer to one line, if it is a request; a notification or a response gets none.
@@ -399,11 +489,12 @@ fn answer(line: &str, daemon: &mut dyn Daemon) -> Option<Value> {
             let version = asked
                 .filter(|v| MCP_VERSIONS.contains(v))
                 .unwrap_or(MCP_VERSIONS[0]);
+            let changes = daemon.client(&params);
             result(
                 &id,
                 &json!({
                     "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": false}},
+                    "capabilities": {"tools": {"listChanged": changes}},
                     "serverInfo": {"name": "descant", "version": env!("CARGO_PKG_VERSION")},
                     // Descant's own text, not a team's: the agent reads it before a session
                     // attends any team (D-015). A card comes in the tools' results.
@@ -413,6 +504,8 @@ fn answer(line: &str, daemon: &mut dyn Daemon) -> Option<Value> {
         }
         "ping" => result(&id, &json!({})),
         "tools/list" => {
+            // Listed as the daemon says now; nothing to tell, since the client is listing.
+            daemon.refresh();
             let tools: Vec<Value> = daemon
                 .tools()
                 .iter()

@@ -79,6 +79,9 @@ pub fn document() -> Value {
         "x-results": results,
         "x-tools": tools,
         "x-attended-tools": attended_tools,
+        // Those an attended session lists while it attends no team with work rules, where its
+        // agent takes a changed tool list (FEAT-004 design, decision 5).
+        "x-attended-base-tools": tools::Tool::ATTENDED_BASE.map(tools::Tool::name),
         "x-tool-error": tool_error,
         "$defs": generator.take_definitions(true),
     })

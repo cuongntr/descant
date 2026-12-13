@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use descant_agents::Agent;
 
+use descant_domain::assignment::{Act, WorkRefusal};
 use descant_domain::authorize::{
     self, Action, Allowed, Membership, Principal, Refusal, SessionAction, TeamAction,
 };
@@ -197,13 +198,76 @@ fn decide(
             let membership = match authorize::choose_team(team, &mine) {
                 Ok(membership) => membership,
                 Err(refusal) => {
-                    let refusal = replaced(store, &principal)?.unwrap_or(refusal);
+                    if let Some(refusal) = replaced(store, &principal)? {
+                        return Ok(Served::Answer(refused(id, &refusal)));
+                    }
+                    if let (Principal::Session { attends: None, .. }, Some(act)) =
+                        (&principal, work_act(action))
+                    {
+                        return Ok(Served::Answer(work_unattended(id, act)));
+                    }
                     return Ok(Served::Answer(refused(id, &refusal)));
                 }
             };
             team_call(store, id, membership, by_human, action, call)
         }
     }
+}
+
+/// The act of a work call, `None` for any other call within a team.
+fn work_act(action: TeamAction<'_>) -> Option<Act> {
+    match action {
+        TeamAction::CreateAssignment => Some(Act::Create),
+        TeamAction::Dispatch { .. } => Some(Act::Dispatch),
+        TeamAction::Assignments => Some(Act::List),
+        TeamAction::OnAssignment(act) => Some(act),
+        TeamAction::Send { .. }
+        | TeamAction::Start { .. }
+        | TeamAction::StartAgain { .. }
+        | TeamAction::Stop { .. }
+        | TeamAction::Retry { .. }
+        | TeamAction::Describe => None,
+    }
+}
+
+/// A work call in a conversation-only team: `work_not_allowed`, before its recipient or
+/// assignment is looked at (AC-001; CHG-002: a Codex session lists the work tools there),
+/// written to the team's record.
+fn work_in_conversation(
+    store: &mut Store,
+    id: u64,
+    membership: &Membership,
+    call: &Call,
+    act: Act,
+) -> Result<Served, StoreError> {
+    let refusal = WorkRefusal::WorkNotAllowed {
+        act,
+        why: "the team's score has no work rules".into(),
+    };
+    work::refuse_as(
+        store,
+        id,
+        membership.team,
+        membership.participant,
+        call.method(),
+        &refusal,
+    )
+}
+
+/// A work call of a session that attends no team: `work_not_allowed`, as in a conversation-only
+/// team, since a Codex session lists the work tools before it attends any (CHG-002). No team
+/// has a record to name it in.
+fn work_unattended(id: u64, act: Act) -> Response {
+    let refusal = WorkRefusal::WorkNotAllowed {
+        act,
+        why: "this session attends no team; `found` or `attend` a team with work rules first"
+            .into(),
+    };
+    Response::refused(
+        Some(id),
+        descant_protocol::Refusal::from(&refusal),
+        refusal.to_string(),
+    )
 }
 
 /// [`Refusal::Replaced`] for a session that attends nothing since a newer one took its place.
@@ -245,6 +309,7 @@ fn session_call(
             let mut started =
                 sessions::turn_start(store, caller.human, caller.attended, session, &start.args)?;
             started.card = attended_card(store, session)?;
+            started.work = attends_work(store, session)?;
             return Ok(Served::Answer(Response::result(id, &started)));
         }
         (SessionAction::TurnEnd, Call::SessionTurnEnd(end)) => {
@@ -294,6 +359,7 @@ fn session_state(store: &Store, session: SessionId) -> Result<SessionState, Stor
     Ok(SessionState {
         session: session.get(),
         card: attended_card(store, session)?,
+        work: attends_work(store, session)?,
         attends: store.attended_membership(session)?.map(|m| m.name),
         open_teams: store
             .human_memberships()?
@@ -302,6 +368,18 @@ fn session_state(store: &Store, session: SessionId) -> Result<SessionState, Stor
             .map(|m| m.name)
             .collect(),
     })
+}
+
+/// Whether the team `session` attends is open and its score has work rules: the work tools are
+/// then the session's to list (FEAT-004 design, decision 5).
+fn attends_work(store: &Store, session: SessionId) -> Result<bool, StoreError> {
+    let Some(membership) = store.attended_membership(session)? else {
+        return Ok(false);
+    };
+    if membership.closed {
+        return Ok(false);
+    }
+    Ok(team_rules(store, membership.team)?.is_ok_and(|checked| checked.score.has_work_rules()))
 }
 
 /// The Human's role card in the team `session` attends; `None` when it attends none, or the
@@ -723,6 +801,11 @@ fn team_call(
         }
     };
     let rules = &checked.score;
+    if let Some(act) = work_act(action)
+        && !rules.has_work_rules()
+    {
+        return work_in_conversation(store, id, membership, call, act);
+    }
     let members = store.members(membership.team)?;
     let decision = authorize::authorize(rules, &members, membership.participant, action);
     match (decision, call) {

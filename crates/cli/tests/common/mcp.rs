@@ -13,12 +13,22 @@ pub struct Mcp {
     next: u64,
     /// The `_meta` of each tool call, as Codex gives its session id; none when `null`.
     pub meta: Value,
+    /// The notifications the server sent, in their order, until taken.
+    pub notices: Vec<Value>,
+    /// The `initialize` answer's result.
+    pub initialized: Value,
 }
 
 impl Mcp {
     /// Runs `command`, a `descant mcp` or what runs one on its stdin and stdout, and speaks
-    /// MCP's `initialize` to it.
-    pub fn spawn(mut command: Command) -> Self {
+    /// MCP's `initialize` to it as a client named `test`.
+    pub fn spawn(command: Command) -> Self {
+        Self::spawn_as(command, "test")
+    }
+
+    /// [`Mcp::spawn`], as the client `client` names itself in `initialize`'s `clientInfo`,
+    /// such as Claude Code's `claude-code`.
+    pub fn spawn_as(mut command: Command, client: &str) -> Self {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -32,13 +42,16 @@ impl Mcp {
             output,
             next: 1,
             meta: Value::Null,
+            notices: Vec::new(),
+            initialized: Value::Null,
         };
         let init = mcp.request(
             "initialize",
             &json!({"protocolVersion": "2025-06-18", "capabilities": {},
-                    "clientInfo": {"name": "test", "version": "0"}}),
+                    "clientInfo": {"name": client, "version": "0"}}),
         );
         assert_eq!(init["result"]["serverInfo"]["name"], "descant", "{init}");
+        mcp.initialized = init["result"].clone();
         mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         mcp
     }
@@ -52,11 +65,32 @@ impl Mcp {
         let id = self.next;
         self.next += 1;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let answer = self.read();
+            if answer.get("id").is_none() && answer.get("method").is_some() {
+                self.notices.push(answer);
+                continue;
+            }
+            assert_eq!(answer["id"], id, "{answer}");
+            return answer;
+        }
+    }
+
+    fn read(&mut self) -> Value {
         let mut line = String::new();
         self.output.read_line(&mut line).unwrap();
-        let answer: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(answer["id"], id, "{answer}");
-        answer
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+    }
+
+    /// How many `notifications/tools/list_changed` the server sent since the last asked, taking
+    /// every notification; a `ping` first, so that one sent after the last answer is read too.
+    pub fn list_changes(&mut self) -> usize {
+        let _ = self.request("ping", &json!({}));
+        let taken = std::mem::take(&mut self.notices);
+        taken
+            .iter()
+            .filter(|n| n["method"] == "notifications/tools/list_changed")
+            .count()
     }
 
     /// Calls `tool`: its result, or its error, each as the JSON of its text.

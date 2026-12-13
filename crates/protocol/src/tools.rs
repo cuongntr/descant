@@ -11,9 +11,12 @@
 //! A worker's set is chosen at its launch from its role ([`Tool::of_role`], FEAT-004 design,
 //! "Tools and commands"): `team`, `send`, `start` and `retry`, and the work tools its rights and
 //! its being a possible assignee can use; none of them for a role without rights. An attended
-//! session (FEAT-003) lists every work tool whatever team it attends, and two tools more, `found`
-//! and `attend` ([`Tool::ATTENDED`]), and makes each call as its session, with the registration
-//! key, instead of a credential.
+//! session (FEAT-003) has two tools more, `found` and `attend`, and makes each call as its
+//! session, with the registration key, instead of a credential. Its work tools follow the
+//! design's decision 5: a session whose agent takes a changed tool list, Claude Code's or pi's,
+//! lists them only while it attends a team with work rules ([`Tool::ATTENDED_BASE`] otherwise);
+//! a Codex session lists them always ([`Tool::ATTENDED`]), and each call is refused
+//! `work_not_allowed` in a conversation-only team or before it attends one (CHG-002).
 
 use schemars::generate::{SchemaGenerator, SchemaSettings};
 use schemars::{JsonSchema, Schema};
@@ -324,8 +327,9 @@ impl Tool {
     /// The tools every worker lists, whatever its role.
     pub const BASE: [Self; 4] = [Self::Team, Self::Send, Self::Start, Self::Retry];
 
-    /// An attended session's tools, the same on every agent (REQ-006): every worker's tool, and
-    /// `found` and `attend`.
+    /// Every tool of an attended session, the same on every agent (REQ-006): every worker's
+    /// tool, and `found` and `attend`. A Codex session lists them always; a Claude Code or pi
+    /// session while it attends a team with work rules, and [`Tool::ATTENDED_BASE`] otherwise.
     pub const ATTENDED: [Self; 16] = [
         Self::Team,
         Self::Send,
@@ -341,6 +345,17 @@ impl Tool {
         Self::Abandon,
         Self::Reclaim,
         Self::Assignments,
+        Self::Found,
+        Self::Attend,
+    ];
+
+    /// An attended session's tools while it attends no team with work rules, for an agent that
+    /// takes a changed tool list: [`Tool::ATTENDED`] without the work tools.
+    pub const ATTENDED_BASE: [Self; 6] = [
+        Self::Team,
+        Self::Send,
+        Self::Start,
+        Self::Retry,
         Self::Found,
         Self::Attend,
     ];

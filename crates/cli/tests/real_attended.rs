@@ -1,5 +1,6 @@
 //! The journeys with real, interactive sessions of the three agents (FEAT-003/WP-013): AC-002,
-//! AC-004 and AC-005 for Codex and pi, AC-009 and AC-010.
+//! AC-004 and AC-005 for Codex and pi, AC-009 and AC-010; and each session using the work tools
+//! (FEAT-004/WP-014).
 //!
 //! These tests call three model providers, so they run only when all of
 //! `DESCANT_REAL_CLAUDE_TOKEN_FILE`, `DESCANT_REAL_CODEX_HOME` and `DESCANT_REAL_PI_AGENT_DIR`
@@ -876,6 +877,99 @@ fn real_an_attended_pi_session_exchanges_mail_is_interrupted_and_runs_without_de
     ));
     drop(worker);
     with_the_daemon_stopped(&world, Agent::Pi);
+}
+
+/// FEAT-004/WP-014: a session of `agent` uses the work tools as the Human's participant. It
+/// starts attending no team; Codex's lists the work tools already, and its call in a
+/// conversation-only team is refused `work_not_allowed` (CHG-002); Claude Code's and pi's take
+/// them once the session founds `lead-reviewer`, whose lead the Human is (AC-001 as written).
+/// There the session creates a read-only and a writable assignment with its tools; with the
+/// daemon stopped, a work tool answers `daemon_unreachable` (INV-009).
+fn uses_the_work_tools(agent: Agent) {
+    let Some(world) = World::new(&format!(
+        "real_an_attended_{}_session_uses_the_work_tools",
+        agent.name()
+    )) else {
+        return;
+    };
+    let project = world.project();
+    std::fs::write(project.join("a.txt"), "one\n").unwrap();
+    for args in [
+        &["add", "a.txt"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    ] {
+        let git = Command::new("git")
+            .args(args)
+            .current_dir(&project)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(git.success());
+    }
+    let mut session = world.session(agent, &project);
+    if agent == Agent::Codex {
+        found(&world, &mut session, "lead-peer");
+        prompt(
+            &mut session,
+            "Call Descant's create_assignment tool once, with the outcome `Read a.txt.` and the \
+             base HEAD. Tell me in one line what it answered, then reply with the word REFUSED \
+             followed directly by the digit 2.",
+            "REFUSED2",
+        );
+        assert!(
+            world.transcripts().contains("work_not_allowed"),
+            "the call in a conversation-only team was not refused `work_not_allowed`"
+        );
+    }
+    found(&world, &mut session, "lead-reviewer");
+    prompt(
+        &mut session,
+        "Call Descant's create_assignment tool twice, with the base HEAD each time: once with \
+         the outcome `Say what a.txt holds.`, read-only; once with the outcome `Add b.txt.`, \
+         writable, with the scope `.`. Then reply with the word CREATED followed directly by the \
+         digit 6.",
+        "CREATED6",
+    );
+    let listed = world.ok(&project, &["assignment", "list", "--team", "lead-reviewer"]);
+    assert!(
+        listed.contains("(read-only)") && listed.contains("(writable in .)"),
+        "{listed}"
+    );
+    world.ok(&project, &["daemon", "stop"]);
+    prompt(
+        &mut session,
+        "Call Descant's assignments tool once and tell me in one line what it answered, then \
+         reply with the word ANSWERED followed directly by the digit 7.",
+        "ANSWERED7",
+    );
+    assert!(
+        world.transcripts().contains("daemon_unreachable"),
+        "the work tool's answer did not say the daemon is unreachable"
+    );
+}
+
+#[test]
+fn real_an_attended_claude_code_session_uses_the_work_tools() {
+    uses_the_work_tools(Agent::ClaudeCode);
+}
+
+#[test]
+fn real_an_attended_codex_session_uses_the_work_tools() {
+    uses_the_work_tools(Agent::Codex);
+}
+
+#[test]
+fn real_an_attended_pi_session_uses_the_work_tools() {
+    uses_the_work_tools(Agent::Pi);
 }
 
 /// AC-009: mail to the Human left pending by a team founded from the CLI is taken by the

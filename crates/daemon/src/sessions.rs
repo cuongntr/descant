@@ -453,7 +453,7 @@ pub(crate) fn turn_start(
     );
     Ok(TurnStarted {
         batch: Some(batch),
-        card: None,
+        ..TurnStarted::default()
     })
 }
 

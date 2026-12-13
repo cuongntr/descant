@@ -920,6 +920,7 @@ var ATTENDED_TOOLS = {
     }
   }
 };
+var ATTENDED_BASE_TOOLS = ["team", "send", "start", "retry", "found", "attend"];
 
 // src/control.ts
 var ANSWER_TIMEOUT_MS = 3e4;
@@ -1135,6 +1136,9 @@ var CONNECT_WITHIN_MS = 1e3;
 var ANSWER_WITHIN_MS = 1e3;
 var RETRY_MS = 2e3;
 var REOPEN_MS = 1e3;
+var WORK_TOOLS = Object.keys(ATTENDED_TOOLS).filter(
+  (name) => !ATTENDED_BASE_TOOLS.includes(name)
+);
 function answer(value, isError) {
   return {
     content: [{ type: "text", text: JSON.stringify(value) }],
@@ -1246,6 +1250,20 @@ function attended(pi, options) {
     }
     later(next);
   };
+  let listed = false;
+  const listWork = (work, always = false) => {
+    if (work === listed && !always) return;
+    listed = work;
+    const others = pi.getActiveTools().filter((name) => !WORK_TOOLS.includes(name));
+    pi.setActiveTools(work ? [...others, ...WORK_TOOLS] : others);
+  };
+  const refresh = async () => {
+    try {
+      const state = await quick("session.register", {});
+      listWork(state.work === true);
+    } catch {
+    }
+  };
   const stopWaiting = () => {
     stopped = true;
     if (retry !== null) clearTimeout(retry);
@@ -1260,6 +1278,8 @@ function attended(pi, options) {
       label: `Descant ${name}`,
       description: tool.description,
       parameters: tool.parameters,
+      // A work tool is made active while the session attends a team with work rules.
+      ...WORK_TOOLS.includes(name) ? { defaultActive: false } : {},
       async execute(_toolCallId, params, _signal, _onUpdate, toolCtx) {
         ctx ??= toolCtx;
         const given = params ?? {};
@@ -1283,6 +1303,8 @@ function attended(pi, options) {
         } catch (e) {
           const error = e instanceof CallError ? e.toolError : { message: String(e) };
           return answer(error, true);
+        } finally {
+          await refresh();
         }
       }
     });
@@ -1300,10 +1322,12 @@ function attended(pi, options) {
     }
     ctx = startCtx;
     stopped = false;
+    let work = false;
     try {
-      await quick("session.register", {});
+      work = (await quick("session.register", {})).work === true;
     } catch {
     }
+    listWork(work, true);
     void wait();
   });
   pi.on("before_agent_start", async (event) => {
@@ -1324,6 +1348,7 @@ function attended(pi, options) {
     } catch {
       return void 0;
     }
+    listWork(started.work === true);
     const systemPrompt = typeof started.card === "string" && started.card !== "" ? `${event.systemPrompt}
 
 ${started.card}` : void 0;

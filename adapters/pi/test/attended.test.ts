@@ -21,6 +21,7 @@ const skip = !bin && "DESCANT_BIN is not set";
 
 interface Registered {
   name: string;
+  defaultActive?: boolean;
   execute: (
     id: string,
     params: unknown,
@@ -41,21 +42,40 @@ interface Message {
 /** A pi session as the extension sees it: its API, its context, and its runs. */
 class StandIn {
   readonly tools = new Map<string, Registered>();
+  /** The tools declared to the model, as pi's active tool set. */
+  readonly active = new Set<string>();
   readonly handlers = new Map<string, Handler>();
   readonly sent: { message: Message; options: unknown }[] = [];
   readonly id = randomUUID();
   idle = true;
-  readonly ctx = {
-    sessionManager: { getSessionId: () => this.id },
-    // Where a team it founds runs its workers.
-    cwd: dir,
-    isIdle: () => this.idle,
-  };
+  readonly ctx;
   readonly api = {
-    registerTool: (tool: Registered) => this.tools.set(tool.name, tool),
+    registerTool: (tool: Registered) => {
+      this.tools.set(tool.name, tool);
+      if (tool.defaultActive !== false) this.active.add(tool.name);
+    },
+    getActiveTools: () => [...this.active],
+    setActiveTools: (names: string[]) => {
+      this.active.clear();
+      for (const name of names) if (this.tools.has(name)) this.active.add(name);
+    },
     on: (event: string, handler: Handler) => this.handlers.set(event, handler),
     sendMessage: (message: Message, options: unknown) => this.sent.push({ message, options }),
   };
+
+  /** A session in `cwd`, where a team it founds runs its workers. */
+  constructor(cwd: string = dir) {
+    this.ctx = {
+      sessionManager: { getSessionId: () => this.id },
+      cwd,
+      isIdle: () => this.idle,
+    };
+  }
+
+  /** The active tools, sorted. */
+  listed(): string[] {
+    return [...this.active].sort();
+  }
 
   emit(event: string, payload: object): Promise<unknown> {
     return this.handlers.get(event)!({ type: event, ...payload }, this.ctx);
@@ -112,6 +132,22 @@ class StandIn {
   }
 }
 
+/** The tools a session lists while it attends no team with work rules. */
+const BASE = ["attend", "found", "retry", "send", "start", "team"];
+/** The work tools. */
+const WORK = [
+  "abandon",
+  "answer",
+  "ask",
+  "assignments",
+  "create_assignment",
+  "decide",
+  "dispatch",
+  "hand_back",
+  "reclaim",
+  "verify",
+];
+
 let dir = "";
 let state = "";
 let agentDir = "";
@@ -127,8 +163,8 @@ function descant(...args: string[]): string {
 }
 
 /** The stand-in pi session, its extension loaded through the loader setup wrote. */
-async function session(): Promise<StandIn> {
-  const pi = new StandIn();
+async function session(cwd?: string): Promise<StandIn> {
+  const pi = new StandIn(cwd);
   const loader = join(agentDir, "extensions", "descant.js");
   const { default: load } = (await import(`${pathToFileURL(loader).href}?${pi.id}`)) as {
     default: (pi: unknown) => Promise<void>;
@@ -224,6 +260,8 @@ test("with no daemon ever started, the session has the attended tools and `found
       "verify",
     ],
   );
+  // Attending nothing, it lists no work tool (AC-001).
+  assert.deepEqual(pi.listed(), BASE);
   const team = await pi.tool("team", {});
   assert.equal(team["refusal"], "daemon_unreachable", JSON.stringify(team));
   const found = await pi.tool("found", { score: "lead-peer" });
@@ -234,6 +272,8 @@ test("with no daemon ever started, the session has the attended tools and `found
   const described = await pi.tool("team", {});
   assert.equal(described["role"], "lead", JSON.stringify(described));
   assert.equal(described["card"], found["card"]);
+  // A conversation-only team: still none.
+  assert.deepEqual(pi.listed(), BASE);
   await pi.quit();
   peer = descant("start", "peer").split("\n")[0]!.replace(/^participant (\d+),.*$/, "$1");
 });
@@ -414,5 +454,55 @@ test("an attending session's card is in `attend` and is added to each run's syst
   })) as { systemPrompt?: string } | undefined;
   assert.equal(result?.systemPrompt, `pi's own\n\n${String(attended["card"])}`);
   await pi.settle();
+  await pi.quit();
+});
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
+    cwd,
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    encoding: "utf8",
+  }).trim();
+}
+
+// pi takes a changed tool list from its next run (FEAT-004/WP-014, AC-001 as written). Last:
+// it stops the daemon.
+test("the work tools are active only while the session attends a team with work rules", { skip }, async () => {
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "--quiet", "--initial-branch=main");
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  git(repo, "add", "a.txt");
+  git(repo, "commit", "--quiet", "--message=base");
+  const score = join(dir, "work.toml");
+  writeFileSync(
+    score,
+    'descant_score = 1\nfounder = "lead"\n\n[roles.lead]\nmay_message = ["peer"]\nmay_start = ["peer"]\n' +
+      'work = ["create", "dispatch", "answer", "decide"]\n\n[roles.peer]\nmay_message = ["lead"]\nwork = ["write"]\n',
+  );
+  const pi = await session(repo);
+  assert.deepEqual(pi.listed(), BASE);
+  const found = await pi.tool("found", { score, name: "work" });
+  assert.equal(found["isError"], false, JSON.stringify(found));
+  assert.deepEqual(pi.listed(), [...BASE, ...WORK].sort());
+  // A run's start in the team keeps them.
+  await pi.run();
+  assert.deepEqual(pi.listed(), [...BASE, ...WORK].sort());
+  const created = await pi.tool("create_assignment", { outcome: "Read the log.", base: "HEAD" });
+  assert.equal(created["assignment"], 1, JSON.stringify(created));
+
+  await pi.tool("attend", { team: "lead-peer" });
+  assert.deepEqual(pi.listed(), BASE);
+  await pi.run();
+  assert.deepEqual(pi.listed(), BASE);
+
+  await pi.tool("attend", { team: "work" });
+  assert.deepEqual(pi.listed(), [...BASE, ...WORK].sort());
+  // The daemon down: the tools stay, and a work tool says why (INV-009).
+  descant("daemon", "stop");
+  const unreachable = await pi.tool("assignments", {});
+  assert.equal(unreachable["refusal"], "daemon_unreachable", JSON.stringify(unreachable));
+  await pi.run();
+  assert.deepEqual(pi.listed(), [...BASE, ...WORK].sort());
   await pi.quit();
 });

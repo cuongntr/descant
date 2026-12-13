@@ -513,6 +513,10 @@ pub struct SessionState {
     /// The Human's role card in the team it attends (D-015); `None` when it attends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// Whether the team it attends has work rules: an agent that takes a changed tool list
+    /// lists the work tools only while this holds (FEAT-004 design, decision 5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work: bool,
 }
 
 /// The params of `session.turn_start`.
@@ -574,6 +578,10 @@ pub struct TurnStarted {
     /// to each turn's system prompt, as pi's extension does; `None` when it attends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// Whether the team the session attends has work rules, for an agent that lists the work
+    /// tools only while this holds, as pi's extension does (FEAT-004 design, decision 5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work: bool,
 }
 
 /// How the agent says a turn of an attended session ended.

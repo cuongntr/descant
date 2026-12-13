@@ -15,6 +15,11 @@
 //
 // Every call reaches the daemon within a second or finds it absent; the session then goes on as
 // an ordinary one. Only `found` starts the daemon, through the `descant` binary.
+//
+// pi takes a changed tool list from its next run (FEAT-004/WP-001), so the work tools are active
+// only while the session attends a team with work rules (FEAT-004 design, decision 5): they are
+// registered inactive, and made active or not from what the daemon says at the session's start,
+// at each run's start and after each of Descant's tools.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -29,7 +34,7 @@ import type {
   TurnStarted,
   Waited,
 } from "./generated/control.ts";
-import { ATTENDED_TOOLS } from "./generated/control.ts";
+import { ATTENDED_BASE_TOOLS, ATTENDED_TOOLS } from "./generated/control.ts";
 
 /** What the loader gives the extension: the state directory and the `descant` binary. */
 export interface AttendedOptions {
@@ -50,6 +55,11 @@ const RETRY_MS = 2_000;
 const REOPEN_MS = 1_000;
 
 type ToolName = keyof typeof ATTENDED_TOOLS;
+
+/** The work tools: listed only while the session attends a team with work rules. */
+export const WORK_TOOLS: readonly string[] = Object.keys(ATTENDED_TOOLS).filter(
+  (name) => !(ATTENDED_BASE_TOOLS as readonly string[]).includes(name),
+);
 
 /** A run of pi's, the turn the extension reports. */
 interface Run {
@@ -197,6 +207,28 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
     later(next);
   };
 
+  /** Whether the work tools are active now. */
+  let listed = false;
+
+  /** Makes the work tools active while `work`, for pi's next run; the others stay as they are. */
+  const listWork = (work: boolean, always = false) => {
+    if (work === listed && !always) return;
+    listed = work;
+    const others = pi.getActiveTools().filter((name) => !WORK_TOOLS.includes(name));
+    pi.setActiveTools(work ? [...others, ...WORK_TOOLS] : others);
+  };
+
+  /** Learns from the daemon whether the session attends a team with work rules; unchanged when
+   * Descant is absent, so that a work tool then answers `daemon_unreachable` (INV-009). */
+  const refresh = async (): Promise<void> => {
+    try {
+      const state = (await quick("session.register", {})) as SessionState;
+      listWork(state.work === true);
+    } catch {
+      // Descant absent: the tools stay as they are.
+    }
+  };
+
   const stopWaiting = () => {
     stopped = true;
     if (retry !== null) clearTimeout(retry);
@@ -212,6 +244,8 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
       label: `Descant ${name}`,
       description: tool.description,
       parameters: tool.parameters as never,
+      // A work tool is made active while the session attends a team with work rules.
+      ...(WORK_TOOLS.includes(name) ? { defaultActive: false } : {}),
       async execute(_toolCallId, params, _signal, _onUpdate, toolCtx) {
         ctx ??= toolCtx;
         const given = (params ?? {}) as Record<string, unknown>;
@@ -237,6 +271,9 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
         } catch (e) {
           const error = e instanceof CallError ? e.toolError : { message: String(e) };
           return answer(error, true);
+        } finally {
+          // The call may have changed the team the session attends.
+          await refresh();
         }
       },
     });
@@ -255,11 +292,13 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
     }
     ctx = startCtx;
     stopped = false;
+    let work = false;
     try {
-      await quick("session.register", {});
+      work = ((await quick("session.register", {})) as SessionState).work === true;
     } catch {
       // Descant absent: the session goes on as an ordinary one.
     }
+    listWork(work, true);
     void wait();
   });
 
@@ -290,6 +329,7 @@ export function attended(pi: ExtensionAPI, options: AttendedOptions): void {
     } catch {
       return undefined;
     }
+    listWork(started.work === true);
     // The Human's card in the team the session attends, added to this turn's system prompt
     // after pi's own (D-015).
     const systemPrompt =

@@ -815,3 +815,106 @@ fn ac_020_an_attended_session_is_given_the_humans_role_card() {
         .unwrap_or_else(|| panic!("{founded}"));
     assert!(card.contains("in role `lead` of team `other`"), "{card}");
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// AC-001 as CHG-002 amends it for Codex sessions, which list the work tools always: each work
+/// call of a session is refused `work_not_allowed` before it attends any team and in a
+/// conversation-only team, founded here inside a repository, which then has no repository
+/// record, ref, copy, assignment or lease. A session says whether the team it attends has work
+/// rules (`work`), at registration and at each turn's start, for an agent that lists the work
+/// tools only then (FEAT-004/WP-014).
+#[test]
+fn ac_001_a_session_outside_a_team_with_work_rules_is_refused_every_work_call() {
+    let world = World::new();
+    git(
+        &world.project,
+        &["init", "--quiet", "--initial-branch=main"],
+    );
+    std::fs::write(world.project.join("a.txt"), "one\n").unwrap();
+    git(&world.project, &["add", "a.txt"]);
+    git(&world.project, &["commit", "--quiet", "--message=base"]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let (talk, _) = world.found(&mut c, &daemon, "talk");
+    let session = Session::codex("a");
+    let refused_every_work_call = |c: &mut Connection, when: &str| {
+        for (method, args) in [
+            ("create_assignment", json!({"outcome": "x", "base": "HEAD"})),
+            ("dispatch", json!({"assignment": 1, "to": "peer"})),
+            ("assignments", json!({})),
+            ("ask", json!({"assignment": 1, "text": "x"})),
+            ("answer", json!({"assignment": 1, "text": "x"})),
+            ("hand_back", json!({"assignment": 1, "text": "x"})),
+            ("verify", json!({"assignment": 1})),
+            ("decide", json!({"assignment": 1, "decision": "accept"})),
+            ("abandon", json!({"assignment": 1, "reason": "x"})),
+            ("reclaim", json!({"assignment": 1})),
+        ] {
+            let answer = session.call(c, method, args);
+            assert_eq!(
+                refusal(&answer),
+                "work_not_allowed",
+                "{when}: {method}: {answer}"
+            );
+        }
+    };
+    refused_every_work_call(&mut c, "attending nothing");
+    let registered = session.call(&mut c, "session.register", json!({}));
+    assert!(registered["result"].get("work").is_none(), "{registered}");
+
+    let attended = session.attend(&mut c, "talk");
+    assert!(attended["result"].get("work").is_none(), "{attended}");
+    refused_every_work_call(&mut c, "in a conversation-only team");
+    let started = session.call(&mut c, "session.turn_start", json!({"agent_turn": "t1"}));
+    assert!(started["result"].get("work").is_none(), "{started}");
+    session.call(
+        &mut c,
+        "session.turn_end",
+        json!({"agent_turn": "t1", "outcome": "completed"}),
+    );
+
+    // A team with work rules, founded by the session, which then attends it.
+    let slp = descant_score::shipped("slp").unwrap();
+    let founded = session.call(
+        &mut c,
+        "team.found",
+        json!({"score": "slp", "score_text": slp, "prompts": common::shipped_prompts("slp"),
+               "directory": world.project, "name": "work"}),
+    );
+    assert_eq!(founded["result"]["team"], "work", "{founded}");
+    let registered = session.call(&mut c, "session.register", json!({}));
+    assert_eq!(registered["result"]["work"], true, "{registered}");
+    let started = session.call(&mut c, "session.turn_start", json!({"agent_turn": "t2"}));
+    assert_eq!(started["result"]["work"], true, "{started}");
+    let listed = session.call(&mut c, "assignments", json!({}));
+    assert!(listed["result"].is_object(), "{listed}");
+    // Back in the conversation-only team, refused again.
+    let attended = session.attend(&mut c, "talk");
+    assert!(attended["result"].get("work").is_none(), "{attended}");
+    refused_every_work_call(&mut c, "back in the conversation-only team");
+
+    drop(c);
+    drop(daemon);
+    let store = world.store();
+    assert_eq!(store.team_repository(talk).unwrap(), None);
+    assert_eq!(store.assignments(talk, false, 10).unwrap(), Vec::new());
+    assert_eq!(store.holding_leases(talk).unwrap(), Vec::new());
+    assert!(!world.state.copy(talk.get(), 1).parent().unwrap().exists());
+    assert_eq!(git(&world.project, &["for-each-ref", "refs/descant/"]), "");
+}

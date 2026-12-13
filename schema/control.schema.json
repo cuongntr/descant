@@ -3323,6 +3323,10 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "work": {
+          "description": "Whether the team it attends has work rules: an agent that takes a changed tool list\nlists the work tools only while this holds (FEAT-004 design, decision 5).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -3711,6 +3715,10 @@
             "string",
             "null"
           ]
+        },
+        "work": {
+          "description": "Whether the team the session attends has work rules, for an agent that lists the work\ntools only while this holds, as pi's extension does (FEAT-004 design, decision 5).",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -3983,6 +3991,14 @@
   ],
   "description": "One line of the control channel: a request or a response.",
   "title": "Descant control channel",
+  "x-attended-base-tools": [
+    "team",
+    "send",
+    "start",
+    "retry",
+    "found",
+    "attend"
+  ],
   "x-attended-tools": {
     "abandon": {
       "description": "Abandon a created or dispatched assignment in your team in Descant, with a reason: one you created, if your role has the work right `create`, or any, if it has `decide`. Its assignee and dispatcher get a notice; a handed-back one is abandoned with `decide`.",

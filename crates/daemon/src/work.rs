@@ -89,7 +89,7 @@ impl WorkCall<'_> {
 
 /// Appends `refusal` of call `id`, `method`, by `caller` in `team`, to the team's record, then
 /// answers it.
-fn refuse_as(
+pub(crate) fn refuse_as(
     store: &mut Store,
     id: u64,
     team: TeamId,
