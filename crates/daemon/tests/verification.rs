@@ -1052,7 +1052,7 @@ fn closing_a_team_with_work_ends_its_work_in_one_transaction_then_removes_its_co
         &world.project,
         &["for-each-ref", &format!("refs/descant/{team}/")],
     );
-    assert!(!refs.is_empty());
+    assert_ne!(refs, "");
     let pid: u32 = std::fs::read_to_string(&orphan)
         .unwrap()
         .trim()

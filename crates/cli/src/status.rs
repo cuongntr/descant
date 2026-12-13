@@ -184,6 +184,8 @@ mod tests {
     use super::*;
 
     #[test]
+    // One status whole, item by item: it reads best in one piece.
+    #[allow(clippy::too_many_lines)]
     fn a_team_shows_each_participant_mail_waiting_item_and_refusal() {
         let team = TeamStatus {
             name: "council".into(),

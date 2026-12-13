@@ -35,14 +35,14 @@ pub(crate) fn status(teams: Vec<TeamFacts>, heard: &HashMap<ParticipantId, u64>)
                     refusals: Vec::new(),
                     waiting: Vec::new(),
                 },
-                Some(view) => open_team(
-                    team.name,
-                    team.score,
-                    &view,
-                    team.session,
-                    team.work.as_ref(),
-                    heard,
-                ),
+                Some(view) => {
+                    let mut status = open_team(team.name, team.score, &view, team.session, heard);
+                    // Its work after its mail and workers.
+                    if let Some(work) = &team.work {
+                        status.waiting.extend(work_entries(work));
+                    }
+                    status
+                }
             })
             .collect(),
     }
@@ -53,7 +53,6 @@ fn open_team(
     score: String,
     view: &TeamView,
     session: Option<Attending>,
-    work: Option<&WorkFacts>,
     heard: &HashMap<ParticipantId, u64>,
 ) -> TeamStatus {
     let open_turn = |worker: ParticipantId| -> Option<TurnId> {
@@ -140,35 +139,6 @@ fn open_team(
         // Every team is founded with the Human in it.
         None => Vec::new(),
     };
-    // Its work after its mail and workers: each assignment with the lease it holds, and each
-    // lease with its assignment (FEAT-004 design, "The waiting view").
-    let mut entries: Vec<WaitingEntry> = waiting.iter().map(waiting_entry).collect();
-    if let Some(work) = work {
-        for item in waiting::work(&work.assignments, &work.leases) {
-            let mut entry = waiting_entry(&item);
-            match item.subject {
-                Subject::Assignment(a) => {
-                    entry.lease = work
-                        .leases
-                        .iter()
-                        .find(|l| l.assignment == a)
-                        .map(|l| l.id.get());
-                }
-                Subject::Lease(lease) => {
-                    entry.assignment = work
-                        .leases
-                        .iter()
-                        .find(|l| l.id == lease)
-                        .map(|l| l.assignment.get());
-                }
-                Subject::Mail(_) | Subject::Worker(_) => {}
-            }
-            if let Party::Roles(right) = item.party {
-                entry.roles = work.roles.get(&right).cloned().unwrap_or_default();
-            }
-            entries.push(entry);
-        }
-    }
     TeamStatus {
         name,
         score,
@@ -185,7 +155,7 @@ fn open_team(
                 at: r.at,
             })
             .collect(),
-        waiting: entries,
+        waiting: waiting.iter().map(waiting_entry).collect(),
     }
 }
 
@@ -227,6 +197,38 @@ pub(crate) fn mail_page(team: String, page: &descant_store::MailPage) -> MailPag
             .collect(),
         older: page.older,
     }
+}
+
+/// The waiting items of a team's work, after its mail and workers: each assignment with the
+/// lease it holds, and each lease with its assignment (FEAT-004 design, "The waiting view").
+fn work_entries(work: &WorkFacts) -> Vec<WaitingEntry> {
+    waiting::work(&work.assignments, &work.leases)
+        .iter()
+        .map(|item| {
+            let mut entry = waiting_entry(item);
+            match item.subject {
+                Subject::Assignment(a) => {
+                    entry.lease = work
+                        .leases
+                        .iter()
+                        .find(|l| l.assignment == a)
+                        .map(|l| l.id.get());
+                }
+                Subject::Lease(lease) => {
+                    entry.assignment = work
+                        .leases
+                        .iter()
+                        .find(|l| l.id == lease)
+                        .map(|l| l.assignment.get());
+                }
+                Subject::Mail(_) | Subject::Worker(_) => {}
+            }
+            if let Party::Roles(right) = item.party {
+                entry.roles = work.roles.get(&right).cloned().unwrap_or_default();
+            }
+            entry
+        })
+        .collect()
 }
 
 /// The entry of `item`: what waits, why, and who must act; the roles a right names are added
