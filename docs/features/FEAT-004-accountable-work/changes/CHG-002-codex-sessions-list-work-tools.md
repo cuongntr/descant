@@ -1,6 +1,6 @@
 ---
 type: change
-status: draft
+status: active
 owner: Repository owner
 summary: Codex does not take a changed tool list, so its attended sessions list the work tools always, amending AC-001 for them (decision 5 (a)).
 feature: FEAT-004
@@ -60,5 +60,5 @@ Q-104:
 
 ## Approval
 
-- Approved by:
-- Decision:
+- Approved by: the repository owner, on 2026-12-13, as recommended, both decisions
+- Decision: approved

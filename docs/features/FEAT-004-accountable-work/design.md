@@ -55,7 +55,9 @@ register](../../decisions.md), and decision 5 is (a).
    sessions (recommended, and chosen: the Human coordinates from the session they work in); or
    (b) its sessions get no work tools, and the Human coordinates through the CLI. When the spike
    answers no for an agent, a change file in this feature's `changes/` records AC-001's
-   amendment for that agent's sessions. Either way the exit's
+   amendment for that agent's sessions: Codex's, in
+   [CHG-002](changes/CHG-002-codex-sessions-list-work-tools.md); Claude Code's and pi's sessions
+   take a changed tool list (WP-001). Either way the exit's
    journeys pass: under `lead-reviewer` the Human's lead acts through the session or the CLI.
 6. **D-015, role cards** (CHG-001): a participant's role card is added to its coding agent's own
    instructions, never replacing them; attended sessions get it in Descant's tool results and,

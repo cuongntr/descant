@@ -188,7 +188,7 @@ decisions (Phase 3); `sandbox` (Phase 4).
 
 ### WP-014 — Work tools in attended sessions
 
-- outcome: the Human's attended sessions of the three agents use the work tools as the Human's participant, each agent's sessions listing them as WP-001's note and the design's decision 5 settle; the package starts only once every agent's answer is recorded and any change file WP-001 wrote is approved by the owner
+- outcome: the Human's attended sessions of the three agents use the work tools as the Human's participant, each agent's sessions listing them as WP-001's note and the design's decision 5 settle; Claude Code and pi take a changed tool list, Codex does not (CHG-002, approved; the package first repeats Codex's attended check, and if Codex then re-lists its tools, CHG-002 is withdrawn)
 - acceptance: for an agent whose sessions take a changed tool list, a session lists the work tools only while it attends a team with work rules (AC-001 as written); for one whose sessions do not, a session lists them always and each call in a conversation-only team is refused `work_not_allowed` (AC-001 as its change file amends it); a session coordinates a read-only and a writable assignment through its tools; with the daemon down a work tool answers `daemon_unreachable` (INV-009)
 - reads: design.md#tools-and-commands, design.md#decisions, ../../architecture/overview.md#attended-sessions
 - depends: WP-001, WP-009

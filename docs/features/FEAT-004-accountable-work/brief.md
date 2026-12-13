@@ -122,7 +122,7 @@ Each check that involves an agent runs on the three coding agents.
 
 | ID | Proves | Check |
 |---|---|---|
-| AC-001 | REQ-009, G-008 | A score with work rules is checked like any score, each problem with its line, and a stall-rule key is a finding naming Phase 3; a score without work rules exposes no assignment tool to any role, and running it creates no repository, working copy, assignment or lease state. |
+| AC-001 | REQ-009, G-008 | A score with work rules is checked like any score, each problem with its line, and a stall-rule key is a finding naming Phase 3; a score without work rules exposes no assignment tool to any role, and running it creates no repository, working copy, assignment or lease state. A Codex attended session lists the work tools always and each call in a conversation-only team, or before it attends one, is refused `work_not_allowed` ([CHG-002](changes/CHG-002-codex-sessions-list-work-tools.md)). |
 | AC-002 | REQ-015 | Every transition attempted by a role the score does not name for it is refused with a stable reason code and appears in the team record; an assignment's history lists every transition with its actor and time. |
 | AC-003 | REQ-016 | With a crash injected at each step of dispatch, handback and decision, after a restart either the transition and its mail both exist or neither does; the coordinator's handback mail is acknowledged only by a completed turn. |
 | AC-004 | REQ-017 | A handback from a dirty working copy, from a base Descant did not record, or naming a commit that does not descend from the base is refused with a code; the recorded changed paths equal Git's own comparison of base and candidate. |
