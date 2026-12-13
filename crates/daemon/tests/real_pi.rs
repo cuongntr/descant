@@ -833,3 +833,48 @@ fn a_real_pi_worker_whose_provider_cannot_be_reached_is_held_and_the_human_alert
     let alert = common::held_alert(&mut c, &human.credential, worker, TURN_WAIT);
     assert!(alert.contains("ECONNREFUSED"), "{alert}");
 }
+
+/// FEAT-004/WP-013 for pi: a writer runs in its copy with pi's usual tools and Descant's, as
+/// any pi worker of its role does; given a writable assignment, it writes a file there,
+/// commits it in its copy without asking, and hands it back; the candidate is fetched into the
+/// team's repository, whose working tree and branch do not change, and the Human accepts it.
+/// Its role allows every prompt: at `refuse`, Descant's extension asks before each `bash`,
+/// `edit` and `write` call and the daemon answers no, so a refusing pi writer cannot commit
+/// (FEAT-004 design, "A writer's launch", says pi's writer launch is as now).
+#[test]
+fn a_real_pi_writer_commits_in_its_copy_and_hands_back() {
+    let Some(real) = Real::new("a_real_pi_writer_commits_in_its_copy_and_hands_back") else {
+        return;
+    };
+    let root = real.dir.path().canonicalize().unwrap();
+    let (project, base) = common::work_project(&root);
+    plan_roles(&real.state, &[("writer", &format!("pi:{MODEL}"))]);
+    let path = format!(
+        "{}:{}",
+        real.wrapper.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut env = vec![
+        ("PATH", path.as_str()),
+        ("PI_CODING_AGENT_DIR", real.agent_dir.to_str().unwrap()),
+        ("DESCANT_TEST_DESCANT", real.descant.as_str()),
+    ];
+    env.extend(common::WRITER_GIT_ENV);
+    let daemon = Daemon::start_real(&real.state, &env);
+    let (team, writer) = common::real_writer_journey(
+        &real.state,
+        &daemon,
+        (&project, &base),
+        &common::writer_score("permissions = \"allow\"\n"),
+        "hand_back",
+        &real.told,
+        WRITER_WAIT,
+    );
+    let tree = real.state.copy(team, writer).join("tree");
+    assert!(tree.join("src/hello.txt").is_file());
+    drop(daemon);
+    assert_eq!(real.marks(), Vec::<String>::new(), "sentinels that ran");
+}
+
+/// How long a real writer may take to hand back: its turn, and a wait for a model at capacity.
+const WRITER_WAIT: Duration = Duration::from_secs(600);

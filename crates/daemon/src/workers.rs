@@ -689,20 +689,22 @@ impl Workers {
         Ok(())
     }
 
-    /// The working tree of `worker`'s copy, made from `repository` at its first start and
-    /// recorded; kept across its restarts.
+    /// The working tree and the Git directory of `worker`'s copy, made from `repository` at its
+    /// first start and recorded; kept across its restarts.
     async fn writers_copy(
         &self,
         worker: &Worker,
         repository: &Repository,
-    ) -> Result<String, String> {
+    ) -> Result<(String, String), String> {
         let (id, team) = (worker.id, worker.team);
         let copy = self.copies.of(team, id);
-        let tree = copy
-            .tree()
-            .to_str()
-            .ok_or("the copy's path is not UTF-8, which Descant does not record")?
-            .to_owned();
+        let utf8 = |path: &std::path::Path| {
+            path.to_str()
+                .map(str::to_owned)
+                .ok_or("the copy's path is not UTF-8, which Descant does not record")
+        };
+        let tree = utf8(copy.tree())?;
+        let git_dir = utf8(copy.git_dir())?;
         let copies = Arc::clone(&self.copies);
         let repository = repository.clone();
         tokio::task::spawn_blocking(move || copies.make(id, &repository, &copy))
@@ -715,7 +717,7 @@ impl Workers {
             .await
             .ok_or("the daemon is stopping")?
             .map_err(|e| e.to_string())?;
-        Ok(tree)
+        Ok((tree, git_dir))
     }
 
     /// Kills what is left of an earlier run of the worker, checks the agent's version, gives
@@ -742,9 +744,12 @@ impl Workers {
         // The program is the file whose version was just asked for.
         let descant = self.descant.as_deref().map_err(Clone::clone)?;
         let paths = ToolPaths::new(&self.state, descant, &path, &card_file, &plan.tools)?;
-        let directory = match &plan.writes {
-            Some(repository) => self.writers_copy(worker, repository).await?,
-            None => worker.directory.clone(),
+        let (directory, git_dir) = match &plan.writes {
+            Some(repository) => {
+                let (tree, git_dir) = self.writers_copy(worker, repository).await?;
+                (tree, Some(git_dir))
+            }
+            None => (worker.directory.clone(), None),
         };
         let Spoken {
             args,
@@ -758,7 +763,7 @@ impl Workers {
             paths,
             &directory,
             &plan.card,
-            plan.writes.is_some(),
+            git_dir.as_deref(),
         )?;
         // Written for every agent, read by Claude Code's and pi's launch; Codex gets it on its
         // input. Private, as the credential is: the score's prompts may be the team's own.
@@ -829,7 +834,8 @@ struct Spoken {
     first: Option<String>,
 }
 
-/// How a worker of `agent` starts, and how the daemon speaks with it.
+/// How a worker of `agent` starts, and how the daemon speaks with it. `git_dir` is the Git
+/// directory of a writer's copy, whose working tree is `directory`; `None` for a reader.
 fn speak(
     agent: Agent,
     model: Option<&str>,
@@ -837,8 +843,9 @@ fn speak(
     paths: ToolPaths,
     directory: &str,
     card: &str,
-    writes: bool,
+    git_dir: Option<&str>,
 ) -> Result<Spoken, String> {
+    let writes = git_dir.is_some();
     let card_file = Some(paths.card_file.as_str());
     Ok(match agent {
         // A writer commits in its copy without asking (FEAT-004 design, "A writer's launch").
@@ -863,7 +870,13 @@ fn speak(
         Agent::Codex => {
             let servers = codex_servers(std::path::Path::new(directory))?;
             let args = codex::launch(&paths.tools(), &servers).args;
-            let (session, first) = Session::new(directory, model, permissions, Some(card));
+            // A writer commits in its copy without asking (FEAT-004 design, "A writer's launch").
+            let (session, first) = match git_dir {
+                Some(git_dir) => {
+                    Session::new_writer(directory, git_dir, model, permissions, Some(card))
+                }
+                None => Session::new(directory, model, permissions, Some(card)),
+            };
             Spoken {
                 args,
                 env: Vec::new(),
@@ -1692,6 +1705,63 @@ mod tests {
             stop(std::io::Error::other(sweep_error(0, &[9]))),
             Left::Unchecked(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use descant_agents::Agent;
+    use descant_domain::score::Permissions;
+
+    use super::{ToolPaths, speak};
+
+    fn paths() -> ToolPaths {
+        ToolPaths {
+            program: "/state/bin/descant".into(),
+            credential_file: "/state/workers/2.credential".into(),
+            state_dir: "/state".into(),
+            card_file: "/state/workers/2.card".into(),
+            pi_extension: "/state/pi/descant-pi.js".into(),
+            tools: "team,send,hand_back".into(),
+        }
+    }
+
+    /// FEAT-004/WP-013: a pi writer runs in its copy with pi's usual tools and Descant's, as
+    /// any pi worker of its role's permission behaviour does (FEAT-004 design, "A writer's
+    /// launch").
+    #[test]
+    fn a_pi_writer_is_launched_as_any_pi_worker() {
+        for permissions in [Permissions::Refuse, Permissions::Allow] {
+            let tree = "/state/copies/1/2/tree";
+            let writer = speak(
+                Agent::Pi,
+                Some("p/m"),
+                permissions,
+                paths(),
+                tree,
+                "card",
+                Some("/state/copies/1/2/git"),
+            )
+            .unwrap();
+            let reader = speak(
+                Agent::Pi,
+                Some("p/m"),
+                permissions,
+                paths(),
+                tree,
+                "card",
+                None,
+            )
+            .unwrap();
+            assert_eq!(writer.args, reader.args);
+            assert_eq!(writer.env, reader.env);
+            assert!(
+                writer
+                    .args
+                    .windows(2)
+                    .any(|w| w == ["--tools", "read,bash,edit,write,team,send,hand_back"])
+            );
+        }
     }
 }
 

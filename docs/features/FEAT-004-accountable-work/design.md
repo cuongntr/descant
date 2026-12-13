@@ -666,6 +666,12 @@ participant.
 | `permissions = "refuse"` (default) | `--permission-mode acceptEdits`, with `Bash(git add:*)`, `Bash(git commit:*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)` allowed; other prompts refused as now | sandbox `workspace-write` with the copy's Git directory as its one writable root, approval `never` | as now (pi has no permission system) |
 | `permissions = "allow"` | as now | as now | as now |
 
+A Codex writer's thread names each setting of that sandbox in `thread/start`'s `config`
+(`sandbox_workspace_write`: the Git directory as `writable_roots`, `network_access`,
+`exclude_slash_tmp` and `exclude_tmpdir_env_var`), so no network and neither `/tmp` nor
+`$TMPDIR` is writable, as for a reader, and none of the Human's configuration widens it; the
+thread starts only when `thread/start`'s answer reports that sandbox exactly.
+
 ## Contracts
 
 | Contract | Change | Consumers | Compatible because | Proved by |

@@ -876,3 +876,56 @@ fn a_real_codex_worker_whose_provider_is_overloaded_is_held_and_the_human_alerte
     drop(daemon);
     real.humans_config_unchanged();
 }
+
+/// FEAT-004/WP-013 for Codex: a writer, its role refusing permissions, runs in its copy's
+/// working tree in the `workspace-write` sandbox with the copy's Git directory as its one
+/// writable root; given a writable assignment, it writes a file there, commits it in its copy
+/// without asking, and hands it back; the candidate is fetched into the team's repository,
+/// whose working tree and branch do not change, and the Human accepts it.
+#[test]
+fn a_real_codex_writer_commits_in_its_copy_and_hands_back() {
+    let Some(real) = Real::new("a_real_codex_writer_commits_in_its_copy_and_hands_back") else {
+        return;
+    };
+    let root = real.dir.path().canonicalize().unwrap();
+    let (project, base) = common::work_project(&root);
+    plan_roles(&real.state, &[("writer", &format!("codex:{MODEL}"))]);
+    let log = root.join("codex.jsonl");
+    let wrapper = common::logging_agent(&root, "codex", &log);
+    let path = format!("{}:{}", wrapper.display(), std::env::var("PATH").unwrap());
+    let mut env = vec![
+        ("CODEX_HOME", real.home.to_str().unwrap()),
+        ("DESCANT_TEST_DESCANT", real.descant.as_str()),
+        ("PATH", path.as_str()),
+    ];
+    env.extend(common::WRITER_GIT_ENV);
+    let daemon = Daemon::start_real(&real.state, &env);
+    let (team, writer) = common::real_writer_journey(
+        &real.state,
+        &daemon,
+        (&project, &base),
+        &common::writer_score(""),
+        "hand_back (of the descant MCP server)",
+        &log,
+        WRITER_WAIT,
+    );
+    // The thread ran in the sandbox the writer asked for.
+    let thread = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|m| m["id"] == 2 && m["result"]["sandbox"].is_object())
+        .unwrap_or_else(|| panic!("no answer to thread/start in {}", log.display()));
+    let git_dir = real.state.copy(team, writer).join("git");
+    assert_eq!(
+        thread["result"]["sandbox"],
+        json!({"type": "workspaceWrite", "writableRoots": [git_dir], "networkAccess": false,
+            "excludeSlashTmp": true, "excludeTmpdirEnvVar": true}),
+        "{thread}"
+    );
+    drop(daemon);
+    real.humans_config_unchanged();
+}
+
+/// How long a real writer may take to hand back: its turn, and a wait for a model at capacity.
+const WRITER_WAIT: Duration = Duration::from_secs(600);

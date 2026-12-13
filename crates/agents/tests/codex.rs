@@ -397,6 +397,118 @@ fn the_session_asks_in_order_with_the_roles_permission_behaviour() {
     assert_eq!(thread_start["params"]["model"], "gpt-6-luna");
 }
 
+/// The `thread/start` a session writes once `initialize` is answered, and the session.
+fn thread_start(mut session: Session) -> (Session, Value) {
+    let line = transcript("completed").lines().next().unwrap().to_owned();
+    let replies = session.read(&line).replies;
+    let thread_start = serde_json::from_str(&replies[1]).unwrap();
+    (session, thread_start)
+}
+
+/// The sandbox a writer refusing prompts runs in, as `thread/start`'s answer reports it.
+fn writers_sandbox(git_dir: &str) -> Value {
+    json!({"type": "workspaceWrite", "writableRoots": [git_dir], "networkAccess": false,
+        "excludeSlashTmp": true, "excludeTmpdirEnvVar": true})
+}
+
+const TREE: &str = "/state/copies/1/2/tree";
+const GIT_DIR: &str = "/state/copies/1/2/git";
+
+/// FEAT-004/WP-013, a Codex writer's launch: refusing prompts, its thread runs in its copy's
+/// working tree in the `workspace-write` sandbox with the copy's Git directory as its one
+/// writable root, `/tmp` and `$TMPDIR` not writable, no network, and approval `never`; each
+/// setting named, so the Human's configuration widens none. Nothing else differs from a
+/// reader's thread, and the process's arguments are a reader's. A writer allowing every
+/// prompt is opened as any worker is.
+#[test]
+fn a_codex_writer_runs_in_workspace_write_with_its_copys_git_directory_as_its_one_root() {
+    let card = Some("the card");
+    let (_, writer) = thread_start(
+        Session::new_writer(TREE, GIT_DIR, Some("gpt-6-luna"), Permissions::Refuse, card).0,
+    );
+    assert_eq!(
+        writer,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {
+        "cwd": TREE, "ephemeral": true, "model": "gpt-6-luna",
+        "developerInstructions": "the card",
+        "approvalPolicy": "never", "sandbox": "workspace-write",
+        "config": {"sandbox_workspace_write": {
+            "writable_roots": [GIT_DIR],
+            "network_access": false,
+            "exclude_slash_tmp": true,
+            "exclude_tmpdir_env_var": true,
+        }}}})
+    );
+    // A reader's thread in the same directory differs only in its sandbox and approval.
+    let (_, reader) =
+        thread_start(Session::new(TREE, Some("gpt-6-luna"), Permissions::Refuse, card).0);
+    let mut narrowed = writer.clone();
+    let params = narrowed["params"].as_object_mut().unwrap();
+    params.remove("config");
+    params.insert("approvalPolicy".into(), "untrusted".into());
+    params.insert("sandbox".into(), "read-only".into());
+    assert_eq!(narrowed, reader);
+    // Allowing every prompt: as any worker, with no writable root named.
+    let (_, allowed) = thread_start(
+        Session::new_writer(TREE, GIT_DIR, Some("gpt-6-luna"), Permissions::Allow, card).0,
+    );
+    let (_, worker) =
+        thread_start(Session::new(TREE, Some("gpt-6-luna"), Permissions::Allow, card).0);
+    assert_eq!(allowed, worker);
+}
+
+/// A writer's thread starts only when `thread/start`'s answer reports the sandbox it asked
+/// for, exactly: a wider one, as the Human's configuration could make, or none, and the
+/// session does not start.
+#[test]
+fn a_codex_writer_starts_only_in_the_sandbox_it_asked_for() {
+    let answer = |sandbox: Option<Value>| {
+        let mut result = json!({"thread": {"id": "t1"}, "model": "gpt-6-luna"});
+        if let Some(sandbox) = sandbox {
+            result["sandbox"] = sandbox;
+        }
+        json!({"id": 2, "result": result}).to_string()
+    };
+    let open = || {
+        let (session, _) =
+            thread_start(Session::new_writer(TREE, GIT_DIR, None, Permissions::Refuse, None).0);
+        session
+    };
+    let mut writer = open();
+    let read = writer.read(&answer(Some(writers_sandbox(GIT_DIR))));
+    assert_eq!(writer.thread(), Some("t1"));
+    assert_eq!(read.replies.len(), 2, "the two checks are asked");
+    let mut wider = Vec::new();
+    for (key, value) in [
+        ("networkAccess", json!(true)),
+        ("excludeSlashTmp", json!(false)),
+        ("excludeTmpdirEnvVar", json!(false)),
+        ("writableRoots", json!([GIT_DIR, "/home"])),
+        ("writableRoots", json!(["/state/copies/1"])),
+    ] {
+        let mut sandbox = writers_sandbox(GIT_DIR);
+        sandbox[key] = value;
+        wider.push(Some(sandbox));
+    }
+    wider.push(Some(json!({"type": "dangerFullAccess"})));
+    wider.push(None);
+    for sandbox in wider {
+        let mut writer = open();
+        let read = writer.read(&answer(sandbox.clone()));
+        assert!(
+            matches!(&read.events[..], [Event::NotStarted(why)] if why.contains("sandbox")),
+            "{sandbox:?}: {:?}",
+            read.events
+        );
+        assert_eq!(read.replies, Vec::<String>::new());
+        assert_eq!(writer.can_deliver(), Err(NotReady::Starting));
+    }
+    // A reader's thread is not held to a sandbox in the answer, as before.
+    let (mut reader, _) = thread_start(session(Permissions::Refuse));
+    let read = reader.read(&answer(None));
+    assert_eq!(read.replies.len(), 2);
+}
+
 /// A started session, as the `completed` recording starts it, to forge messages against.
 fn started() -> (Session, String) {
     let mut session = session(Permissions::Refuse);

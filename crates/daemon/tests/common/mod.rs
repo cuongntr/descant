@@ -1453,3 +1453,172 @@ pub fn held_alert(c: &mut Connection, credential: &str, worker: u64, wait: Durat
         std::thread::sleep(Duration::from_millis(250));
     }
 }
+
+/// The writer's commits get an author without the Human's Git configuration: the variables a
+/// real writer's daemon adds to its environment.
+pub const WRITER_GIT_ENV: [(&str, &str); 6] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_AUTHOR_NAME", "writer"),
+    ("GIT_AUTHOR_EMAIL", "writer@example.invalid"),
+    ("GIT_COMMITTER_NAME", "writer"),
+    ("GIT_COMMITTER_EMAIL", "writer@example.invalid"),
+];
+
+/// A score whose lead dispatches to a role `writer` that may write, with `writer_settings` (such
+/// as `permissions = "allow"`) added to the writer's table.
+pub fn writer_score(writer_settings: &str) -> String {
+    format!(
+        "descant_score = 1\nfounder = \"lead\"\n\
+         [roles.lead]\nmay_message = [\"writer\"]\nmay_start = [\"writer\"]\n\
+         work = [\"create\", \"dispatch\", \"answer\", \"decide\"]\n\
+         [roles.writer]\nmay_message = [\"lead\"]\nwork = [\"write\"]\n{writer_settings}"
+    )
+}
+
+/// Runs `git` in `dir` with none of the Human's configuration, and gives its output.
+pub fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// A Git repository at `root/work-project` with one commit, and that commit.
+pub fn work_project(root: &Path) -> (PathBuf, String) {
+    let project = root.join("work-project");
+    std::fs::create_dir(&project).unwrap();
+    git_in(&project, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(project.join("README.md"), "# Work\n").unwrap();
+    git_in(&project, &["add", "README.md"]);
+    git_in(&project, &["commit", "--quiet", "--message=base"]);
+    let base = git_in(&project, &["rev-parse", "HEAD"]);
+    (project, base)
+}
+
+/// FEAT-004's writer journey with a real agent, the daemon of `state` already running as
+/// `daemon`: the Human founds `project` (at `base`) with `score`, starts a `writer`, creates a
+/// writable assignment on `src`, dispatches it and sends its outcome, naming the hand-back tool
+/// as `hand_back` (the agent's name for it); then, within `wait`, the writer has written a
+/// file in its copy, committed it there and handed it back: the candidate has its path, is
+/// fetched into the team's repository, whose branch and working tree are unchanged, and the
+/// Human accepts it. `log` is the agent's output, shown when the journey fails. Gives the
+/// team's id and the writer's.
+pub fn real_writer_journey(
+    state: &StateDir,
+    daemon: &Daemon,
+    (project, base): (&Path, &str),
+    score: &str,
+    hand_back: &str,
+    log: &Path,
+    wait: Duration,
+) -> (u64, u64) {
+    let mut c = daemon.connect();
+    let credential = daemon.human_credential();
+    let call = |c: &mut Connection, method: &str, mut args: Value| {
+        args["credential"] = json!(credential);
+        args["team"] = json!("work");
+        c.call(method, &args)
+    };
+    let answer = c.call(
+        "team.found",
+        &json!({"credential": credential, "score": "work", "score_text": score,
+            "directory": project, "name": "work"}),
+    );
+    assert_eq!(answer["result"]["team"], "work", "{answer}");
+    let started = call(&mut c, "start", json!({"role": "writer"}));
+    let writer = started["result"]["participant"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{started}"));
+    // In neutral words: how to run Git is the dispatch notice's to say.
+    let outcome = format!(
+        "Create the file src/hello.txt containing the single line: hello. Then run \
+         `git add src/hello.txt` and then, as a separate command, \
+         `git commit -m \"Add hello\"`. Then call your tool {hand_back} with assignment 1 and \
+         no text."
+    );
+    let created = call(
+        &mut c,
+        "create_assignment",
+        json!({"outcome": outcome, "base": "HEAD", "writable": true, "scope": ["src"]}),
+    );
+    assert_eq!(created["result"]["assignment"], 1, "{created}");
+    let dispatched = call(&mut c, "dispatch", json!({"assignment": 1, "to": "writer"}));
+    assert!(dispatched["result"]["notice"].is_u64(), "{dispatched}");
+    let body = format!("Assignment 1 asks: {outcome}");
+    let sent = call(
+        &mut c,
+        "send",
+        json!({"to": writer.to_string(), "client_id": "outcome", "body": body}),
+    );
+    assert!(sent["result"]["mail"].is_u64(), "{sent}");
+
+    let deadline = Instant::now() + wait;
+    let shown = loop {
+        let shown = call(&mut c, "assignments", json!({"assignment": 1}));
+        if shown["result"]["assignments"][0]["state"] == "handed_back" || Instant::now() >= deadline
+        {
+            break shown;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let db = descant_store::Store::open(&state.database()).unwrap();
+    let team = db.teams().unwrap()[0].id;
+    let assignment = &shown["result"]["assignments"][0];
+    if assignment["state"] != "handed_back" {
+        let tree = state.copy(team.get(), writer).join("tree");
+        let records: Vec<String> = db
+            .records(team)
+            .unwrap()
+            .into_iter()
+            .map(|r| format!("{:?}: {}", r.kind, r.detail))
+            .collect();
+        panic!(
+            "not handed back: {shown}\nrecords: {records:#?}\ncopy: {} / {}\nagent: {}",
+            git_in(&tree, &["status", "--porcelain"]),
+            git_in(&tree, &["log", "--oneline", "-3"]),
+            std::fs::read_to_string(log).unwrap_or_default(),
+        );
+    }
+    let handed = assignment["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "handed_back")
+        .unwrap_or_else(|| panic!("{shown}"));
+    let details: Value = serde_json::from_str(handed["details"].as_str().unwrap()).unwrap();
+    assert_eq!(details["candidate"], 1, "{details}");
+    assert_eq!(details["paths"], json!(["src/hello.txt"]), "{details}");
+    let commit = details["commit"].as_str().unwrap();
+    // Fetched into the team's repository, whose branch and working tree stay as they were.
+    let team = team.get();
+    assert_eq!(
+        git_in(
+            project,
+            &["rev-parse", &format!("refs/descant/{team}/1/{commit}")]
+        ),
+        commit
+    );
+    assert_eq!(git_in(project, &["rev-parse", &format!("{commit}^")]), base);
+    assert_eq!(git_in(project, &["rev-parse", "HEAD"]), base);
+    assert_eq!(git_in(project, &["status", "--porcelain"]), "");
+    assert!(!project.join("src").exists());
+    // Committed in the copy, on the assignment's branch.
+    let tree = state.copy(team, writer).join("tree");
+    assert_eq!(git_in(&tree, &["rev-parse", "HEAD"]), commit);
+
+    let accepted = call(
+        &mut c,
+        "decide",
+        json!({"assignment": 1, "decision": "accept", "candidate": 1}),
+    );
+    assert_eq!(accepted["result"]["state"], "accepted", "{accepted}");
+    assert_eq!(git_in(project, &["rev-parse", "HEAD"]), base);
+    (team, writer)
+}

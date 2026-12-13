@@ -392,6 +392,9 @@ pub struct Session {
     asked: BTreeMap<u64, Asked>,
     cwd: String,
     thread_params: Value,
+    /// The sandbox the thread's answer must report, for a writer whose role refuses
+    /// permissions.
+    sandbox_expected: Option<Value>,
     thread: Option<String>,
     started: Started,
     /// Both checks answered and reported: a batch may be written.
@@ -425,9 +428,38 @@ impl Session {
         permissions: Permissions,
         card: Option<&str>,
     ) -> (Self, String) {
-        let (approval, sandbox) = match permissions {
-            Permissions::Refuse => ("untrusted", "read-only"),
-            Permissions::Allow => ("never", "danger-full-access"),
+        Self::open(cwd, None, model, permissions, card)
+    }
+
+    /// A session for a worker of a writing role in its copy's working tree `cwd`, whose Git
+    /// directory is `git_dir` (D-011), as [`Session::new`] opens one, but when its role refuses
+    /// permissions: the `workspace-write` sandbox with `git_dir` as its one writable root
+    /// besides `cwd`, `/tmp` and `$TMPDIR` not writable, no network, and the `never` approval
+    /// policy, so it commits in its copy without asking (FEAT-004 design, "A writer's launch").
+    /// The thread's answer must report that sandbox exactly, or the session does not start.
+    /// A role that allows every prompt is opened as [`Session::new`] opens it.
+    #[must_use]
+    pub fn new_writer(
+        cwd: &str,
+        git_dir: &str,
+        model: Option<&str>,
+        permissions: Permissions,
+        card: Option<&str>,
+    ) -> (Self, String) {
+        Self::open(cwd, Some(git_dir), model, permissions, card)
+    }
+
+    fn open(
+        cwd: &str,
+        git_dir: Option<&str>,
+        model: Option<&str>,
+        permissions: Permissions,
+        card: Option<&str>,
+    ) -> (Self, String) {
+        let (approval, sandbox) = match (permissions, git_dir) {
+            (Permissions::Refuse, None) => ("untrusted", "read-only"),
+            (Permissions::Refuse, Some(_)) => ("never", "workspace-write"),
+            (Permissions::Allow, _) => ("never", "danger-full-access"),
         };
         let mut thread_params = json!({
             "cwd": cwd,
@@ -435,6 +467,25 @@ impl Session {
             "approvalPolicy": approval,
             "sandbox": sandbox,
         });
+        let mut sandbox_expected = None;
+        if let (Permissions::Refuse, Some(git_dir)) = (permissions, git_dir) {
+            // Each setting named, so none of the Human's configuration widens it.
+            thread_params["config"] = json!({
+                "sandbox_workspace_write": {
+                    "writable_roots": [git_dir],
+                    "network_access": false,
+                    "exclude_slash_tmp": true,
+                    "exclude_tmpdir_env_var": true,
+                }
+            });
+            sandbox_expected = Some(json!({
+                "type": "workspaceWrite",
+                "writableRoots": [git_dir],
+                "networkAccess": false,
+                "excludeSlashTmp": true,
+                "excludeTmpdirEnvVar": true,
+            }));
+        }
         if let Some(model) = model {
             thread_params["model"] = model.into();
         }
@@ -446,6 +497,7 @@ impl Session {
             asked: BTreeMap::new(),
             cwd: cwd.to_owned(),
             thread_params,
+            sandbox_expected,
             thread: None,
             started: Started::default(),
             ready: false,
@@ -598,6 +650,10 @@ impl Session {
                     self.not_started("thread/start: an answer without a thread id".into(), read);
                     return;
                 };
+                if let Some(why) = self.sandbox_not_asked(result) {
+                    self.not_started(why, read);
+                    return;
+                }
                 self.thread = Some(thread.to_owned());
                 self.started.model = result
                     .get("model")
@@ -679,6 +735,15 @@ impl Session {
             Asked::TurnStart => {}
         }
         self.check_answered(asked, read);
+    }
+
+    /// Why the sandbox `thread/start`'s answer reports is not the one a writer asked for, if it
+    /// is not.
+    fn sandbox_not_asked(&self, result: &Value) -> Option<String> {
+        let expected = self.sandbox_expected.as_ref()?;
+        let given = result.get("sandbox").unwrap_or(&Value::Null);
+        (given != expected)
+            .then(|| format!("thread/start: the sandbox is {given}, not the writer's {expected}"))
     }
 
     /// Once both checks are answered, and nothing failed on the way, the session is started.
