@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use descant_protocol::{MailState, ParticipantState, TeamStatus, View};
+use descant_protocol::{MailKind, MailState, ParticipantState, TeamStatus, View};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -235,12 +235,13 @@ fn mail_lines(team: &TeamStatus, view: &View, ui: &Ui) -> (String, Vec<Line<'sta
                 MailState::Offered => "offered",
                 MailState::Acknowledged => "acknowledged",
             };
-            let mut line = format!(
-                "mail {}: {} -> {}, {state}",
-                m.mail,
-                who(team, m.from),
-                who(team, m.to)
-            );
+            // An alert is Descant's, about the worker that is its sender (CHG-001).
+            let from = if m.kind == Some(MailKind::Alert) {
+                format!("Descant about {}", who(team, m.from))
+            } else {
+                who(team, m.from)
+            };
+            let mut line = format!("mail {}: {from} -> {}, {state}", m.mail, who(team, m.to));
             if let Some(kind) = m.kind {
                 line.push_str(", ");
                 line.push_str(kind.name());

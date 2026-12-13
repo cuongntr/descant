@@ -740,7 +740,7 @@ fn write_transition(tx: &Connection, w: &Write<'_>) -> Result<EventId, StoreErro
             matches!(t.event, Event::Reclaimed { .. }),
         ),
     )?;
-    crash_point("state");
+    crate::crash_point("state");
     let ended = match t.lease {
         LeaseChange::Keep => None,
         LeaseChange::Release => Some("released"),
@@ -752,10 +752,10 @@ fn write_transition(tx: &Connection, w: &Write<'_>) -> Result<EventId, StoreErro
              WHERE assignment = ?1 AND state IN ('preparing', 'live')",
             (id, ended),
         )?;
-        crash_point("lease");
+        crate::crash_point("lease");
     }
     let event = insert_event(tx, a.id, w.actor, &t.event)?;
-    crash_point("event");
+    crate::crash_point("event");
     notices(tx, w, a.id, event)?;
     Ok(event)
 }
@@ -801,7 +801,7 @@ fn effects(tx: &Connection, w: &Write<'_>, a: &Assignment) -> Result<(), StoreEr
                 (id, n, commit.as_str(), reference),
             )?;
             let candidate = tx.last_insert_rowid();
-            crash_point("candidate");
+            crate::crash_point("candidate");
             for path in paths {
                 tx.execute(
                     "INSERT INTO candidate_path (candidate, path, outside, contested)
@@ -916,7 +916,7 @@ fn notices(
                 kind,
                 reply_to,
             ))?;
-            crash_point("notice");
+            crate::crash_point("notice");
         }
     }
     Ok(())
@@ -944,18 +944,6 @@ fn replied_notice(
         })
         .optional()?)
 }
-
-/// Kills the process at a named point of a transaction, for the crash tests (AC-003); only in a
-/// build with the `test-hooks` feature, when `DESCANT_TEST_CRASH_POINT` names the point.
-#[cfg(feature = "test-hooks")]
-fn crash_point(name: &str) {
-    if std::env::var("DESCANT_TEST_CRASH_POINT").is_ok_and(|point| point == name) {
-        std::process::abort();
-    }
-}
-
-#[cfg(not(feature = "test-hooks"))]
-fn crash_point(_name: &str) {}
 
 fn insert_event(
     tx: &Connection,

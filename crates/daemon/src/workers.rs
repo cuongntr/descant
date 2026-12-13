@@ -27,14 +27,14 @@ use descant_agents::pi;
 use descant_agents::{Agent, Delivery, DescantTools};
 use descant_domain::ids::{AgentTurnId, ParticipantId, TeamId, TurnId};
 use descant_domain::score::{Isolation, Permissions};
-use descant_domain::turn::AbandonCause;
+use descant_domain::turn::{AbandonCause, Failure, FailureText};
 use descant_protocol::StateDir;
 use descant_store::{Process, RecordKind, Store, StoreError, Worker};
 use descant_supervisor::{Identity, Recorded, SweepError};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::delivery::{self, Settled};
+use crate::delivery::{self, Settled, Words};
 use crate::writer::Writer;
 use crate::{agent, config, crash_point, credential, state};
 
@@ -177,6 +177,8 @@ impl SubAgents {
 #[derive(Debug)]
 pub(crate) struct Workers {
     writer: Writer,
+    /// The attended sessions, woken when an alert for the Human is written (CHG-001).
+    attended: Arc<crate::sessions::Attended>,
     state: StateDir,
     scope: String,
     lifecycles: Mutex<Lifecycles>,
@@ -411,9 +413,14 @@ fn leader_remains(leader: Identity) -> bool {
 }
 
 impl Workers {
-    pub(crate) fn new(writer: Writer, state: StateDir) -> Arc<Self> {
+    pub(crate) fn new(
+        writer: Writer,
+        state: StateDir,
+        attended: Arc<crate::sessions::Attended>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             writer,
+            attended,
             scope: scope(&state),
             state,
             lifecycles: Mutex::new(Lifecycles::default()),
@@ -549,6 +556,7 @@ impl Workers {
                     heard: hold.heard.clone(),
                     unfinished_in_a_row: 0,
                     offer_after: None,
+                    refused: None,
                 };
                 tokio::spawn(task.run(output, first, received, hold));
                 let _ = requests.send(Request::Deliver);
@@ -878,6 +886,9 @@ struct Task {
     /// When the next batch may be offered, after a turn that ended unfinished: until then
     /// the worker's pending mail waits (FEAT-002/WP-027).
     offer_after: Option<tokio::time::Instant>,
+    /// Why the agent refused to start the open turn, when it said why: the worker's end then
+    /// counts it towards a hold if it was its provider's (CHG-001).
+    refused: Option<Failure>,
 }
 
 /// How long the next batch waits after `in_a_row` turns in a row ended unfinished, counted in
@@ -1051,6 +1062,10 @@ impl Task {
                 None
             }
             Event::Started(started) => self.check_session(&started),
+            Event::ProviderWaiting(words) => {
+                self.provider_waiting(words).await;
+                None
+            }
             Event::Unreadable | Event::Other => None,
         }
     }
@@ -1069,6 +1084,10 @@ impl Task {
                     format!("the agent asked to run tool `{tool}`, which was refused"),
                 )
                 .await;
+                Next::Read
+            }
+            pi::Event::ProviderWaiting(words) => {
+                self.provider_waiting(words).await;
                 Next::Read
             }
             pi::Event::Unreadable | pi::Event::Other => Next::Read,
@@ -1112,10 +1131,15 @@ impl Task {
                 Some(ending) => Next::End(ending),
                 None => Next::Read,
             },
-            codex::Event::NotBound(why) => {
+            codex::Event::NotBound(why, failure) => {
                 let why = format!("worker {}: its turn did not start: {why}", id.get());
                 self.note(RecordKind::Stop, why).await;
+                self.refused = failure;
                 Next::End((AbandonCause::StartFailed, "its turn did not start"))
+            }
+            codex::Event::ProviderWaiting(words) => {
+                self.provider_waiting(words).await;
+                Next::Read
             }
             codex::Event::TurnEnded(end) => self.settle(end).await,
             codex::Event::Refused { request } => {
@@ -1169,12 +1193,21 @@ impl Task {
             Some(Ok(settled @ (Settled::Completed | Settled::Unfinished))) => {
                 crash_point("settle");
                 self.unfinished_in_a_row = match settled {
-                    Settled::Unfinished => self.unfinished_in_a_row.saturating_add(1),
+                    Settled::Unfinished | Settled::Held(_) => {
+                        self.unfinished_in_a_row.saturating_add(1)
+                    }
                     Settled::Completed | Settled::Stray => 0,
                 };
                 let pause = retry_pause(self.unfinished_in_a_row, crate::quiet_second());
                 self.offer_after = (!pause.is_zero()).then(|| tokio::time::Instant::now() + pause);
                 Next::Deliver
+            }
+            Some(Ok(Settled::Held(alerted))) => {
+                crash_point("settle");
+                self.unfinished_in_a_row = self.unfinished_in_a_row.saturating_add(1);
+                self.alerted(&alerted).await;
+                // Held: nothing is offered until a retry, which asks for a delivery.
+                Next::Read
             }
             Some(Ok(Settled::Stray)) => Next::Read,
             Some(Err(e)) => {
@@ -1182,6 +1215,47 @@ impl Task {
                 Next::Read
             }
             None => Next::End(DAEMON_STOPPED),
+        }
+    }
+
+    /// The agent said, inside its open turn, that it is waiting on its provider: one alert per
+    /// turn to whoever must act (FEAT-004 design, "Inside a turn"). Nothing is held.
+    async fn provider_waiting(&mut self, words: FailureText) {
+        let (id, team) = (self.id, self.team);
+        let written = self
+            .workers
+            .writer
+            .run(move |store| {
+                let Some(turn) = store.open_turn_of(id)? else {
+                    return Ok(Vec::new());
+                };
+                let words = Words::Waiting(words.as_str());
+                let alerts = delivery::alerts(store, team, id, turn.id(), &words)?;
+                store.send_alerts(&alerts)?;
+                Ok::<_, StoreError>(alerts.iter().map(|a| a.recipient).collect())
+            })
+            .await;
+        match written {
+            Some(Ok(alerted)) => self.alerted(&alerted).await,
+            Some(Err(e)) => eprintln!("descant daemon: alerting about worker {}: {e}", id.get()),
+            None => {}
+        }
+    }
+
+    /// After alerts were written for `recipients`: a worker among them is offered its mail, and
+    /// an attended session of the Human's that is due is woken.
+    async fn alerted(&self, recipients: &[ParticipantId]) {
+        for &recipient in recipients {
+            self.workers.deliver(recipient);
+        }
+        let attended = Arc::clone(&self.workers.attended);
+        let woken = self
+            .workers
+            .writer
+            .run(move |store| crate::waking::wake_due(store, &attended))
+            .await;
+        if let Some(Err(e)) = woken {
+            eprintln!("descant daemon: waking attended sessions: {e}");
         }
     }
 
@@ -1394,16 +1468,27 @@ impl Task {
                 eprintln!("descant daemon: stopping worker {}: {left:?}", id.get());
             }
         }
+        let refused = self.refused.take();
         let written = self
             .workers
             .writer
             .run(move |store| {
-                delivery::abandon(store, team, id, cause)?;
-                left.record(store, team, id, why)
+                let settled = if cause == AbandonCause::StartFailed {
+                    delivery::refused(store, team, id, refused.as_ref())?
+                } else {
+                    delivery::abandon(store, team, id, cause)?;
+                    Settled::Unfinished
+                };
+                left.record(store, team, id, why)?;
+                Ok::<_, StoreError>(settled)
             })
             .await;
-        if let Some(Err(e)) = written {
-            eprintln!("descant daemon: recording worker {} stopped: {e}", id.get());
+        match written {
+            Some(Ok(Settled::Held(alerted))) => self.alerted(&alerted).await,
+            Some(Err(e)) => {
+                eprintln!("descant daemon: recording worker {} stopped: {e}", id.get());
+            }
+            Some(Ok(_)) | None => {}
         }
         let _ = std::fs::remove_file(self.workers.state.worker_credential(id.get()));
         let _ = std::fs::remove_file(self.workers.state.worker_card(id.get()));

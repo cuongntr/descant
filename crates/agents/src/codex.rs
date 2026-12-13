@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use descant_domain::ids::AgentTurnId;
 use descant_domain::score::Permissions;
-use descant_domain::turn::{Outcome, ReportedEnd};
+use descant_domain::turn::{Failure, FailureText, Outcome, ReportedEnd};
 use serde_json::{Map, Value, json};
 
 use crate::{Delivery, DescantTools, Launch, Standing, batch_text};
@@ -292,6 +292,30 @@ fn as_launched(entry: &Value, tools: &DescantTools<'_>) -> bool {
         .is_some_and(|launched| launched.keys().all(|key| entry.contains_key(key)))
 }
 
+/// The class and words of a Codex error: its `message`, with its `additionalDetails`. The
+/// provider's, by the `codexErrorInfo` WP-001 recorded: `serverOverloaded`, and
+/// `responseStreamDisconnected` (the network, or the provider at capacity). Any other, a token
+/// limit included, is not.
+fn failure_of(error: &Value) -> Failure {
+    let text = |key: &str| error.get(key).and_then(Value::as_str);
+    let words = match (text("message"), text("additionalDetails")) {
+        (Some(message), Some(details)) => format!("{message} ({details})"),
+        (Some(message), None) => message.to_owned(),
+        (None, Some(details)) => details.to_owned(),
+        (None, None) => "an error without a message".to_owned(),
+    };
+    let info = error.get("codexErrorInfo");
+    let provider = info.and_then(Value::as_str) == Some("serverOverloaded")
+        || info
+            .and_then(Value::as_object)
+            .is_some_and(|info| info.contains_key("responseStreamDisconnected"));
+    if provider {
+        Failure::provider(&words)
+    } else {
+        Failure::other(&words)
+    }
+}
+
 /// What one line of the worker's output means to Descant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -304,8 +328,12 @@ pub enum Event {
     /// `turn/start` was answered with the turn's id: the open turn is bound to it.
     Bound(AgentTurnId),
     /// `turn/start` was answered with an error, or without a turn id: nothing is bound, and
-    /// the open turn ends unfinished (design, "Mail lifecycle").
-    NotBound(String),
+    /// the open turn ends unfinished (design, "Mail lifecycle"). With the error's class and
+    /// words when it was an error (FEAT-004/WP-021).
+    NotBound(String, Option<Failure>),
+    /// During the open turn, the agent said it is retrying its provider (an `error`
+    /// notification with `willRetry: true`), in its words (FEAT-004/WP-001).
+    ProviderWaiting(FailureText),
     /// A turn ended, as the agent reported it.
     TurnEnded(ReportedEnd),
     /// The worker asked for something Descant refuses: an approval, or anything else a worker
@@ -505,6 +533,7 @@ impl Session {
             read.events.push(Event::Other);
             return;
         };
+        let failure = message.get("error").map(failure_of);
         let result = match (message.get("result"), message.get("error")) {
             (Some(result), None) => Ok(result),
             (_, Some(error)) => Err(error
@@ -542,7 +571,7 @@ impl Session {
                         self.turn = Turn::None;
                         self.early_ends.clear();
                         read.events
-                            .push(Event::NotBound(format!("`turn/start` got {why}")));
+                            .push(Event::NotBound(format!("`turn/start` got {why}"), failure));
                     }
                 }
             }
@@ -699,6 +728,10 @@ impl Session {
                     Event::Other
                 }
             }
+            "error" if params.and_then(|p| p.get("willRetry")) == Some(&Value::Bool(true)) => {
+                let error = params.and_then(|p| p.get("error")).unwrap_or(&Value::Null);
+                Event::ProviderWaiting(failure_of(error).text)
+            }
             _ => Event::Other,
         }
     }
@@ -723,6 +756,7 @@ impl Session {
             return Event::TurnEnded(ReportedEnd {
                 agent_turn: open,
                 outcome: Outcome::Failed,
+                failure: None,
             });
         };
         let agent_turn = Some(AgentTurnId::new(named));
@@ -733,6 +767,9 @@ impl Session {
             Some("interrupted") => Outcome::Interrupted,
             _ => Outcome::Failed,
         };
+        let failure = (outcome == Outcome::Failed)
+            .then(|| error.filter(|e| !e.is_null()).map(failure_of))
+            .flatten();
         // The turn given to the worker ends with its own completion; another id settles
         // nothing and leaves it open.
         if let (Turn::Bound(open), Some(ended)) = (&self.turn, &agent_turn)
@@ -743,6 +780,7 @@ impl Session {
         Event::TurnEnded(ReportedEnd {
             agent_turn,
             outcome,
+            failure,
         })
     }
 

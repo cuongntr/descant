@@ -126,6 +126,7 @@ fn a_newer_session_takes_the_participant_and_the_older_ones_turn_ends_with_it() 
     let Settlement::Completed(proof) = twin.settle(&ReportedEnd {
         agent_turn: Some(AgentTurnId::new("p1")),
         outcome: Outcome::Completed,
+        failure: None,
     }) else {
         panic!("its own prompt completes it")
     };

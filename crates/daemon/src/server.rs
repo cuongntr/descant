@@ -101,13 +101,14 @@ pub(crate) async fn serve(state: &StateDir, prepared: Prepared) -> Result<Draini
         .map_err(DaemonError::io(format!("protecting {}", socket.display())))?;
 
     let (writer, writer_thread) = Writer::start(store);
-    let workers = Workers::new(writer.clone(), state.clone());
+    let attended = Arc::new(Attended::new(state.attended_key()));
+    let workers = Workers::new(writer.clone(), state.clone(), Arc::clone(&attended));
     let (stop, mut stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
         writer,
         workers: Arc::clone(&workers),
         human,
-        attended: Arc::new(Attended::new(state.attended_key())),
+        attended,
         waiters: Arc::new(Semaphore::new(MAX_WAITERS)),
         stop,
     });

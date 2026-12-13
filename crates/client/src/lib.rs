@@ -13,8 +13,8 @@ use std::time::Duration;
 use descant_protocol::{
     Authenticated, Call, CloseArgs, CloseResult, Credential, DaemonStatus, FoundArgs, FoundResult,
     Health, Hello, HelloResult, Inbox, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION,
-    Refusal, Request, Response, SendArgs, SendResult, StartArgs, StartResult, StateDir, Status,
-    StopArgs, StopResult, Stopping, UnsafeState, View, ViewArgs,
+    Refusal, Request, Response, RetryResult, SendArgs, SendResult, StartArgs, StartResult,
+    StateDir, Status, StopArgs, StopResult, Stopping, UnsafeState, View, ViewArgs,
 };
 use serde::de::DeserializeOwned;
 
@@ -316,6 +316,19 @@ impl Client {
         args: StopArgs,
     ) -> Result<StopResult, ClientError> {
         self.call(Call::Stop(authenticated(credential, args)))
+    }
+
+    /// `retry`: ends a held worker's hold, and offers its mail again (CHG-001).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn retry_worker(
+        &mut self,
+        credential: &Credential,
+        args: StopArgs,
+    ) -> Result<RetryResult, ClientError> {
+        self.call(Call::Retry(authenticated(credential, args)))
     }
 
     /// `send`.

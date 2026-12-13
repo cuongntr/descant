@@ -59,6 +59,8 @@ fn members() -> Vec<Member> {
         role: name("lead"),
         kind: ParticipantKind::Human,
         started_by: None,
+        held: false,
+        retries: 0,
     }];
     for id in WRITERS {
         all.push(Member {
@@ -66,6 +68,8 @@ fn members() -> Vec<Member> {
             role: name("peer"),
             kind: ParticipantKind::Worker,
             started_by: Some(ParticipantId::new(LEAD)),
+            held: false,
+            retries: 0,
         });
     }
     all

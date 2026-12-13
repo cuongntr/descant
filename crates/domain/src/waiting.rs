@@ -48,6 +48,9 @@ pub struct WorkerFacts {
     pub pending: Vec<MailId>,
     /// The mail offered in its open turn, oldest first.
     pub offered: Vec<MailId>,
+    /// Its retries since its last completed turn, when it is held after failed turns
+    /// (CHG-001).
+    pub held: Option<u32>,
 }
 
 /// The session attending a team, as waking sees it.
@@ -174,6 +177,14 @@ pub enum Reason {
     Dispatching,
     /// A live lease whose holder is a stopped worker: it can be reclaimed.
     LeaseHolderStopped,
+    /// A worker held after failed turns of its provider (CHG-001): `retry` offers its mail
+    /// again.
+    Held {
+        /// Its retries since its last completed turn.
+        retries: u32,
+    },
+    /// A mail for a worker held after failed turns.
+    RecipientHeld,
 }
 
 /// Why a session with mail pending for the Human was not woken.
@@ -203,7 +214,7 @@ pub struct WaitingItem {
 pub fn waiting(facts: &Facts) -> Vec<WaitingItem> {
     let mut items = Vec::new();
     for worker in &facts.workers {
-        items.extend(worker_items(worker, facts.human));
+        items.extend(worker_items(worker, facts));
     }
     let human = Party::Participant(facts.human);
     let pending = match &facts.session {
@@ -317,52 +328,33 @@ struct Decided {
 }
 
 /// A worker's own item, if it holds something up, then one item for each of its mails.
-fn worker_items(worker: &WorkerFacts, human: ParticipantId) -> Vec<WaitingItem> {
+fn worker_items(worker: &WorkerFacts, facts: &Facts) -> Vec<WaitingItem> {
+    let human = facts.human;
     // Whoever may stop it or start it again: its starter, and always the Human.
     let starter = Party::Participant(worker.started_by.unwrap_or(human));
     let itself = Party::Participant(worker.id);
-    let why = || {
-        worker
-            .stopped_why
-            .clone()
-            .unwrap_or_else(|| "no reason was recorded".to_owned())
-    };
-    let decided = match worker.run {
-        Run::Running {
-            open_turn: Some(turn),
-            quiet_secs,
-        } => Decided {
-            own: Some(if quiet_secs >= SILENT_AFTER_SECS {
-                (Reason::Silent { turn, quiet_secs }, starter)
-            } else {
-                (Reason::Working(turn), itself)
-            }),
-            pending: (Reason::QueuedBehind(turn), itself),
-            open_turn: Some(turn),
-        },
-        Run::Running {
-            open_turn: None, ..
-        } => Decided {
-            own: None,
-            pending: (Reason::ToBeOffered, Party::Descant),
-            open_turn: None,
-        },
-        Run::Stopped => Decided {
-            own: (!worker.pending.is_empty()).then(|| {
-                let reason = Reason::Stopped {
-                    why: why(),
-                    pending: worker.pending.len(),
-                };
-                (reason, starter)
-            }),
-            pending: (Reason::RecipientStopped, starter),
-            open_turn: None,
-        },
-        Run::Unconfirmed => Decided {
-            own: Some((Reason::Unconfirmed { why: why() }, starter)),
-            pending: (Reason::RecipientStopped, starter),
-            open_turn: None,
-        },
+    let decided = match (worker.held, worker.run) {
+        // Held at a turn's end, so with no open turn: nothing is offered to it until a retry,
+        // which its starter makes, or the Human when the starter is a worker that does not run
+        // (CHG-001).
+        (
+            Some(retries),
+            Run::Running {
+                open_turn: None, ..
+            }
+            | Run::Stopped,
+        ) => {
+            let acting = match worker.started_by {
+                Some(by) if by != human && !runs(facts, by) => Party::Participant(human),
+                _ => starter,
+            };
+            Decided {
+                own: Some((Reason::Held { retries }, acting)),
+                pending: (Reason::RecipientHeld, acting),
+                open_turn: None,
+            }
+        }
+        (_, run) => decide_run(worker, run, starter, itself),
     };
     let Decided {
         own,
@@ -401,12 +393,70 @@ fn worker_items(worker: &WorkerFacts, human: ParticipantId) -> Vec<WaitingItem> 
     items
 }
 
+/// What a worker's run decides when it is not held (or, held, has an open turn or an
+/// unconfirmed stop, which come first).
+fn decide_run(worker: &WorkerFacts, run: Run, starter: Party, itself: Party) -> Decided {
+    let why = || {
+        worker
+            .stopped_why
+            .clone()
+            .unwrap_or_else(|| "no reason was recorded".to_owned())
+    };
+    match run {
+        Run::Running {
+            open_turn: Some(turn),
+            quiet_secs,
+        } => Decided {
+            own: Some(if quiet_secs >= SILENT_AFTER_SECS {
+                (Reason::Silent { turn, quiet_secs }, starter)
+            } else {
+                (Reason::Working(turn), itself)
+            }),
+            pending: (Reason::QueuedBehind(turn), itself),
+            open_turn: Some(turn),
+        },
+        Run::Running {
+            open_turn: None, ..
+        } => Decided {
+            own: None,
+            pending: (Reason::ToBeOffered, Party::Descant),
+            open_turn: None,
+        },
+        Run::Stopped => Decided {
+            own: (!worker.pending.is_empty()).then(|| {
+                let reason = Reason::Stopped {
+                    why: why(),
+                    pending: worker.pending.len(),
+                };
+                (reason, starter)
+            }),
+            pending: (Reason::RecipientStopped, starter),
+            open_turn: None,
+        },
+        Run::Unconfirmed => Decided {
+            own: Some((Reason::Unconfirmed { why: why() }, starter)),
+            pending: (Reason::RecipientStopped, starter),
+            open_turn: None,
+        },
+    }
+}
+
+/// Whether the worker `id` of the team runs.
+fn runs(facts: &Facts, id: ParticipantId) -> bool {
+    facts
+        .workers
+        .iter()
+        .any(|w| w.id == id && matches!(w.run, Run::Running { .. }))
+}
+
 impl Reason {
     /// The reason's stable name, for scripts.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnreadByHuman => "unread",
+            Self::Held { .. } => "held",
+            Self::RecipientHeld => "recipient_held",
             Self::ToBeOffered => "to_be_offered",
             Self::QueuedBehind(_) => "queued",
             Self::RecipientStopped => "recipient_stopped",
@@ -437,6 +487,15 @@ impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnreadByHuman => f.write_str("unread; `descant inbox` shows it"),
+            Self::Held { retries } => write!(
+                f,
+                "held after failed turns of its provider, retried {retries} time{} since its \
+                 last completed turn; `descant retry` offers its mail again",
+                if *retries == 1 { "" } else { "s" }
+            ),
+            Self::RecipientHeld => {
+                f.write_str("its recipient is held after failed turns; a retry offers it")
+            }
             Self::ToBeOffered => f.write_str("to be offered to its recipient"),
             Self::QueuedBehind(turn) => {
                 write!(f, "queued behind its recipient's turn {}", turn.get())
@@ -514,6 +573,7 @@ mod tests {
             stopped_why: Some("the process exited".into()),
             pending: Vec::new(),
             offered: Vec::new(),
+            held: None,
         }
     }
 
@@ -619,6 +679,36 @@ mod tests {
         );
     }
 
+    /// CHG-001: a held worker waits on its starter, or on the Human when the starter is a
+    /// worker that does not run; its mail waits on the same, offered to no one, running or not.
+    #[test]
+    fn a_held_worker_and_its_mail_wait_on_whoever_may_retry_it() {
+        let p = |id: u64| Party::Participant(ParticipantId::new(id));
+        let mut starter = worker(5, running(None, 0));
+        let mut held = worker(2, running(None, 0));
+        held.started_by = Some(ParticipantId::new(5));
+        held.held = Some(1);
+        held.pending = vec![MailId::new(20)];
+        let view = waiting(&facts(vec![held.clone(), starter.clone()]));
+        assert_eq!(view[0].subject, Subject::Worker(ParticipantId::new(2)));
+        assert_eq!(view[0].reason, Reason::Held { retries: 1 });
+        assert_eq!(view[0].party, p(5));
+        assert_eq!(view[1].reason, Reason::RecipientHeld);
+        assert_eq!(view[1].party, p(5));
+
+        starter.run = Run::Stopped;
+        held.run = Run::Stopped;
+        let view = waiting(&facts(vec![held.clone(), starter]));
+        assert_eq!(view[0].reason, Reason::Held { retries: 1 });
+        assert_eq!(view[0].party, p(1));
+        assert_eq!(view[1].party, p(1));
+
+        // Started by the Human: the Human.
+        held.started_by = None;
+        let view = waiting(&facts(vec![held]));
+        assert_eq!(view[0].party, p(1));
+    }
+
     #[test]
     fn every_reason_has_words_and_a_code() {
         let turn = TurnId::new(1);
@@ -644,6 +734,8 @@ mod tests {
             Reason::NotWoken(NotWoken::NoWaiter),
             Reason::NotWoken(NotWoken::WakesSpent),
             Reason::NotWoken(NotWoken::Unknown),
+            Reason::Held { retries: 1 },
+            Reason::RecipientHeld,
         ] {
             assert_ne!(reason.to_string(), "");
             assert_ne!(reason.code(), "");

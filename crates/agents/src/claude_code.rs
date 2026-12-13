@@ -11,7 +11,7 @@
 
 use descant_domain::ids::AgentTurnId;
 use descant_domain::score::Permissions;
-use descant_domain::turn::{Outcome, ReportedEnd};
+use descant_domain::turn::{Failure, FailureText, Outcome, ReportedEnd};
 use serde_json::{Value, json};
 
 use crate::{Delivery, Launch, Standing, batch_text};
@@ -187,6 +187,9 @@ pub enum Event {
     /// A turn ended, as the agent reported it. A `result` without a `result_index` names no
     /// turn: it settles none that is bound, and is never a completion.
     TurnEnded(ReportedEnd),
+    /// During the open turn, the agent said it is retrying its provider (`system`/`api_retry`),
+    /// in its words (FEAT-004/WP-001).
+    ProviderWaiting(FailureText),
     /// The agent was refused a tool that would have prompted (`system`/`permission_denied`).
     /// Only the tool's name is kept: its input is the agent's text, which the team record
     /// does not take.
@@ -225,10 +228,28 @@ pub fn read_line(line: &str) -> Event {
                 Outcome::Completed if agent_turn.is_none() => Outcome::Failed,
                 outcome => outcome,
             };
+            let failure = (outcome == Outcome::Failed).then(|| failure_of(&event));
             Event::TurnEnded(ReportedEnd {
                 agent_turn,
                 outcome,
+                failure,
             })
+        }
+        (Some("system"), Some("api_retry")) => {
+            let status = event
+                .get("error_status")
+                .and_then(Value::as_u64)
+                .map_or_else(|| "no status".to_owned(), |s| format!("status {s}"));
+            let words = format!(
+                "{} ({status}), attempt {} of {}",
+                text("error").unwrap_or("an error"),
+                event.get("attempt").and_then(Value::as_u64).unwrap_or(0),
+                event
+                    .get("max_retries")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
+            Event::ProviderWaiting(FailureText::new(&words))
         }
         (Some("system"), Some("init")) => Event::Started(Started {
             version: text("claude_code_version").map(str::to_owned),
@@ -241,6 +262,26 @@ pub fn read_line(line: &str) -> Event {
             tool: text("tool_name").unwrap_or("an unnamed tool").to_owned(),
         },
         _ => Event::Other,
+    }
+}
+
+/// The class and words of a failed `result`: its `result` text, the provider's when its
+/// `terminal_reason` is `api_error` with no status (unreachable) or a status of 500 and above
+/// (529 overloaded), as WP-001 recorded. Any other, a token limit or a 4xx included, is not.
+fn failure_of(event: &serde_json::Map<String, Value>) -> Failure {
+    let words = event
+        .get("result")
+        .and_then(Value::as_str)
+        .or_else(|| event.get("subtype").and_then(Value::as_str))
+        .unwrap_or("a failed result");
+    let api_error = event.get("terminal_reason").and_then(Value::as_str) == Some("api_error");
+    let status = event.get("api_error_status");
+    let provider =
+        api_error && status.is_none_or(|s| s.is_null() || s.as_u64().is_some_and(|s| s >= 500));
+    if provider {
+        Failure::provider(words)
+    } else {
+        Failure::other(words)
     }
 }
 

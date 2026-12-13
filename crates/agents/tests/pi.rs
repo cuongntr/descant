@@ -11,7 +11,7 @@ use descant_agents::{Delivery, Standing};
 use descant_domain::ids::{MailId, ParticipantId, TurnId};
 use descant_domain::mail::{Body, Label};
 use descant_domain::score::{Permissions, RoleName};
-use descant_domain::turn::{OpenTurn, Outcome, Settlement, UnfinishedReason};
+use descant_domain::turn::{FailureClass, OpenTurn, Outcome, Settlement, UnfinishedReason};
 use serde_json::{Value, json};
 
 const PATHS: Paths<'static> = Paths {
@@ -66,6 +66,10 @@ struct Replay {
     replies: Vec<Value>,
     written: Vec<Value>,
     others: usize,
+    /// The words of each in-turn wait on the provider.
+    waiting: Vec<String>,
+    /// Each reported end's failure class.
+    failures: Vec<Option<FailureClass>>,
 }
 
 /// Replays `records` as the per-worker task does: a batch is given first and again after each
@@ -96,6 +100,7 @@ fn replay(records: &str, batches: u64) -> Replay {
         );
         match read.event {
             Event::TurnEnded(end) => {
+                seen.failures.push(end.failure.as_ref().map(|f| f.class));
                 let Some(turn) = open.take() else {
                     seen.settled.push(Settled::Stray);
                     continue;
@@ -118,6 +123,7 @@ fn replay(records: &str, batches: u64) -> Replay {
                 seen.settled.push(Settled::NotStarted);
             }
             Event::Refused { tool } => seen.refused.push(tool),
+            Event::ProviderWaiting(words) => seen.waiting.push(words.as_str().to_owned()),
             Event::Unreadable => panic!("unreadable: {line}"),
             Event::Other => seen.others += 1,
         }
@@ -191,6 +197,35 @@ fn an_interrupted_run_is_interrupted_whenever_it_was_aborted() {
 fn a_run_the_provider_failed_did_not_complete() {
     let seen = replay(&transcript("failed"), 1);
     assert_eq!(seen.settled, [FAILED]);
+    // Recorded without its words: not known to be the provider's.
+    assert_eq!(seen.failures, [Some(FailureClass::Other)]);
+}
+
+/// FEAT-004/WP-021 on WP-001's recordings, the provider overloaded (503) and unreachable: pi
+/// retries three times, each reported, then settles the run failed, the provider's.
+#[test]
+fn a_run_the_provider_failed_is_the_providers_and_its_retries_are_reported() {
+    for (name, words) in [
+        ("provider-overloaded", "503: "),
+        ("provider-unreachable", "ECONNREFUSED"),
+    ] {
+        let seen = replay(&transcript(name), 1);
+        assert_eq!(
+            seen.settled,
+            [Settled::Unfinished(UnfinishedReason::ProviderFailed)],
+            "{name}"
+        );
+        assert_eq!(seen.failures, [Some(FailureClass::Provider)], "{name}");
+        assert_eq!(seen.waiting.len(), 3, "{name}: {:?}", seen.waiting);
+        assert!(seen.waiting.iter().all(|w| w.contains(words)), "{name}");
+    }
+    // A token limit is not the provider's.
+    let limited = transcript("provider-overloaded")
+        .replace("503: ", "context_length_exceeded: ")
+        .replace("overloaded", "too long");
+    let seen = replay(&limited, 1);
+    assert_eq!(seen.settled, [FAILED]);
+    assert_eq!(seen.failures, [Some(FailureClass::Other)]);
 }
 
 /// A run completes only when its last assistant message stopped with `stop` and it was not
@@ -254,6 +289,7 @@ fn a_settle_with_no_turn_open_settles_nothing() {
         Event::TurnEnded(descant_domain::turn::ReportedEnd {
             agent_turn: Some(id),
             outcome: Outcome::Failed,
+            failure: None,
         })
     );
 }

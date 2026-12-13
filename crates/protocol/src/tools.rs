@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     AttendArgs, Authenticated, Call, Credential, FoundArgs, MailKind, MailText, ReadScore, Refusal,
-    SendArgs, SessionCaller, StartArgs, TeamArgs,
+    SendArgs, SessionCaller, StartArgs, StopArgs, TeamArgs,
 };
 
 /// What Descant's MCP server tells an agent at `initialize`: Descant's own text, the same for
@@ -59,6 +59,14 @@ pub struct SendParams {
 pub struct StartParams {
     /// The role to start a new worker for.
     pub role: String,
+}
+
+/// The params of the `retry` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetryParams {
+    /// The held worker's participant id, as Descant's alert about it names it.
+    pub participant: u64,
 }
 
 /// The params of the `found` tool.
@@ -128,6 +136,8 @@ pub enum Tool {
     Send,
     /// `start`.
     Start,
+    /// `retry`.
+    Retry,
     /// `found`, of an attended session only.
     Found,
     /// `attend`, of an attended session only.
@@ -136,13 +146,14 @@ pub enum Tool {
 
 impl Tool {
     /// A worker's tools, in the design's order.
-    pub const WORKER: [Self; 3] = [Self::Team, Self::Send, Self::Start];
+    pub const WORKER: [Self; 4] = [Self::Team, Self::Send, Self::Start, Self::Retry];
 
     /// An attended session's tools, the same on every agent (REQ-006).
-    pub const ATTENDED: [Self; 5] = [
+    pub const ATTENDED: [Self; 6] = [
         Self::Team,
         Self::Send,
         Self::Start,
+        Self::Retry,
         Self::Found,
         Self::Attend,
     ];
@@ -155,6 +166,7 @@ impl Tool {
             Self::Team => "team",
             Self::Send => "send",
             Self::Start => "start",
+            Self::Retry => "retry",
             Self::Found => "found",
             Self::Attend => "attend",
         }
@@ -184,6 +196,12 @@ impl Tool {
                 "Start a new worker in your team in Descant for a role the team's score lets you \
                  start. Answers with its participant id, which you can send mail to."
             }
+            Self::Retry => {
+                "Retry a worker you started that Descant holds after two failed turns of its \
+                 model provider, as Descant's alert about it says: its mail is offered to it \
+                 again. Retry once the provider may answer again; after three retries without a \
+                 completed turn only the Human may retry it."
+            }
             Self::Found => {
                 "Found a team in Descant from a score, a shipped score's name such as \
                  `lead-peer` or a score file's absolute path, in this session's working \
@@ -205,6 +223,7 @@ impl Tool {
             Self::Team => "team.describe",
             Self::Send => "send",
             Self::Start => "start",
+            Self::Retry => "retry",
             Self::Found => "team.found",
             Self::Attend => "team.attend",
         }
@@ -230,6 +249,7 @@ impl Tool {
             Self::Team => generator.root_schema_for::<TeamParams>(),
             Self::Send => generator.root_schema_for::<SendParams>(),
             Self::Start => generator.root_schema_for::<StartParams>(),
+            Self::Retry => generator.root_schema_for::<RetryParams>(),
             Self::Found => generator.root_schema_for::<FoundParams>(),
             Self::Attend => generator.root_schema_for::<AttendParams>(),
         }
@@ -274,6 +294,13 @@ impl Tool {
                     // A tool's start runs what the Human's configuration sets.
                     agent: None,
                     model: None,
+                }))
+            }
+            Self::Retry => {
+                let params: RetryParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Retry(by.authenticated(StopArgs {
+                    team: None,
+                    participant: params.participant,
                 }))
             }
             Self::Attend => {
@@ -322,6 +349,7 @@ pub(crate) fn document(generator: &mut SchemaGenerator, set: &[Tool]) -> Value {
             Tool::Team => generator.subschema_for::<TeamParams>(),
             Tool::Send => generator.subschema_for::<SendParams>(),
             Tool::Start => generator.subschema_for::<StartParams>(),
+            Tool::Retry => generator.subschema_for::<RetryParams>(),
             Tool::Found => generator.subschema_for::<FoundParams>(),
             Tool::Attend => generator.subschema_for::<AttendParams>(),
         };

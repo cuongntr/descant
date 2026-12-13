@@ -610,11 +610,13 @@ fn a_real_codex_worker_is_given_descants_tools_and_refused_with_the_clis_codes()
         &mut c,
         worker,
         "1",
-        "You have tools from the MCP server named descant. Make exactly these three tool \
-         calls, one after another, even if one fails: first `team`, with no arguments; second \
-         `send`, with to = allower, body = PING, client_id = ping-1; third `start`, with role = \
-         allower. Do not skip the first. Only after all three calls, reply with the single \
-         word: done.",
+        &format!(
+            "You have tools from the MCP server named descant. Make exactly these four tool \
+             calls, one after another, even if one fails: first `team`, with no arguments; \
+             second `send`, with to = allower, body = PING, client_id = ping-1; third `start`, \
+             with role = allower; fourth `retry`, with participant = {worker}. Do not skip the \
+             first. Only after all four calls, reply with the single word: done."
+        ),
     );
     assert_eq!(real.wait_acknowledged(mail).get(), worker);
 
@@ -665,6 +667,8 @@ fn a_real_codex_worker_is_given_descants_tools_and_refused_with_the_clis_codes()
     for (tool, code) in [
         (Tool::Send, Refusal::RouteNotAllowed),
         (Tool::Start, Refusal::StartNotAllowed),
+        // A worker did not start itself, so it may not retry itself.
+        (Tool::Retry, Refusal::StartNotAllowed),
     ] {
         let given = answer(tool);
         let expected = format!(r#"\"refusal\":\"{}\""#, code.code());
@@ -839,4 +843,36 @@ fn a_real_codex_worker_follows_its_role_card() {
         real.humans_config_unchanged();
         run
     });
+}
+
+/// AC-023 for Codex: a worker whose model provider is overloaded is held at its second failed
+/// turn, and the Human that started it gets Descant's alert with Codex's words. WP-001 found
+/// that Codex does not end a turn whose provider cannot be reached, so its check is of an
+/// overloaded one. It spends no quota: the provider is a stand-in of this test's own.
+#[test]
+fn a_real_codex_worker_whose_provider_is_overloaded_is_held_and_the_human_alerted() {
+    let Some(real) = Real::new("a_real_codex_worker_whose_provider_is_overloaded") else {
+        return;
+    };
+    let port = common::overloaded_provider(false);
+    let config = std::fs::read_to_string(real.home.join("config.toml")).unwrap();
+    let config = format!(
+        "model_provider = \"stand-in\"\n{config}\n[model_providers.stand-in]\n\
+         name = \"stand-in\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\n\
+         wire_api = \"responses\"\nrequest_max_retries = 1\nstream_max_retries = 1\n"
+    );
+    std::fs::write(real.home.join("config.toml"), config).unwrap();
+    let daemon = real.daemon(&real.descant, None);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, &real.project);
+    let worker = human.start(&mut c, "refuser");
+    human.send(&mut c, worker, "1", "Reply with the single word: OK");
+    let alert = common::held_alert(&mut c, &human.credential, worker, TURN_WAIT);
+    assert!(
+        alert.contains("\"agent_error\":\"Selected model is at capacity"),
+        "{alert}"
+    );
+    drop(c);
+    drop(daemon);
+    real.humans_config_unchanged();
 }

@@ -632,10 +632,13 @@ fn a_real_pi_worker_is_refused_with_the_clis_codes() {
         &mut c,
         worker,
         "1",
-        "Make exactly these three tool calls, one after another, even if one fails: first \
-         `team`, with no arguments; second `send`, with to = allower, body = PING, client_id = \
-         ping-1; third `start`, with role = allower. Do not skip the first. Only after all three \
-         calls, reply with the single word: done.",
+        &format!(
+            "Make exactly these four tool calls, one after another, even if one fails: first \
+             `team`, with no arguments; second `send`, with to = allower, body = PING, \
+             client_id = ping-1; third `start`, with role = allower; fourth `retry`, with \
+             participant = {worker}. Do not skip the first. Only after all four calls, reply \
+             with the single word: done."
+        ),
     );
     assert_eq!(real.wait_acknowledged(mail).get(), worker);
 
@@ -672,6 +675,8 @@ fn a_real_pi_worker_is_refused_with_the_clis_codes() {
     for (tool, code) in [
         (Tool::Send, Refusal::RouteNotAllowed),
         (Tool::Start, Refusal::StartNotAllowed),
+        // A worker did not start itself, so it may not retry itself.
+        (Tool::Retry, Refusal::StartNotAllowed),
     ] {
         let (_, ended) = call(tool);
         let expected = format!(r#"\"refusal\":\"{}\""#, code.code());
@@ -796,4 +801,26 @@ fn a_real_pi_worker_follows_its_role_card() {
         assert!(sent["result"]["mail"].is_u64(), "{sent}");
         common::card_run(&mut c, &credential, worker, TURN_WAIT, &real.told)
     });
+}
+
+/// AC-023 for pi: a worker whose model provider cannot be reached is held at its second failed
+/// run, after pi's own retries, and the Human that started it gets Descant's alert with pi's
+/// words. It spends no quota: the model is a provider of this test's own, at a closed port.
+#[test]
+fn a_real_pi_worker_whose_provider_cannot_be_reached_is_held_and_the_human_alerted() {
+    let Some(real) = Real::new("a_real_pi_worker_whose_provider_cannot_be_reached") else {
+        return;
+    };
+    let models = json!({"providers": {"stand-in": {
+        "baseUrl": format!("http://127.0.0.1:{}/v1", common::closed_port()),
+        "api": "openai-completions", "apiKey": "x", "models": [{"id": "m"}]}}});
+    std::fs::write(real.agent_dir.join("models.json"), models.to_string()).unwrap();
+    let daemon = real.daemon(None);
+    plan_roles(&real.state, &[("refuser", "pi:stand-in/m")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, &real.project);
+    let worker = human.start(&mut c, "refuser");
+    human.send(&mut c, worker, "1", "Reply with the single word: OK");
+    let alert = common::held_alert(&mut c, &human.credential, worker, TURN_WAIT);
+    assert!(alert.contains("ECONNREFUSED"), "{alert}");
 }

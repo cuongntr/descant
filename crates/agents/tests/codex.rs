@@ -11,7 +11,9 @@ use descant_agents::{Delivery, DescantTools, Standing};
 use descant_domain::ids::{AgentTurnId, MailId, ParticipantId, TurnId};
 use descant_domain::mail::{Body, Label};
 use descant_domain::score::{Permissions, RoleName};
-use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, Settlement, UnfinishedReason};
+use descant_domain::turn::{
+    AbandonCause, Failure, FailureClass, OpenTurn, Outcome, Settlement, UnfinishedReason,
+};
 use serde_json::{Value, json};
 
 /// The paths the recordings were made with, as `record.py` replaced them.
@@ -75,6 +77,10 @@ struct Replay {
     replies: Vec<Value>,
     written: Vec<Value>,
     others: usize,
+    /// Each reported end's failure, in order.
+    failures: Vec<Option<Failure>>,
+    /// The words of each in-turn wait on the provider.
+    waiting: Vec<String>,
 }
 
 /// Gives the session its next batch, if `batches` are not all given yet.
@@ -112,8 +118,13 @@ fn replay(messages: &str, permissions: Permissions, batches: u64) -> Replay {
                 Event::Bound(id) => {
                     open = Some(OpenTurn::restore(TurnId::new(given), worker, Some(id)));
                 }
-                Event::NotBound(_) => seen.settled.push(Settled::NotBound),
+                Event::NotBound(_, failure) => {
+                    seen.failures.push(failure);
+                    seen.settled.push(Settled::NotBound);
+                }
+                Event::ProviderWaiting(words) => seen.waiting.push(words.as_str().to_owned()),
                 Event::TurnEnded(end) => {
+                    seen.failures.push(end.failure.clone());
                     let Some(turn) = open.take() else {
                         seen.settled.push(Settled::Stray);
                         continue;
@@ -174,6 +185,47 @@ fn a_failed_turn_ends_unfinished_and_the_next_batch_may_be_given() {
     let seen = replay(&forged, Permissions::Refuse, 2);
     assert_eq!(seen.settled, [FAILED]);
     assert_eq!(seen.written.len(), 2);
+    // An error with no `codexErrorInfo`, a usage limit here, is not the provider's.
+    let failure = seen.failures[0].clone().unwrap();
+    assert_eq!(failure.class, FailureClass::Other);
+    assert_eq!(failure.text.as_str(), "usage limit");
+}
+
+/// FEAT-004/WP-021 on WP-001's recordings: the provider at capacity fails the turn, which is
+/// the provider's, in Codex's words; Codex's wait for it inside a turn is reported once per
+/// `error` it sends, and the turn then completes.
+#[test]
+fn a_turn_the_provider_failed_is_the_providers_and_its_wait_is_reported() {
+    let seen = replay(&transcript("provider-overloaded"), Permissions::Refuse, 1);
+    assert_eq!(
+        seen.settled,
+        [Settled::Unfinished(UnfinishedReason::ProviderFailed)]
+    );
+    let failure = seen.failures[0].clone().unwrap();
+    assert_eq!(failure.class, FailureClass::Provider);
+    assert!(
+        failure.text.as_str().contains("at capacity"),
+        "{:?}",
+        failure.text.as_str()
+    );
+    assert_eq!(seen.waiting, Vec::<String>::new());
+    // Its `Debug` keeps the agent's words out of any log.
+    assert!(!format!("{failure:?}").contains("capacity"));
+
+    let seen = replay(&transcript("provider-waiting"), Permissions::Refuse, 1);
+    assert_eq!(seen.settled, [Settled::Completed]);
+    assert_eq!(seen.failures, [None]);
+    assert_eq!(seen.waiting.len(), 1, "{:?}", seen.waiting);
+    assert!(
+        seen.waiting[0].contains("Reconnecting... 2/5"),
+        "{:?}",
+        seen.waiting
+    );
+    assert!(
+        seen.waiting[0].contains("at capacity"),
+        "{:?}",
+        seen.waiting
+    );
 }
 
 #[test]
@@ -263,7 +315,11 @@ fn a_turn_start_the_worker_refuses_binds_nothing() {
     let not_bound: Vec<&String> = events
         .iter()
         .filter_map(|e| match e {
-            Event::NotBound(why) => Some(why),
+            Event::NotBound(why, failure) => {
+                // Codex's answer names no class: a refused start of its own, not its provider's.
+                assert_eq!(failure.as_ref().map(|f| f.class), Some(FailureClass::Other));
+                Some(why)
+            }
             _ => None,
         })
         .collect();
@@ -573,7 +629,7 @@ fn a_turn_id_given_twice_binds_nothing_the_second_time() {
     let again = json!({"id": 6, "result": {"turn": {"id": "t", "status": "inProgress"}}});
     let events = session.read(&again.to_string()).events;
     assert!(
-        matches!(&events[..], [Event::NotBound(why)] if why.contains("earlier turn")),
+        matches!(&events[..], [Event::NotBound(why, _)] if why.contains("earlier turn")),
         "{events:?}"
     );
 }
@@ -593,7 +649,7 @@ fn a_turn_start_answer_without_a_turn_id_binds_nothing() {
         deliver(&mut session).unwrap();
         let events = session.read(&answer.to_string()).events;
         assert!(
-            matches!(events[..], [Event::NotBound(_)]),
+            matches!(events[..], [Event::NotBound(_, _)]),
             "{answer}: {events:?}"
         );
         assert!(deliver(&mut session).is_ok(), "{answer}");

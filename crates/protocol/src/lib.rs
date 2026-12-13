@@ -103,6 +103,11 @@ pub enum Call {
     /// [`StopResult`].
     #[serde(rename = "stop")]
     Stop(Authenticated<StopArgs>),
+    /// Ends the hold of a worker held after failed turns of its provider, and offers its batch
+    /// again, marked redelivered: the Human, or the participant that started it until its third
+    /// retry without a completed turn (CHG-001). Answered with [`RetryResult`].
+    #[serde(rename = "retry")]
+    Retry(Authenticated<StopArgs>),
     /// The caller's team: its role, and whom it may message or start. Any participant.
     /// Answered with [`TeamDescription`].
     #[serde(rename = "team.describe")]
@@ -163,6 +168,7 @@ impl Call {
             Self::Send(_) => "send",
             Self::Start(_) => "start",
             Self::Stop(_) => "stop",
+            Self::Retry(_) => "retry",
             Self::TeamDescribe(_) => "team.describe",
             Self::Inbox(_) => "inbox",
             Self::SessionRegister(_) => "session.register",
@@ -219,6 +225,12 @@ impl Call {
                     participant: call.args.participant,
                 },
             },
+            Self::Retry(call) => Action::Team {
+                team: call.args.team.as_deref(),
+                action: TeamAction::Retry {
+                    participant: call.args.participant,
+                },
+            },
             Self::TeamDescribe(call) => Action::Team {
                 team: call.args.team.as_deref(),
                 action: TeamAction::Describe,
@@ -245,7 +257,7 @@ impl Call {
             Self::TeamFound(call) => call.caller(),
             Self::Send(call) => call.caller(),
             Self::Start(call) => call.caller(),
-            Self::Stop(call) => call.caller(),
+            Self::Stop(call) | Self::Retry(call) => call.caller(),
             Self::TeamDescribe(call) => call.caller(),
             Self::TeamAttend(call) => call.caller(),
             Self::SessionTurnStart(call) => call.caller(),
@@ -837,13 +849,13 @@ pub struct StartArgs {
     pub model: Option<String>,
 }
 
-/// The params of `stop`.
+/// The params of `stop` and `retry`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StopArgs {
     /// The team, by name; may be left out when the caller is in exactly one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
-    /// The worker to stop.
+    /// The worker to stop or retry.
     pub participant: u64,
 }
 
@@ -930,6 +942,16 @@ pub struct InboxMail {
 /// The result of `stop`: the worker's process has ended, and its open turn with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StopResult {}
+
+/// The result of `retry`: the worker's retries since its last completed turn, this one
+/// included. Its batch is offered again when it runs, else at its next start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RetryResult {
+    /// The worker retried.
+    pub participant: u64,
+    /// Its retries since its last completed turn.
+    pub retries: u32,
+}
 
 /// The result of `team.found`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1158,11 +1180,16 @@ pub enum Refusal {
     KindReserved,
     /// The mail named is not one the caller sent or received in the team.
     UnknownMail,
+    /// The worker named for a retry is not held.
+    NotHeld,
+    /// The worker was retried three times without a completed turn: only the Human may retry
+    /// it again.
+    RetriesExhausted,
 }
 
 impl Refusal {
     /// Every refusal, in the order of the design's list.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::DaemonUnreachable,
         Self::VersionMismatch,
         Self::NotRegistered,
@@ -1176,6 +1203,8 @@ impl Refusal {
         Self::ClientIdReused,
         Self::KindReserved,
         Self::UnknownMail,
+        Self::NotHeld,
+        Self::RetriesExhausted,
     ];
 
     /// The code as it appears on the wire.
@@ -1195,6 +1224,8 @@ impl Refusal {
             Self::ClientIdReused => "client_id_reused",
             Self::KindReserved => "kind_reserved",
             Self::UnknownMail => "unknown_mail",
+            Self::NotHeld => "not_held",
+            Self::RetriesExhausted => "retries_exhausted",
         }
     }
 }
@@ -1218,6 +1249,8 @@ impl From<&authorize::Refusal> for Refusal {
             R::ClientIdReused { .. } => Self::ClientIdReused,
             R::KindReserved { .. } => Self::KindReserved,
             R::UnknownMail(_) => Self::UnknownMail,
+            R::NotHeld(_) => Self::NotHeld,
+            R::RetriesExhausted { .. } => Self::RetriesExhausted,
         }
     }
 }

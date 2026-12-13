@@ -425,7 +425,7 @@
           "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
         },
         "participant": {
-          "description": "The worker to stop.",
+          "description": "The worker to stop or retry.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1347,6 +1347,16 @@
           "const": "unknown_mail",
           "description": "The mail named is not one the caller sent or received in the team.",
           "type": "string"
+        },
+        {
+          "const": "not_held",
+          "description": "The worker named for a retry is not held.",
+          "type": "string"
+        },
+        {
+          "const": "retries_exhausted",
+          "description": "The worker was retried three times without a completed turn: only the Human may retry\nit again.",
+          "type": "string"
         }
       ]
     },
@@ -1556,6 +1566,23 @@
           "properties": {
             "method": {
               "const": "stop",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_StopArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ends the hold of a worker held after failed turns of its provider, and offers its batch\nagain, marked redelivered: the Human, or the participant that started it until its third\nretry without a completed turn (CHG-001). Answered with [`RetryResult`].",
+          "properties": {
+            "method": {
+              "const": "retry",
               "type": "string"
             },
             "params": {
@@ -1783,6 +1810,44 @@
       },
       "required": [
         "jsonrpc"
+      ],
+      "type": "object"
+    },
+    "RetryParams": {
+      "additionalProperties": false,
+      "description": "The params of the `retry` tool.",
+      "properties": {
+        "participant": {
+          "description": "The held worker's participant id, as Descant's alert about it names it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "participant"
+      ],
+      "type": "object"
+    },
+    "RetryResult": {
+      "description": "The result of `retry`: the worker's retries since its last completed turn, this one\nincluded. Its batch is offered again when it runs, else at its next start.",
+      "properties": {
+        "participant": {
+          "description": "The worker retried.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retries": {
+          "description": "Its retries since its last completed turn.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "participant",
+        "retries"
       ],
       "type": "object"
     },
@@ -2431,6 +2496,13 @@
         "$ref": "#/$defs/FoundParams"
       }
     },
+    "retry": {
+      "description": "Retry a worker you started that Descant holds after two failed turns of its model provider, as Descant's alert about it says: its mail is offered to it again. Retry once the provider may answer again; after three retries without a completed turn only the Human may retry it.",
+      "method": "retry",
+      "params": {
+        "$ref": "#/$defs/RetryParams"
+      }
+    },
     "send": {
       "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id; name its `mail` id in `reply_to`. The team's score decides whom you may message; a refusal says why, with a stable code.",
       "method": "send",
@@ -2469,6 +2541,9 @@
     },
     "inbox": {
       "$ref": "#/$defs/Inbox"
+    },
+    "retry": {
+      "$ref": "#/$defs/RetryResult"
     },
     "send": {
       "$ref": "#/$defs/SendResult"
@@ -2520,6 +2595,13 @@
     "$ref": "#/$defs/ToolError"
   },
   "x-tools": {
+    "retry": {
+      "description": "Retry a worker you started that Descant holds after two failed turns of its model provider, as Descant's alert about it says: its mail is offered to it again. Retry once the provider may answer again; after three retries without a completed turn only the Human may retry it.",
+      "method": "retry",
+      "params": {
+        "$ref": "#/$defs/RetryParams"
+      }
+    },
     "send": {
       "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id; name its `mail` id in `reply_to`. The team's score decides whom you may message; a refusal says why, with a stable code.",
       "method": "send",

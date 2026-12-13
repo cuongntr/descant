@@ -89,6 +89,8 @@ fn members() -> Vec<Member> {
         role: name(role),
         kind,
         started_by: (kind == ParticipantKind::Worker).then(|| p(LEAD)),
+        held: false,
+        retries: 0,
     };
     vec![
         member(LEAD, "lead", ParticipantKind::Human),

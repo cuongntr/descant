@@ -203,7 +203,7 @@ after(() => {
 test("with no daemon ever started, the session has the attended tools and `found` founds a team", { skip }, async () => {
   const pi = await session();
   // The attended set, written here.
-  assert.deepEqual([...pi.tools.keys()].sort(), ["attend", "found", "send", "start", "team"]);
+  assert.deepEqual([...pi.tools.keys()].sort(), ["attend", "found", "retry", "send", "start", "team"]);
   const team = await pi.tool("team", {});
   assert.equal(team["refusal"], "daemon_unreachable", JSON.stringify(team));
   const found = await pi.tool("found", { score: "lead-peer" });

@@ -419,6 +419,7 @@ pub(crate) fn turn_start(
         let end = ReportedEnd {
             agent_turn: open.agent_turn().cloned(),
             outcome: Outcome::Interrupted,
+            failure: None,
         };
         delivery::settle(store, team, participant, &end)?;
     }
@@ -516,10 +517,12 @@ pub(crate) fn turn_end(
             TurnOutcome::Completed => Outcome::Completed,
             TurnOutcome::Interrupted => Outcome::Interrupted,
         },
+        failure: None,
     };
     let settled = match delivery::settle(store, team, participant, &end)? {
         delivery::Settled::Completed => Settled::Completed,
-        delivery::Settled::Unfinished => Settled::Unfinished,
+        // An attended session's ends name no provider failure: none holds its participant.
+        delivery::Settled::Unfinished | delivery::Settled::Held(_) => Settled::Unfinished,
         delivery::Settled::Stray => Settled::Stray,
     };
     Ok(TurnEnded { settled })

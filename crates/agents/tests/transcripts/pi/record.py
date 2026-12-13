@@ -141,7 +141,8 @@ def cut(message):
                 out[key] = message[key]
     elif kind in ("message_start", "message_end", "turn_end"):
         inner = message.get("message") or {}
-        out["message"] = {k: inner[k] for k in ("role", "stopReason") if k in inner}
+        out["message"] = {k: inner[k] for k in ("role", "stopReason", "errorMessage")
+                          if k in inner}
     elif kind == "message_update":
         event = message.get("assistantMessageEvent") or {}
         out["assistantMessageEvent"] = {"type": event.get("type")}
@@ -157,6 +158,12 @@ def cut(message):
         out["aborted"] = message.get("aborted")
     elif kind == "agent_end":
         out["willRetry"] = message.get("willRetry")
+    elif kind == "auto_retry_start":
+        for key in ("attempt", "maxAttempts", "delayMs", "errorMessage"):
+            out[key] = message.get(key)
+    elif kind == "auto_retry_end":
+        for key in ("success", "attempt", "finalError"):
+            out[key] = message.get(key)
     return out
 
 

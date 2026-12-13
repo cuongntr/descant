@@ -36,6 +36,8 @@ fn ac_020_each_shipped_roles_team_text_states_what_authorize_allows() {
                         ParticipantKind::Worker
                     },
                     started_by: (!human).then(|| ParticipantId::new(1)),
+                    held: false,
+                    retries: 0,
                 }
             })
             .collect();

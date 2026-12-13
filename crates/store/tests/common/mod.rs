@@ -23,6 +23,16 @@ pub struct Fixture {
 pub fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("descant.db");
+    Fixture {
+        dir,
+        ..fixture_at(&path)
+    }
+}
+
+/// The same team in a new file at `path`; its `dir` is an empty one of its own.
+pub fn fixture_at(path: &std::path::Path) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path.to_owned();
     let mut store = Store::open(&path).unwrap();
     let team = store.create_team("t", "lead-peer", "", "/").unwrap();
     let human = store

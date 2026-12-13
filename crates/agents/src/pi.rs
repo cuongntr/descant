@@ -14,7 +14,7 @@
 
 use descant_domain::ids::AgentTurnId;
 use descant_domain::score::Permissions;
-use descant_domain::turn::{Outcome, ReportedEnd};
+use descant_domain::turn::{Failure, FailureText, Outcome, ReportedEnd};
 use serde_json::{Value, json};
 
 use crate::{Delivery, Launch, Standing, batch_text};
@@ -43,7 +43,7 @@ pub const PERMISSION_TITLE: &str = "descant: permission";
 /// The tools a worker is given, in place of any selection the Human's settings make: pi's
 /// default tools (`read,bash,edit,write`), and Descant's, which an allowlist must name for pi
 /// to give them. The daemon's tests check that these are all of `protocol`'s tools.
-pub const TOOLS: &str = "read,bash,edit,write,team,send,start";
+pub const TOOLS: &str = "read,bash,edit,write,team,send,start,retry";
 
 /// The variables pi sets for the commands its tools run (pi 1.8.0's
 /// `docs/environment-variables.md`), which a worker started from one must not inherit.
@@ -155,6 +155,9 @@ pub enum Event {
     TurnEnded(ReportedEnd),
     /// pi started no run for the open prompt: why. Nothing more will end the turn.
     NotStarted(String),
+    /// During the open turn, pi said it retries its provider (`auto_retry_start`), in its words
+    /// (FEAT-004/WP-001).
+    ProviderWaiting(FailureText),
     /// Descant's extension asked before a call of `tool`, which was refused. The answer is
     /// among the lines to write. Only the tool's name is kept.
     Refused { tool: String },
@@ -180,6 +183,8 @@ struct Open {
     turn: AgentTurnId,
     /// How the run's last assistant message stopped, so far.
     last_stop: Option<String>,
+    /// Its error, when it stopped with one.
+    last_error: Option<String>,
 }
 
 /// One worker's session: the prompts written, and the one open, if any.
@@ -230,6 +235,7 @@ impl Session {
             id,
             turn: turn.clone(),
             last_stop: None,
+            last_error: None,
         });
         Ok((format!("{line}\n"), turn))
     }
@@ -248,6 +254,10 @@ impl Session {
             }
             Some("message_end") => self.message_ended(record.get("message")),
             Some("agent_settled") => self.settled(record.get("aborted")),
+            Some("auto_retry_start") if self.open.is_some() => {
+                let words = text(&record, "errorMessage").unwrap_or("an error");
+                Event::ProviderWaiting(FailureText::new(words))
+            }
             Some("extension_ui_request") => return dialog(&record),
             _ => Event::Other,
         };
@@ -258,10 +268,14 @@ impl Session {
     fn message_ended(&mut self, message: Option<&Value>) -> Event {
         let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
         if let (Some("assistant"), Some(open)) = (role, &mut self.open) {
-            open.last_stop = message
-                .and_then(|m| m.get("stopReason"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let field = |key: &str| {
+                message
+                    .and_then(|m| m.get(key))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            open.last_stop = field("stopReason");
+            open.last_error = field("errorMessage");
         }
         Event::Other
     }
@@ -310,10 +324,33 @@ impl Session {
             (Some(Value::Bool(false)), Some("stop")) => Outcome::Completed,
             _ => Outcome::Failed,
         };
+        let failure = (outcome == Outcome::Failed && open.last_stop.as_deref() == Some("error"))
+            .then(|| failure_of(open.last_error.as_deref().unwrap_or("an error")));
         Event::TurnEnded(ReportedEnd {
             agent_turn: Some(open.turn),
             outcome,
+            failure,
         })
+    }
+}
+
+/// The class of a pi error, by its words, as WP-001 recorded them: an HTTP status of 500 and
+/// above (`503: …`), the provider saying it is overloaded, or a connection that failed
+/// (`Connection error.: connect ECONNREFUSED …`). Any other, a token limit included, is not.
+fn failure_of(words: &str) -> Failure {
+    let status = words
+        .split(':')
+        .next()
+        .and_then(|s| s.trim().parse::<u16>().ok());
+    let lower = words.to_lowercase();
+    let provider = status.is_some_and(|s| s >= 500)
+        || lower.contains("overloaded")
+        || lower.contains("connection error")
+        || lower.contains("econnrefused");
+    if provider {
+        Failure::provider(words)
+    } else {
+        Failure::other(words)
     }
 }
 

@@ -593,7 +593,8 @@ pub mod stand_in {
 /// `stall`, once its session started, takes the first bytes of the next write, says so
 /// (`.stalled`), and reads no more. A turn step is a recording's name, its turn played on this
 /// session's thread with a turn id of its own (`turn-<n>`), with changes: `+failed` reports the
-/// turn failed, `+stale` names a turn that is not the open one, `~held` waits, before
+/// turn failed, `+usage-limit` reports it failed at the account's usage limit, as Codex names
+/// it, `+stale` names a turn that is not the open one, `~held` waits, before
 /// `turn/completed`, for the test to [`release`] it, and `late-` before the name repeats the
 /// previous turn's completion once the new turn is bound. More steps are no recording: `open`
 /// binds the turn and says nothing more, `no-turn-id` answers `turn/start` without an id,
@@ -945,6 +946,11 @@ pub mod stand_in_codex {
                     "failed" => {
                         message["params"]["turn"]["status"] = "failed".into();
                         message["params"]["turn"]["error"] = json!({"message": "usage limit"});
+                    }
+                    "usage-limit" => {
+                        message["params"]["turn"]["status"] = "failed".into();
+                        message["params"]["turn"]["error"] = json!({"message": "You've hit your \
+                            usage limit.", "codexErrorInfo": "usageLimitExceeded"});
                     }
                     "stale" => message["params"]["turn"]["id"] = format!("{own}-stale").into(),
                     _ => {}
@@ -1357,4 +1363,90 @@ pub fn card_run(
         },
         Run::ProviderFailed,
     )
+}
+
+/// A port on this machine nothing listens on: a model provider that cannot be reached.
+pub fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// A model provider stand-in on this machine that answers every request as overloaded: HTTP
+/// 529 in Anthropic's form when `anthropic`, else 503 in the form of `OpenAI`'s. Returns its port; it serves
+/// until the test ends.
+pub fn overloaded_provider(anthropic: bool) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            std::thread::spawn(move || answer_overloaded(&stream, anthropic));
+        }
+    });
+    port
+}
+
+fn answer_overloaded(stream: &std::net::TcpStream, anthropic: bool) {
+    let mut reader = BufReader::new(stream);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0; length];
+    let _ = std::io::Read::read_exact(&mut reader, &mut body);
+    let (status, answer) = if anthropic {
+        (
+            "529 Overloaded",
+            json!({"type": "error", "error": {"type": "overloaded_error",
+                   "message": "Overloaded (stand-in)"}}),
+        )
+    } else {
+        (
+            "503 Service Unavailable",
+            json!({"error": {"message": "stand-in: the model is overloaded",
+                   "type": "server_error", "code": "server_is_overloaded"}}),
+        )
+    };
+    let answer = answer.to_string();
+    let _ = write!(
+        &mut &*stream,
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+         connection: close\r\n\r\n{answer}",
+        answer.len()
+    );
+}
+
+/// Waits up to `wait` for Descant's alert that `worker` is held to reach the Human's inbox, and
+/// returns its text (AC-023 with a real agent).
+pub fn held_alert(c: &mut Connection, credential: &str, worker: u64, wait: Duration) -> String {
+    let deadline = Instant::now() + wait;
+    loop {
+        let inbox = c.call("inbox", &json!({"credential": credential}));
+        let held = inbox["result"]["mails"].as_array().and_then(|mails| {
+            mails.iter().find(|m| {
+                m["kind"] == "alert"
+                    && m["from"] == worker
+                    && m["body"].as_str().is_some_and(|b| b.contains(") is held:"))
+            })
+        });
+        if let Some(alert) = held {
+            return alert["body"].as_str().unwrap().to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no alert of worker {worker} held: {inbox}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }

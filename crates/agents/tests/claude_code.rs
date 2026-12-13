@@ -10,7 +10,9 @@ use descant_agents::{Delivery, Standing, batch_text};
 use descant_domain::ids::{MailId, ParticipantId, TurnId};
 use descant_domain::mail::{Body, Label, MailKind};
 use descant_domain::score::{Permissions, RoleName};
-use descant_domain::turn::{AbandonCause, OpenTurn, Outcome, Settlement, UnfinishedReason};
+use descant_domain::turn::{
+    AbandonCause, FailureClass, OpenTurn, Outcome, Settlement, UnfinishedReason,
+};
 use serde_json::{Value, json};
 
 /// How the daemon's per-worker task would settle what the worker reported.
@@ -466,4 +468,82 @@ fn a_mail_text_cannot_pass_for_another_mail() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["from_role"], "lead");
     assert_eq!(listed[0]["text"], forged.as_str());
+}
+
+/// FEAT-004/WP-021 on WP-001's recordings, the provider overloaded (529) and unreachable: each
+/// turn is the provider's failure, in Claude Code's words; each retry inside it is reported.
+#[test]
+fn a_turn_the_provider_failed_is_the_providers_and_its_retries_are_reported() {
+    for (name, words, retry) in [
+        (
+            "provider-overloaded",
+            "529 Overloaded",
+            "overloaded (status 529), attempt 1 of 2",
+        ),
+        (
+            "provider-unreachable",
+            "Connection refused",
+            "unknown (no status), attempt 1 of 2",
+        ),
+    ] {
+        let stream = transcript(name);
+        assert_eq!(
+            replay(&stream, 1),
+            [Settled::Unfinished(UnfinishedReason::ProviderFailed)],
+            "{name}"
+        );
+        let events: Vec<Event> = stream.lines().map(claude_code::read_line).collect();
+        let failure = events
+            .iter()
+            .find_map(|e| match e {
+                Event::TurnEnded(end) => end.failure.clone(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(failure.class, FailureClass::Provider, "{name}");
+        assert!(failure.text.as_str().contains(words), "{name}");
+        let waits: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ProviderWaiting(words) => Some(words.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(waits.len(), 2, "{name}: {waits:?}");
+        assert_eq!(waits[0], retry, "{name}");
+    }
+}
+
+/// An API error with a status under 500 (a rate or token limit), or a failure that is not an
+/// API error, is not the provider's: it holds nothing.
+#[test]
+fn only_an_api_error_of_the_provider_is_the_providers() {
+    let result = |terminal: &str, status: Value| {
+        json!({"type": "result", "subtype": "success", "is_error": true, "result_index": 0,
+               "terminal_reason": terminal, "api_error_status": status, "result": "words"})
+        .to_string()
+    };
+    for (line, class) in [
+        (result("api_error", json!(529)), FailureClass::Provider),
+        (result("api_error", json!(500)), FailureClass::Provider),
+        (result("api_error", Value::Null), FailureClass::Provider),
+        (result("api_error", json!(429)), FailureClass::Other),
+        (result("api_error", json!(400)), FailureClass::Other),
+        (result("max_turns", Value::Null), FailureClass::Other),
+    ] {
+        let Event::TurnEnded(end) = claude_code::read_line(&line) else {
+            panic!("{line}");
+        };
+        assert_eq!(end.outcome, Outcome::Failed, "{line}");
+        assert_eq!(end.failure.map(|f| f.class), Some(class), "{line}");
+    }
+    // A completed turn has no failure.
+    let Event::TurnEnded(end) = claude_code::read_line(
+        &json!({"type": "result", "subtype": "success", "is_error": false, "result_index": 0,
+                "terminal_reason": "completed"})
+        .to_string(),
+    ) else {
+        panic!()
+    };
+    assert_eq!(end.failure, None);
 }

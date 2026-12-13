@@ -6,12 +6,12 @@ use descant_protocol::{Call, Credential, ReadScore, Refusal, SessionAgent, Sessi
 use serde_json::{Value, json};
 
 #[test]
-fn a_workers_tools_are_team_send_and_start_and_a_sessions_found_and_attend_besides() {
+fn a_workers_tools_are_team_send_start_and_retry_and_a_sessions_found_and_attend_besides() {
     let names = |set: &[Tool]| -> Vec<&str> { set.iter().map(|t| t.name()).collect() };
-    assert_eq!(names(&Tool::WORKER), ["team", "send", "start"]);
+    assert_eq!(names(&Tool::WORKER), ["team", "send", "start", "retry"]);
     assert_eq!(
         names(&Tool::ATTENDED),
-        ["team", "send", "start", "found", "attend"]
+        ["team", "send", "start", "retry", "found", "attend"]
     );
     for tool in Tool::ATTENDED {
         assert_eq!(Tool::named(&Tool::ATTENDED, tool.name()), Some(tool));
@@ -204,10 +204,10 @@ fn the_committed_schema_names_each_tool_and_its_method() {
     let document = descant_protocol::schema::document();
     let listed =
         |key: &str| -> Vec<String> { document[key].as_object().unwrap().keys().cloned().collect() };
-    assert_eq!(listed("x-tools"), ["send", "start", "team"]);
+    assert_eq!(listed("x-tools"), ["retry", "send", "start", "team"]);
     assert_eq!(
         listed("x-attended-tools"),
-        ["attend", "found", "send", "start", "team"]
+        ["attend", "found", "retry", "send", "start", "team"]
     );
     for tool in Tool::ATTENDED {
         let entry = &document["x-attended-tools"][tool.name()];

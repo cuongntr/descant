@@ -12,6 +12,7 @@
 
 mod codec;
 mod error;
+mod hold;
 mod read;
 mod schema;
 mod session;
@@ -27,6 +28,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 pub use descant_domain::batch::Refused;
 pub use error::{DatabaseError, StoreError};
+pub use hold::{Alert, Hold, HoldState};
 pub use read::{
     Chosen, Delivery, DeliveryOutcome, HumanMail, LATEST_HUMAN_MAIL, LATEST_REFUSALS, MAIL_PAGE,
     MailEntry, MailPage, OfferedMail, OpenMail, OpenState, Participant, RecordEntry, Team,
@@ -105,6 +107,10 @@ pub enum RecordKind {
     Close,
     /// An attended session began or stopped attending the team (FEAT-003).
     Attendance,
+    /// A worker was held after failed turns of its provider (CHG-001).
+    Held,
+    /// A held worker was retried (CHG-001).
+    Retry,
 }
 
 impl Store {
@@ -644,3 +650,15 @@ pub(crate) fn insert_participant(
     )?;
     Ok(ParticipantId::new(codec::id(conn.last_insert_rowid())?))
 }
+
+/// Kills the process at a named point of a transaction, for the crash tests (AC-003); only in a
+/// build with the `test-hooks` feature, when `DESCANT_TEST_CRASH_POINT` names the point.
+#[cfg(feature = "test-hooks")]
+pub(crate) fn crash_point(name: &str) {
+    if std::env::var("DESCANT_TEST_CRASH_POINT").is_ok_and(|point| point == name) {
+        std::process::abort();
+    }
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub(crate) fn crash_point(_name: &str) {}

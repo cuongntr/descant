@@ -69,6 +69,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "send",
         "start",
         "stop",
+        "retry",
         "team.describe",
         "inbox",
         "team.close",
@@ -104,6 +105,7 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::Send(_)
         | Call::Start(_)
         | Call::Stop(_)
+        | Call::Retry(_)
         | Call::TeamDescribe(_)
         | Call::Inbox(_)
         | Call::TeamClose(_)

@@ -97,6 +97,8 @@ impl Fixture {
                 role: p.role.clone(),
                 kind: p.kind,
                 started_by: None,
+                held: false,
+                retries: 0,
             })
             .collect();
         Self {

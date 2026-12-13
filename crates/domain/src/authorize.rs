@@ -11,6 +11,7 @@ use std::fmt;
 use crate::ids::{MailId, ParticipantId, ParticipantKind, SessionId, TeamId};
 use crate::mail::MailKind;
 use crate::score::{RoleName, Score};
+use crate::turn::MAX_RETRIES;
 
 /// Who a call comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +108,12 @@ pub enum TeamAction<'a> {
         /// The participant id as the caller wrote it.
         participant: u64,
     },
+    /// End the hold of a worker held after failed turns, and offer its batch again (CHG-001,
+    /// decision 5).
+    Retry {
+        /// The participant id as the caller wrote it.
+        participant: u64,
+    },
     /// Learn the team: one's own role, and whom one may message or start.
     Describe,
 }
@@ -122,6 +129,10 @@ pub struct Member {
     pub kind: ParticipantKind,
     /// The participant that started it; `None` for the Human.
     pub started_by: Option<ParticipantId>,
+    /// Whether it is a worker held after failed turns (CHG-001).
+    pub held: bool,
+    /// Its retries since its last completed turn.
+    pub retries: u32,
 }
 
 /// A team a principal takes part in, and its participant there.
@@ -148,6 +159,8 @@ pub enum Allowed {
     StartAgain(ParticipantId),
     /// Stop this worker; nothing to do when it is stopped.
     Stop(ParticipantId),
+    /// End this held worker's hold.
+    Retry(ParticipantId),
     /// Answer with what the caller may reach in its team.
     Describe(Reach),
 }
@@ -246,6 +259,16 @@ pub enum Refusal {
     /// The mail named in `reply_to` is not one the sender sent or received in this team, or
     /// does not exist; the two are not told apart.
     UnknownMail(u64),
+    /// The worker named for a retry is not held.
+    NotHeld(ParticipantId),
+    /// The worker was retried [`MAX_RETRIES`] times since its last completed turn: only the
+    /// Human may retry it again.
+    RetriesExhausted {
+        /// The worker.
+        participant: ParticipantId,
+        /// Its retries since its last completed turn.
+        retries: u32,
+    },
 }
 
 /// The work tool that writes mail of a reserved `kind` in a team with work rules.
@@ -365,6 +388,20 @@ impl fmt::Display for Refusal {
                  give this mail a new one",
                 first.get()
             ),
+            Self::NotHeld(participant) => write!(
+                f,
+                "worker {} is not held; only a worker held after failed turns is retried",
+                participant.get()
+            ),
+            Self::RetriesExhausted {
+                participant,
+                retries,
+            } => write!(
+                f,
+                "worker {} was retried {retries} times since its last completed turn; only the \
+                 Human may retry it again",
+                participant.get()
+            ),
         }
     }
 }
@@ -388,6 +425,8 @@ impl Refusal {
             | Self::InNoTeam
             | Self::KindReserved { .. }
             | Self::UnknownMail(_)
+            | Self::NotHeld(_)
+            | Self::RetriesExhausted { .. }
             | Self::Replaced(_) => self.to_string(),
             Self::NotAMember(_) => "the call named a team the caller is not in".into(),
             Self::TeamClosed(_) => "the call named a closed team".into(),
@@ -495,6 +534,7 @@ pub fn authorize(
         TeamAction::Stop { participant } => {
             started_by_me(members, me, participant).map(Allowed::Stop)
         }
+        TeamAction::Retry { participant } => retry(members, me, participant).map(Allowed::Retry),
         TeamAction::Describe => Ok(Allowed::Describe(reach(score, members, me))),
     }
 }
@@ -544,6 +584,26 @@ fn started_by_me(
             participant: worker.id,
         })
     }
+}
+
+/// The held worker `participant`, if `me` may retry it: the Human always, its starter until
+/// [`MAX_RETRIES`] retries without a completed turn (CHG-001, decision 5).
+fn retry(members: &[Member], me: &Member, participant: u64) -> Result<ParticipantId, Refusal> {
+    let id = started_by_me(members, me, participant)?;
+    let worker = members
+        .iter()
+        .find(|m| m.id == id)
+        .expect("started_by_me found it among the members");
+    if !worker.held {
+        return Err(Refusal::NotHeld(id));
+    }
+    if me.kind == ParticipantKind::Worker && worker.retries >= MAX_RETRIES {
+        return Err(Refusal::RetriesExhausted {
+            participant: id,
+            retries: worker.retries,
+        });
+    }
+    Ok(id)
 }
 
 fn send(
@@ -666,6 +726,8 @@ mod tests {
             kind,
             // Workers here are started by the Human, participant 1.
             started_by: (kind == ParticipantKind::Worker).then(|| ParticipantId::new(1)),
+            held: false,
+            retries: 0,
         }
     }
 

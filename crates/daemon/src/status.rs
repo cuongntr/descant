@@ -89,6 +89,7 @@ fn open_team(
                     stopped_why: p.stopped_why.clone(),
                     pending: mail_for(|s| s == OpenState::Recorded),
                     offered: mail_for(|s| matches!(s, OpenState::Offered(_))),
+                    held: p.held,
                 });
                 match run {
                     Run::Running { .. } => ParticipantState::Running,

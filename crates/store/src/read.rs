@@ -58,6 +58,8 @@ pub struct Participant {
     pub process: bool,
     /// Why it last stopped, if it did.
     pub stopped_why: Option<String>,
+    /// Its retries since its last completed turn, when it is held after failed turns.
+    pub held: Option<u32>,
 }
 
 /// Where a mail not yet acknowledged is.
@@ -564,18 +566,12 @@ impl Store {
         all(&self.conn, query, [sql(team.get())?], record_entry)
     }
 
-    /// What `status` shows of a team: its participants, its mail not yet acknowledged, its open
-    /// turns and its latest refusals. Read through the indexes of open states and of refusals,
-    /// so the time it takes does not grow with the team's history (REQ-036).
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
-    pub fn team_view(&self, team: TeamId) -> Result<TeamView, StoreError> {
-        let id = sql(team.get())?;
-        let participants = all(
+    /// The participants of a team, by its id as SQL, for [`Self::team_view`].
+    fn view_participants(&self, id: i64) -> Result<Vec<Participant>, StoreError> {
+        all(
             &self.conn,
-            "SELECT id, role, kind, agent, isolation, started_by, pid IS NOT NULL, stopped_why
+            "SELECT id, role, kind, agent, isolation, started_by, pid IS NOT NULL, stopped_why,
+                    held IS NOT NULL, retries
              FROM participant WHERE team = ?1 ORDER BY id",
             [id],
             |row| {
@@ -589,9 +585,30 @@ impl Store {
                     started_by: participant_id(row.get(5)?)?,
                     process: row.get(6)?,
                     stopped_why: row.get(7)?,
+                    held: if row.get::<_, bool>(8)? {
+                        Some(
+                            u32::try_from(row.get::<_, i64>(9)?).map_err(|_| {
+                                StoreError::Corrupt("a participant's retries".into())
+                            })?,
+                        )
+                    } else {
+                        None
+                    },
                 })
             },
-        )?;
+        )
+    }
+
+    /// What `status` shows of a team: its participants, its mail not yet acknowledged, its open
+    /// turns and its latest refusals. Read through the indexes of open states and of refusals,
+    /// so the time it takes does not grow with the team's history (REQ-036).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] or [`StoreError::Corrupt`].
+    pub fn team_view(&self, team: TeamId) -> Result<TeamView, StoreError> {
+        let id = sql(team.get())?;
+        let participants = self.view_participants(id)?;
         let open_mail = |row: &Row<'_>, state: OpenState| -> Result<OpenMail, StoreError> {
             Ok(OpenMail {
                 id: MailId::new(codec::id(row.get(0)?)?),
@@ -761,7 +778,7 @@ impl Store {
     ///
     /// [`StoreError::Database`] or [`StoreError::Corrupt`].
     pub fn members(&self, team: TeamId) -> Result<Vec<Member>, StoreError> {
-        let query = "SELECT id, role, kind, started_by FROM participant
+        let query = "SELECT id, role, kind, started_by, held IS NOT NULL, retries FROM participant
                      WHERE team = ?1 ORDER BY id";
         all(&self.conn, query, [sql(team.get())?], |row| {
             let kind: String = row.get(2)?;
@@ -770,6 +787,9 @@ impl Store {
                 role: role_name(&row.get::<_, String>(1)?)?,
                 kind: codec::kind_from_sql(&kind)?,
                 started_by: participant_id(row.get(3)?)?,
+                held: row.get(4)?,
+                retries: u32::try_from(row.get::<_, i64>(5)?)
+                    .map_err(|_| StoreError::Corrupt("a participant's retries".into()))?,
             })
         })
     }

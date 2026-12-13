@@ -20,6 +20,7 @@ fn end(outcome: Outcome, agent_turn: Option<&str>) -> ReportedEnd {
     ReportedEnd {
         agent_turn: agent_turn.map(AgentTurnId::new),
         outcome,
+        failure: None,
     }
 }
 

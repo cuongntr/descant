@@ -117,6 +117,20 @@ fn view() -> View {
     }
 }
 
+/// An alert is Descant's, about the worker that is its sender, not the worker's own mail.
+#[test]
+fn the_view_shows_an_alert_as_descants() {
+    let mut view = view();
+    let alert = &mut view.mail[0].mails[1];
+    alert.kind = Some(MailKind::Alert);
+    alert.reply_to = None;
+    let text = screen(&view, &Ui::default());
+    assert_shows(
+        &text,
+        &["mail 8: Descant about 2 (member) -> 1 (the Human), offered, alert"],
+    );
+}
+
 #[test]
 fn the_view_shows_each_team_participant_mail_refusal_and_waiting_item() {
     let text = screen(&view(), &Ui::default());

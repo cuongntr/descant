@@ -469,6 +469,11 @@ network, or a turn the agent refuses to start for that reason.
 - At the second `provider` failure in a row (CHG-001, decision 4), the worker is held. Descant offers it
   no mail until a retry.
 - Its batch stays pending and unacknowledged (REQ-013). Mail sent to it is still recorded.
+- The row is counted from the turns' recorded reasons, so it needs no column of its own: the
+  turns of the worker its provider failed, or refused to start, since its last completed turn.
+  An interruption, a stop, a crash, a restart or an `other` failure neither counts nor ends the
+  row; a completed turn ends it. After `n` retries the worker is held at the `2(n+1)`th such
+  failure, which is two more after each retry.
 - The hold is stored as `participant.held` (migration 7), so it survives a restart.
   - A `stop` and a later `start` of the worker leave it held.
   - A completed turn cannot clear it, because none is offered.
@@ -490,9 +495,11 @@ network, or a turn the agent refuses to start for that reason.
 - **Routes.** Like work notices (D-014), an alert is sent whatever `may_message` says. The
   starter's right over the worker is its route.
 - **Its client id** is `held:<worker>:<turn>:<recipient>`, one per recipient, as for notices.
-  A repeat writes nothing.
-- **One transaction.** The hold, the failure count and the alert rows are written in one
-  transaction with the turn's end, so a crash leaves either all of them or none.
+  A repeat writes nothing. A participant chooses its own client ids, so the worker may have used
+  that id first; the alert then takes it with a suffix it cannot guess (`~` and random hex), and
+  is still written once.
+- **One transaction.** The turn's end with its reason, the hold, its record and the alert rows
+  are written in one transaction, so a crash leaves either all of them or none.
 - **How it is shown.** The Human receives it as any mail, through an attended session or
   `inbox`. Every view renders an alert as Descant's, naming the worker, not as the worker's own
   mail.
@@ -509,6 +516,9 @@ network, or a turn the agent refuses to start for that reason.
   one alert per turn saying that the worker is waiting on its provider. It holds nothing, since
   the turn is still open.
 - Where WP-001 finds none, CHG-001's decision 7 applies.
+- Codex 0.163.0 signals only from its second attempt: its first wait on a model at capacity,
+  about six minutes, sends nothing, so no alert comes in that time
+  ([spike](../../research/spike-role-cards-and-provider-failures.md#later-observation-2026-12-13)).
 
 **Retry.**
 - `descant retry <worker>`, and the `retry` method and tool (CHG-001, decision 5), end the hold.

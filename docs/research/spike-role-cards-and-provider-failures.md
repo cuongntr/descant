@@ -131,3 +131,13 @@ projects."<dir>".trust_level` setting named it.
    [FEAT-004/CHG-002](../features/FEAT-004-accountable-work/changes/CHG-002-codex-sessions-list-work-tools.md)
    records FEAT-004/AC-001's amendment for Codex sessions, option (a), for the owner's approval before
    FEAT-004/WP-014, which repeats the attended check first.
+
+## Later observation (2026-12-13)
+
+While FEAT-004/WP-021 was checked, `gpt-5.6-luna` was at capacity for Codex 0.163.0 in four
+runs over twenty minutes. Each time Codex's own log said `stream disconnected - retrying
+sampling request (1/5 in 330 to 372 s)`, and its app-server sent no `error` notification, nor
+any other, in the 90 to 240 seconds watched. The `Reconnecting... 2/5` recorded above comes from
+the second attempt. So for Codex the in-turn signal starts only after the first wait, about six
+minutes on a model at capacity, and no alert can come before it. `codex exec` with the same home
+and model answered at once in the same minutes. No quota was spent beyond that one answer.

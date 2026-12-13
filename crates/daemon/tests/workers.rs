@@ -2237,3 +2237,316 @@ fn a_pi_worker_is_given_every_tool_of_descants() {
         ["read", "bash", "edit", "write"]
     );
 }
+
+// --- AC-023 and AC-024: failed turns reported upward (FEAT-004/WP-021). ---
+
+impl Human {
+    fn retry(&self, c: &mut Connection, worker: u64) -> Value {
+        c.call("retry", &self.params(json!({"participant": worker})))
+    }
+}
+
+impl World {
+    fn held(&self, worker: u64) -> bool {
+        let state = self.store().hold_of(ParticipantId::new(worker)).unwrap();
+        state.held.is_some()
+    }
+
+    fn retries(&self, worker: u64) -> u32 {
+        self.store()
+            .hold_of(ParticipantId::new(worker))
+            .unwrap()
+            .retries
+    }
+}
+
+/// The alerts in the Human's inbox: those saying a worker is held, and those saying it waits
+/// on its provider.
+fn alerts(c: &mut Connection, human: &Human) -> (Vec<Value>, Vec<Value>) {
+    let inbox = c.call("inbox", &json!({"credential": human.credential}));
+    let alerts: Vec<Value> = inbox["result"]["mails"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{inbox}"))
+        .iter()
+        .filter(|m| m["kind"] == "alert")
+        .cloned()
+        .collect();
+    for alert in &alerts {
+        let body = alert["body"].as_str().unwrap();
+        assert!(
+            body.starts_with("This alert is Descant's, not the worker's: ")
+                && body.contains("\n{\"agent_error\":"),
+            "{alert}"
+        );
+    }
+    alerts
+        .into_iter()
+        .partition(|m| m["body"].as_str().unwrap().contains(") is held:"))
+}
+
+fn waiting_of(c: &mut Connection, human: &Human, key: &str, id: u64) -> Value {
+    let status = c.call("status", &json!({"credential": human.credential}));
+    status["result"]["teams"][0]["waiting"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{status}"))
+        .iter()
+        .find(|item| item[key] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("nothing of {key} {id} waits: {status}"))
+}
+
+/// A worker whose provider fails two of its turns in a row is held: it is offered nothing
+/// more, its mail stays pending, and the Human that started it gets one alert. The hold is kept
+/// across a restart of the daemon and a `stop` and `start`. A retry offers the batch again,
+/// marked, and the count of failures starts again: one more failure does not hold it, two do.
+#[test]
+fn ac_023_a_worker_its_provider_fails_twice_is_held_until_it_is_retried() {
+    let world = World::new();
+    let plan = "provider-overloaded,provider-overloaded,completed";
+    plan_roles(&world.state, &[("peer", plan)]);
+    let env = [("DESCANT_TEST_SECOND_MS", "20")];
+    let daemon = Daemon::start_with(&world.state, &env);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "1", "hello");
+    eventually("the worker held", || world.held(peer));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(world.batches(peer).len(), 2, "a third offer");
+    assert!(pending_again(&world.mail(mail)));
+    assert_eq!(world.records("crew", RecordKind::Held).len(), 1);
+    let (held, waiting) = alerts(&mut c, &human);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["from"], peer);
+    let body = held[0]["body"].as_str().unwrap();
+    assert!(
+        body.contains(&format!("worker {peer} (role `peer`) is held"))
+            && body.contains("\"agent_error\":\"API Error: 529 Overloaded"),
+        "{body}"
+    );
+    // Claude Code says it waits on its provider before each of these turns fails: one alert
+    // for each turn, however often it says so (AC-024).
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+
+    // The waiting view: the worker, held, for the Human to retry; its mail, behind it.
+    let item = waiting_of(&mut c, &human, "worker", peer);
+    assert_eq!(
+        (&item["reason"], &item["party"]),
+        (&json!("held"), &json!(1))
+    );
+    assert!(
+        item["detail"].as_str().unwrap().contains("retried 0 times"),
+        "{item}"
+    );
+    let item = waiting_of(&mut c, &human, "mail", mail);
+    assert_eq!(item["reason"], "recipient_held", "{item}");
+
+    // Kept across a restart, and a stop and start: started again, it is offered nothing.
+    drop(c);
+    daemon.kill();
+    let daemon = Daemon::start_with(&world.state, &env);
+    let mut c = daemon.connect();
+    assert!(world.held(peer));
+    assert_eq!(human.start_again(&mut c, peer), peer);
+    let (pid, _, _) = wait_started(&world.state, peer);
+    human.stop(&mut c, peer);
+    assert_eq!(human.start_again(&mut c, peer), peer);
+    eventually("a new process", || {
+        started(&world.state, peer).is_some_and(|(again, _, _)| again != pid)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(world.held(peer));
+    assert_eq!(world.batches(peer).len(), 2, "offered while held");
+    assert!(pending_again(&world.mail(mail)));
+
+    // A retry: the batch is offered again, marked. This process plays its plan from the start,
+    // so its first turn fails, which alone holds nothing; its second holds it again.
+    let answer = human.retry(&mut c, peer);
+    assert_eq!(
+        answer["result"],
+        json!({"participant": peer, "retries": 1}),
+        "{answer}"
+    );
+    eventually("held again", || {
+        world.held(peer) && world.batches(peer).len() == 4
+    });
+    for batch in &world.batches(peer)[2..] {
+        assert_eq!(batch[0]["mail"], mail);
+        assert_eq!(batch[0]["given_again"], true);
+    }
+    let item = waiting_of(&mut c, &human, "worker", peer);
+    assert!(
+        item["detail"].as_str().unwrap().contains("retried 1 time "),
+        "{item}"
+    );
+    assert_eq!(alerts(&mut c, &human).0.len(), 2);
+    assert_eq!(world.records("crew", RecordKind::Retry).len(), 1);
+
+    // A second retry: the turn completes, which ends the count of retries.
+    let answer = human.retry(&mut c, peer);
+    assert_eq!(answer["result"]["retries"], 2, "{answer}");
+    world.wait_mail(mail, "acknowledged", acknowledged);
+    assert_eq!(world.retries(peer), 0);
+    assert!(!world.held(peer));
+}
+
+/// Who may retry: the participant that started the worker, three times without a completed
+/// turn, and the Human at any time; another participant is refused as for `stop`, and a worker
+/// that is not held cannot be retried. The alert goes to the starter while it runs, and the
+/// waiting view names it; once it stops, the Human.
+#[test]
+fn ac_023_only_the_starter_retries_and_a_worker_three_times_at_most() {
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_SECOND_MS", "20")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let starter = human.start(&mut c, "peer");
+    let other = human.start(&mut c, "peer");
+    wait_started(&world.state, starter);
+    let credential = |worker: u64| {
+        std::fs::read_to_string(world.credential_file(worker))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let as_worker = |c: &mut Connection, worker: u64, method: &str, args: Value| {
+        let mut args = args;
+        args["credential"] = json!(credential(worker));
+        c.call(method, &args)
+    };
+    plan_roles(&world.state, &[("peer", "provider-unreachable")]);
+    let held = participant(&as_worker(
+        &mut c,
+        starter,
+        "start",
+        json!({"role": "peer"}),
+    ));
+    let mail = human.send(&mut c, held, "1", "hello");
+    eventually("the worker held", || world.held(held));
+    // Its starter runs: the alert is its, and so is the retry.
+    eventually("the alert given to its starter", || {
+        world.batches(starter).iter().flatten().any(|m| {
+            m["kind"] == "alert"
+                && m["from"] == held
+                && m["text"].as_str().unwrap().contains("ECONNREFUSED")
+        })
+    });
+    assert_eq!(alerts(&mut c, &human).0.len(), 0);
+    let item = waiting_of(&mut c, &human, "worker", held);
+    assert_eq!(item["party"], starter, "{item}");
+
+    let answer = as_worker(&mut c, other, "retry", json!({"participant": held}));
+    assert_eq!(refusal(&answer), "start_not_allowed", "{answer}");
+    let answer = human.retry(&mut c, starter);
+    assert_eq!(refusal(&answer), "not_held", "{answer}");
+    for n in 1..=3 {
+        let answer = as_worker(&mut c, starter, "retry", json!({"participant": held}));
+        assert_eq!(answer["result"]["retries"], n, "{answer}");
+        eventually(&format!("held after retry {n}"), || world.held(held));
+    }
+    let answer = as_worker(&mut c, starter, "retry", json!({"participant": held}));
+    assert_eq!(refusal(&answer), "retries_exhausted", "{answer}");
+    assert!(world.held(held));
+    assert!(pending_again(&world.mail(mail)));
+
+    // Its starter stopped: the Human must act, and may retry it still.
+    human.stop(&mut c, starter);
+    let item = waiting_of(&mut c, &human, "worker", held);
+    assert_eq!(item["party"], 1, "{item}");
+    let answer = human.retry(&mut c, held);
+    assert_eq!(answer["result"]["retries"], 4, "{answer}");
+    let refusals = world.records("crew", RecordKind::Refusal);
+    for code in ["start_not_allowed", "not_held", "retries_exhausted"] {
+        assert!(refusals.iter().any(|r| r.contains(code)), "{refusals:?}");
+    }
+}
+
+/// A turn that fails at the account's usage limit is not its provider's: it holds nothing and
+/// sends no alert, and the mail is offered again until a turn completes.
+#[test]
+fn ac_023_a_failure_at_the_usage_limit_holds_nothing() {
+    let world = World::new();
+    let plan = "codex:completed+usage-limit,completed+usage-limit,completed+usage-limit,completed";
+    plan_roles(&world.state, &[("peer", plan)]);
+    let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_SECOND_MS", "20")]);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, "crew", &world.project);
+    let peer = human.start(&mut c, "peer");
+    let mail = human.send(&mut c, peer, "1", "hello");
+    world.wait_mail(mail, "acknowledged", acknowledged);
+    assert_eq!(world.batches(peer).len(), 4);
+    assert_eq!(
+        world.records("crew", RecordKind::Held),
+        Vec::<String>::new()
+    );
+    let (held, waiting) = alerts(&mut c, &human);
+    assert!(
+        held.is_empty() && waiting.is_empty(),
+        "{held:?} {waiting:?}"
+    );
+}
+
+/// Each agent's recorded failure of its provider holds the worker at the second (WP-001).
+#[test]
+fn ac_023_each_agents_failure_of_its_provider_holds_its_worker() {
+    for plan in [
+        "provider-unreachable",
+        "codex:provider-overloaded",
+        "pi:provider-overloaded",
+        "pi:provider-unreachable",
+    ] {
+        let world = World::new();
+        plan_roles(&world.state, &[("peer", plan)]);
+        let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_SECOND_MS", "20")]);
+        let mut c = daemon.connect();
+        let human = Human::found(&mut c, &daemon, "crew", &world.project);
+        let peer = human.start(&mut c, "peer");
+        let mail = human.send(&mut c, peer, "1", "hello");
+        eventually(&format!("{plan}: held"), || world.held(peer));
+        assert!(pending_again(&world.mail(mail)), "{plan}");
+        assert_eq!(world.batches(peer).len(), 2, "{plan}");
+        let (held, _) = alerts(&mut c, &human);
+        assert_eq!(held.len(), 1, "{plan}: {held:?}");
+    }
+}
+
+/// AC-024: an agent that says, in a turn, that it waits on its provider gives one alert for
+/// that turn however often it says so, and holds nothing.
+#[test]
+fn ac_024_an_agent_waiting_on_its_provider_gives_one_alert_a_turn_and_no_hold() {
+    for (plan, turns) in [
+        ("provider-overloaded,completed", 1),
+        ("pi:provider-overloaded,completed", 1),
+        ("codex:provider-waiting", 2),
+    ] {
+        let world = World::new();
+        plan_roles(&world.state, &[("peer", plan)]);
+        let daemon = Daemon::start_with(&world.state, &[("DESCANT_TEST_SECOND_MS", "20")]);
+        let mut c = daemon.connect();
+        let human = Human::found(&mut c, &daemon, "crew", &world.project);
+        let peer = human.start(&mut c, "peer");
+        for n in 0..turns {
+            let mail = human.send(&mut c, peer, &n.to_string(), "hello");
+            world.wait_mail(mail, "acknowledged", acknowledged);
+        }
+        let (held, waiting) = alerts(&mut c, &human);
+        assert!(held.is_empty(), "{plan}: {held:?}");
+        assert_eq!(waiting.len(), turns, "{plan}: {waiting:?}");
+        for alert in &waiting {
+            let body = alert["body"].as_str().unwrap();
+            assert!(
+                body.contains(&format!(
+                    "worker {peer} (role `peer`) is waiting on its model provider"
+                )),
+                "{plan}: {body}"
+            );
+        }
+        assert!(!world.held(peer), "{plan}");
+        assert_eq!(
+            world.records("crew", RecordKind::Held),
+            Vec::<String>::new(),
+            "{plan}"
+        );
+    }
+}

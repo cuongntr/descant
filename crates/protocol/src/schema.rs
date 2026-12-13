@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     CloseResult, DaemonStatus, Faulted, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION,
-    Request, Response, SendResult, SessionState, StartResult, Status, StopResult, Stopping,
-    TeamDescription, TurnEnded, TurnStarted, View, Waited, tools,
+    Request, Response, RetryResult, SendResult, SessionState, StartResult, Status, StopResult,
+    Stopping, TeamDescription, TurnEnded, TurnStarted, View, Waited, tools,
 };
 
 /// Each method's result schema, by method name, in the order given.
@@ -43,6 +43,7 @@ pub fn document() -> Value {
         "send" => SendResult,
         "start" => StartResult,
         "stop" => StopResult,
+        "retry" => RetryResult,
         "team.describe" => TeamDescription,
         "inbox" => Inbox,
         "session.register" => SessionState,

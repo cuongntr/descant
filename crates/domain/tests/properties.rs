@@ -148,6 +148,7 @@ fn end(agent_turn: Option<AgentTurnId>, outcome: Outcome) -> ReportedEnd {
     ReportedEnd {
         agent_turn,
         outcome,
+        failure: None,
     }
 }
 

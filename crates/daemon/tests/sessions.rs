@@ -410,6 +410,7 @@ fn open_turn(
     let Settlement::Completed(proof) = twin.settle(&ReportedEnd {
         agent_turn: Some(AgentTurnId::new("p1")),
         outcome: Outcome::Completed,
+        failure: None,
     }) else {
         panic!("its own prompt completes it")
     };

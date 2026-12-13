@@ -146,6 +146,7 @@ pub fn batch_text(mails: &[Delivery<'_>]) -> String {
     format!(
         "Mail from your team in Descant, as JSON: each mail's id, the participant id and role \
          of its sender, its kind and the id of the mail it answers when it has them, whether it \
-         is given again after a turn that did not complete, and its text.\n{list}\n"
+         is given again after a turn that did not complete, and its text. A mail of kind alert \
+         is written by Descant about the worker named as its sender, not by that worker.\n{list}\n"
     )
 }

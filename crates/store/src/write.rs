@@ -88,6 +88,13 @@ fn write_turn(conn: &Connection, change: &TurnChange) -> Result<Option<Participa
              WHERE id = ?1",
         )?
         .execute((turn, state, agent, reason))?;
+        if matches!(change.next(), TurnRow::Completed) {
+            // A completed turn ends the count of retries (CHG-001, decision 5).
+            conn.prepare_cached(
+                "UPDATE participant SET retries = 0 WHERE id = ?1 AND retries > 0",
+            )?
+            .execute([sql(change.participant().get())?])?;
+        }
         return Ok(None);
     }
     let owner = change.participant();

@@ -72,6 +72,15 @@ enum Command {
         /// The worker's participant id.
         participant: u64,
     },
+    /// Retry a worker Descant holds after two failed turns of its model provider: its mail is
+    /// offered to it again, marked redelivered.
+    Retry {
+        /// The team; may be left out when exactly one team is open.
+        #[arg(long)]
+        team: Option<String>,
+        /// The held worker's participant id.
+        participant: u64,
+    },
     /// Show the mail sent to you in every open team; reading it changes nothing.
     Inbox,
     /// Show each open team: participants, mail not yet acknowledged, what waits on whom, and
@@ -358,6 +367,18 @@ fn run(command: Command) -> Result<(), String> {
             println!("participant {participant} stopped");
             Ok(())
         }
+        Command::Retry { team, participant } => {
+            let (mut client, credential) = daemon::as_human(&state)?;
+            let retried = client
+                .retry_worker(&credential, StopArgs { team, participant })
+                .map_err(|e| e.to_string())?;
+            println!(
+                "participant {participant} retried ({} since its last completed turn): its mail \
+                 is offered again",
+                retried.retries
+            );
+            Ok(())
+        }
         Command::Send {
             team,
             to,
@@ -394,15 +415,26 @@ fn inbox(state: &StateDir) -> Result<(), String> {
         println!("no mail");
     }
     for mail in inbox.mails {
-        let kind = mail.kind.map(|k| format!(", {}", k.name()));
         let reply = mail.reply_to.map(|r| format!(", reply to mail {r}"));
+        // An alert is Descant's, about the worker that is its sender (CHG-001).
+        let from = if mail.kind == Some(descant_protocol::MailKind::Alert) {
+            format!(
+                "an alert from Descant about participant {} ({})",
+                mail.from, mail.from_role
+            )
+        } else {
+            let kind = mail.kind.map(|k| format!(", {}", k.name()));
+            format!(
+                "from participant {} ({}){}",
+                mail.from,
+                mail.from_role,
+                kind.unwrap_or_default()
+            )
+        };
         println!(
-            "mail {} in team {}, from participant {} ({}){}{}:",
+            "mail {} in team {}, {from}{}:",
             mail.mail,
             mail.team,
-            mail.from,
-            mail.from_role,
-            kind.unwrap_or_default(),
             reply.unwrap_or_default()
         );
         for line in mail.body.as_str().lines() {

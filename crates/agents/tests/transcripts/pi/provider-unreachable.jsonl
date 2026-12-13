@@ -1,0 +1,34 @@
+{"type":"response","id":"p0","command":"prompt","success":true,"data":{"disposition":"started"}}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"system"}}
+{"type":"message_end","message":{"role":"system"}}
+{"type":"message_start","message":{"role":"user"}}
+{"type":"message_end","message":{"role":"user"}}
+{"type":"message_start","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"turn_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"agent_end","willRetry":true}
+{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"turn_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"agent_end","willRetry":true}
+{"type":"auto_retry_start","attempt":2,"maxAttempts":3,"delayMs":4000,"errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"turn_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"agent_end","willRetry":true}
+{"type":"auto_retry_start","attempt":3,"maxAttempts":3,"delayMs":8000,"errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"turn_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}}
+{"type":"agent_end","willRetry":false}
+{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"Connection error.: connect ECONNREFUSED 127.0.0.1:47699"}
+{"type":"agent_settled","aborted":false}

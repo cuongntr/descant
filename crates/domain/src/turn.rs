@@ -40,7 +40,100 @@ pub struct ReportedEnd {
     pub agent_turn: Option<AgentTurnId>,
     /// What the agent reported.
     pub outcome: Outcome,
+    /// Why it failed, when the outcome is [`Outcome::Failed`] and the agent said why.
+    pub failure: Option<Failure>,
 }
+
+/// Why an agent's turn failed, or why it refused to start one (FEAT-004 design, "Failed turns
+/// reported upward").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// Whether the agent's provider or the network failed it.
+    pub class: FailureClass,
+    /// The agent's own words.
+    pub text: FailureText,
+}
+
+/// What failed a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureClass {
+    /// The agent's provider or the network, by a signal WP-001 recorded for that agent: the
+    /// provider overloaded or unreachable. Two in a row hold the worker.
+    Provider,
+    /// Anything else, a token limit included. It holds nothing.
+    Other,
+}
+
+/// The agent's words for a failure, cut to [`FailureText::MAX`] characters. They are the
+/// agent's text, carried as mail text is: never shown by `Debug`, never written to a log or to
+/// the team's record (INV-006); an alert gives them as a JSON string.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FailureText(String);
+
+impl FailureText {
+    /// The most characters kept.
+    pub const MAX: usize = 300;
+
+    /// The agent's words, cut to [`FailureText::MAX`] characters.
+    #[must_use]
+    pub fn new(text: &str) -> Self {
+        Self(text.chars().take(Self::MAX).collect())
+    }
+
+    /// The words.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for FailureText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FailureText({} characters)", self.0.chars().count())
+    }
+}
+
+impl Failure {
+    /// A failure of the agent's provider, in the agent's `text`.
+    #[must_use]
+    pub fn provider(text: &str) -> Self {
+        Self {
+            class: FailureClass::Provider,
+            text: FailureText::new(text),
+        }
+    }
+
+    /// Any other failure, in the agent's `text`.
+    #[must_use]
+    pub fn other(text: &str) -> Self {
+        Self {
+            class: FailureClass::Other,
+            text: FailureText::new(text),
+        }
+    }
+
+    /// Whether the provider failed.
+    #[must_use]
+    pub fn is_provider(&self) -> bool {
+        self.class == FailureClass::Provider
+    }
+}
+
+/// How many provider failures since a worker's last completed turn hold it, with `retries`
+/// retries since then: the second in a row holds it (CHG-001, decision 4), and each retry
+/// starts the count again. An interruption, a stop, a restart or another failure neither counts
+/// nor breaks the row.
+#[must_use]
+pub fn holds(provider_failures: u32, retries: u32) -> bool {
+    provider_failures >= HOLD_AFTER.saturating_mul(retries.saturating_add(1))
+}
+
+/// The provider failures in a row that hold a worker.
+pub const HOLD_AFTER: u32 = 2;
+
+/// The retries without a completed turn after which only the Human may retry (CHG-001,
+/// decision 5).
+pub const MAX_RETRIES: u32 = 3;
 
 /// The ending an agent reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +172,18 @@ pub enum UnfinishedReason {
     Reported(Outcome),
     /// Descant ended the turn itself.
     Abandoned(AbandonCause),
+    /// The agent reported the turn failed by its provider ([`FailureClass::Provider`]).
+    ProviderFailed,
+    /// The agent refused to start the turn because of its provider.
+    ProviderRefused,
+}
+
+impl UnfinishedReason {
+    /// Whether the agent's provider ended the turn: what counts towards a hold.
+    #[must_use]
+    pub fn is_provider(self) -> bool {
+        matches!(self, Self::ProviderFailed | Self::ProviderRefused)
+    }
 }
 
 /// Proof that a turn completed. Only [`OpenTurn::settle`] makes one; using it consumes it.
@@ -253,8 +358,13 @@ impl OpenTurn {
         if end.agent_turn != self.agent_turn {
             return Settlement::Stray(self);
         }
+        let provider = end.failure.as_ref().is_some_and(Failure::is_provider);
         match end.outcome {
             Outcome::Completed => Settlement::Completed(CompletedTurn { turn: self }),
+            Outcome::Failed if provider => Settlement::Unfinished(UnfinishedTurn {
+                turn: self,
+                reason: UnfinishedReason::ProviderFailed,
+            }),
             Outcome::Interrupted | Outcome::Failed => Settlement::Unfinished(UnfinishedTurn {
                 turn: self,
                 reason: UnfinishedReason::Reported(end.outcome),
@@ -269,6 +379,19 @@ impl OpenTurn {
             turn: self,
             reason: UnfinishedReason::Abandoned(cause),
         }
+    }
+
+    /// Ends the turn unfinished because the agent refused to start it, for `failure` when the
+    /// agent said why: [`UnfinishedReason::ProviderRefused`] for its provider, else
+    /// [`AbandonCause::StartFailed`].
+    #[must_use]
+    pub fn refused(self, failure: Option<&Failure>) -> UnfinishedTurn {
+        let reason = if failure.is_some_and(Failure::is_provider) {
+            UnfinishedReason::ProviderRefused
+        } else {
+            UnfinishedReason::Abandoned(AbandonCause::StartFailed)
+        };
+        UnfinishedTurn { turn: self, reason }
     }
 
     fn change(&self, next: TurnRow) -> TurnChange {

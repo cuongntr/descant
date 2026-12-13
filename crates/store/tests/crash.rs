@@ -132,6 +132,7 @@ fn recovers(mut store: Store, bound: Option<&str>) {
     let end = ReportedEnd {
         agent_turn: None,
         outcome: Outcome::Completed,
+        failure: None,
     };
     let Settlement::Completed(proof) = open.settle(&end) else {
         panic!("completes")

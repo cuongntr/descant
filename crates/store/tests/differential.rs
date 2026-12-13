@@ -422,6 +422,7 @@ impl Pair {
                         let Settlement::Completed(proof) = open.settle(&ReportedEnd {
                             agent_turn: own,
                             outcome: Outcome::Completed,
+                            failure: None,
                         }) else {
                             unreachable!("its own id completes it")
                         };
@@ -533,6 +534,7 @@ impl Pair {
             How::Report(outcome) => open.settle(&ReportedEnd {
                 agent_turn,
                 outcome,
+                failure: None,
             }),
             How::Abandon(cause) => Settlement::Unfinished(open.abandon(cause)),
         };

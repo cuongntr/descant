@@ -52,7 +52,7 @@ fn a_worker_answers_the_human_through_its_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["team", "send", "start"]);
+    assert_eq!(names, ["team", "send", "start", "retry"]);
 
     let mut team = mcp.call("team", &json!({})).unwrap();
     // The worker's role card, its role prompt from the shipped score's file (AC-020).
@@ -96,7 +96,7 @@ fn a_worker_answers_the_human_through_its_tools() {
 fn a_workers_tools_are_refused_with_the_clis_codes() {
     let home = Home::new();
     home.ok(&["team", "found", &fixture("four-roles.toml")]);
-    let (_, credential) = start(&home, "builder");
+    let (builder, credential) = start(&home, "builder");
     let mut mcp = serve(&home, &credential);
     // `descant: <code>: <message>`
     let cli = |args: &[&str]| home.refused(args).split(": ").nth(1).unwrap().to_owned();
@@ -146,6 +146,18 @@ fn a_workers_tools_are_refused_with_the_clis_codes() {
         mcp.refused("send", &send("reviewer", "4")),
         "unknown_recipient"
     );
+
+    // A retry by a worker that did not start the one it names, as for `stop`; and of a worker
+    // that is not held, by its starter or the Human.
+    assert_eq!(
+        mcp.refused("retry", &json!({"participant": builder})),
+        "start_not_allowed"
+    );
+    assert_eq!(
+        mcp.refused("retry", &json!({"participant": tester})),
+        "not_held"
+    );
+    assert_eq!(cli(&["retry", &tester.to_string()]), "not_held");
 }
 
 /// AC-018's tool part: with the daemon gone, a tool call is `daemon_unreachable`; after a

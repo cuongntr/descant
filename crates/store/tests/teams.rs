@@ -31,6 +31,8 @@ fn founding_adds_the_human_in_the_founders_role_and_keeps_the_score() {
             role: RoleName::new("lead").unwrap(),
             kind: ParticipantKind::Human,
             started_by: None,
+            held: false,
+            retries: 0,
         }]
     );
     assert_eq!(

@@ -14,6 +14,26 @@ import { dirname, join } from "node:path";
 // src/generated/control.ts
 var PROTOCOL_VERSION = 5;
 var TOOLS = {
+  "retry": {
+    "description": "Retry a worker you started that Descant holds after two failed turns of its model provider, as Descant's alert about it says: its mail is offered to it again. Retry once the provider may answer again; after three retries without a completed turn only the Human may retry it.",
+    "method": "retry",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `retry` tool.",
+      "properties": {
+        "participant": {
+          "description": "The held worker's participant id, as Descant's alert about it names it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "participant"
+      ],
+      "type": "object"
+    }
+  },
   "send": {
     "description": "Send a mail to a participant of your team in Descant, by participant id or by role name. Mail is how you answer a mail you were given: its `from` is the sender's participant id; name its `mail` id in `reply_to`. The team's score decides whom you may message; a refusal says why, with a stable code.",
     "method": "send",
@@ -162,6 +182,26 @@ var ATTENDED_TOOLS = {
       },
       "required": [
         "score"
+      ],
+      "type": "object"
+    }
+  },
+  "retry": {
+    "description": "Retry a worker you started that Descant holds after two failed turns of its model provider, as Descant's alert about it says: its mail is offered to it again. Retry once the provider may answer again; after three retries without a completed turn only the Human may retry it.",
+    "method": "retry",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `retry` tool.",
+      "properties": {
+        "participant": {
+          "description": "The held worker's participant id, as Descant's alert about it names it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "participant"
       ],
       "type": "object"
     }

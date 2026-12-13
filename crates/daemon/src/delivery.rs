@@ -6,11 +6,11 @@
 //! Descant ends the turn itself. Every change goes through `domain`'s types and the store's
 //! write rule.
 
-use descant_domain::ids::{AgentTurnId, ParticipantId, SessionId, TeamId, TurnId};
+use descant_domain::ids::{AgentTurnId, ParticipantId, ParticipantKind, SessionId, TeamId, TurnId};
 use descant_domain::turn::{
-    AbandonCause, OpenTurn, ReportedEnd, Settlement, UnfinishedReason, UnfinishedTurn,
+    AbandonCause, Failure, OpenTurn, ReportedEnd, Settlement, UnfinishedReason, UnfinishedTurn,
 };
-use descant_store::{OfferedMail, RecordKind, Store, StoreError};
+use descant_store::{Alert, Hold, OfferedMail, RecordKind, Store, StoreError};
 
 /// A batch offered in a newly opened turn.
 #[derive(Debug)]
@@ -44,6 +44,10 @@ fn offer_to(
     session: Option<SessionId>,
 ) -> Result<Option<Offered>, StoreError> {
     if store.open_turn_of(worker)?.is_some() {
+        return Ok(None);
+    }
+    // A worker held after failed turns is offered nothing until a retry (CHG-001).
+    if session.is_none() && store.hold_of(worker)?.held.is_some() {
         return Ok(None);
     }
     let pending = store.pending_for(worker)?;
@@ -80,12 +84,15 @@ pub(crate) fn bind(
 }
 
 /// How a reported end left `worker`'s turns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Settled {
     /// It ended the open turn, completed: its batch is acknowledged.
     Completed,
     /// It ended the open turn unfinished: its batch is pending again, marked redelivered.
     Unfinished,
+    /// It ended the open turn as the second failure of the provider in a row: the worker is
+    /// held, its batch pending again, and these participants alerted.
+    Held(Vec<ParticipantId>),
     /// It named no open turn; it is in the team's record and changed nothing.
     Stray,
 }
@@ -108,8 +115,7 @@ pub(crate) fn settle(
     let (batch, settled) = match turn.settle(end) {
         Settlement::Completed(completed) => (completed.acknowledge(&offered), Settled::Completed),
         Settlement::Unfinished(unfinished) => {
-            record_unfinished(store, team, worker, &unfinished)?;
-            (unfinished.return_batch(&offered), Settled::Unfinished)
+            return end_unfinished(store, team, worker, unfinished, end.failure.as_ref());
         }
         Settlement::Stray(_) => {
             record_stray(store, team, worker, end)?;
@@ -133,14 +139,136 @@ pub(crate) fn abandon(
     let Some(turn) = store.open_turn_of(worker)? else {
         return Ok(());
     };
-    let id = turn.id();
+    end_unfinished(store, team, worker, turn.abandon(cause), None).map(|_| ())
+}
+
+/// Ends `worker`'s open turn, if it has one, because the agent refused to start it, for
+/// `failure` when the agent said why: a refusal of its provider counts towards a hold.
+pub(crate) fn refused(
+    store: &mut Store,
+    team: TeamId,
+    worker: ParticipantId,
+    failure: Option<&Failure>,
+) -> Result<Settled, StoreError> {
+    let Some(turn) = store.open_turn_of(worker)? else {
+        return Ok(Settled::Stray);
+    };
+    end_unfinished(store, team, worker, turn.refused(failure), failure)
+}
+
+/// Returns an unfinished turn's batch to pending, marked redelivered; at the second failure of
+/// the worker's provider in a row, with the hold and its alerts in the same transaction.
+fn end_unfinished(
+    store: &mut Store,
+    team: TeamId,
+    worker: ParticipantId,
+    unfinished: UnfinishedTurn,
+    failure: Option<&Failure>,
+) -> Result<Settled, StoreError> {
+    let id = unfinished.id();
     let offered = store.offered_in(id)?;
-    let unfinished = turn.abandon(cause);
+    let reason = unfinished.reason();
     record_unfinished(store, team, worker, &unfinished)?;
     let batch = unfinished
         .return_batch(&offered)
         .map_err(|e| StoreError::Corrupt(format!("ending turn {}: {e:?}", id.get())))?;
-    store.apply(&batch)
+    if reason.is_provider() {
+        // This turn's failure is not written yet: it is the one more.
+        let failures = store.provider_failures(worker)?.saturating_add(1);
+        let retries = store.hold_of(worker)?.retries;
+        if descant_domain::turn::holds(failures, retries) {
+            let hold = Hold {
+                team,
+                worker,
+                turn: id,
+                detail: format!(
+                    "worker {} is held after {failures} failed turns of its provider since its \
+                     last completed turn; a retry offers its mail again",
+                    worker.get()
+                ),
+            };
+            let alerts = alerts(store, team, worker, id, &Words::Held(failure))?;
+            store.apply_holding(&batch, &hold, &alerts)?;
+            return Ok(Settled::Held(alerts.iter().map(|a| a.recipient).collect()));
+        }
+    }
+    store.apply(&batch)?;
+    Ok(Settled::Unfinished)
+}
+
+/// What an alert says.
+pub(crate) enum Words<'a> {
+    /// The worker is held, after its provider's failure, in the agent's words when it gave any.
+    Held(Option<&'a Failure>),
+    /// The worker's agent is waiting on its provider in its open turn, in its words.
+    Waiting(&'a str),
+}
+
+/// One alert about `worker` for each of its recipients (FEAT-004 design, "Failed turns reported
+/// upward"): the participant that started it, or the Human when that participant is a worker
+/// that does not run. Its client id names the worker, the turn and the recipient, so a repeat
+/// writes nothing; the agent's words are given as a JSON string, so a recipient reads them as
+/// data.
+pub(crate) fn alerts(
+    store: &Store,
+    team: TeamId,
+    worker: ParticipantId,
+    turn: TurnId,
+    words: &Words<'_>,
+) -> Result<Vec<Alert>, StoreError> {
+    let members = store.members(team)?;
+    let Some(me) = members.iter().find(|m| m.id == worker) else {
+        return Ok(Vec::new());
+    };
+    let Some(human) = members.iter().find(|m| m.kind == ParticipantKind::Human) else {
+        return Ok(Vec::new());
+    };
+    let recipient = match me.started_by {
+        Some(by) if by != human.id => {
+            let runs = store.worker(by)?.is_some_and(|w| w.process.is_some());
+            if runs { by } else { human.id }
+        }
+        _ => human.id,
+    };
+    let (prefix, says, error) = match words {
+        Words::Held(failure) => (
+            "held",
+            format!(
+                "worker {} (role `{}`) is held: its model provider failed two of its turns in a \
+                 row. Its mail waits, pending, and nothing more is offered to it until it is \
+                 retried: `retry` with participant {}, once the provider may answer again.",
+                worker.get(),
+                me.role,
+                worker.get()
+            ),
+            failure.map_or("", |f| f.text.as_str()),
+        ),
+        Words::Waiting(text) => (
+            "waiting",
+            format!(
+                "worker {} (role `{}`) is waiting on its model provider in turn {}; its agent \
+                 retries on its own, and nothing is held.",
+                worker.get(),
+                me.role,
+                turn.get()
+            ),
+            *text,
+        ),
+    };
+    let error = serde_json::json!({ "agent_error": error });
+    let body = format!("This alert is Descant's, not the worker's: {says}\n{error}");
+    Ok(vec![Alert {
+        team,
+        worker,
+        recipient,
+        client_id: format!(
+            "{prefix}:{}:{}:{}",
+            worker.get(),
+            turn.get(),
+            recipient.get()
+        ),
+        body,
+    }])
 }
 
 fn open_turn(store: &Store, worker: ParticipantId, turn: TurnId) -> Result<OpenTurn, StoreError> {
@@ -162,6 +290,12 @@ fn record_unfinished(
 ) -> Result<(), StoreError> {
     let why = match turn.reason() {
         UnfinishedReason::Reported(outcome) => format!("the agent reported it {outcome:?}"),
+        UnfinishedReason::ProviderFailed => {
+            "the agent reported it failed by its model provider".to_owned()
+        }
+        UnfinishedReason::ProviderRefused => {
+            "the agent did not start it, because of its model provider".to_owned()
+        }
         UnfinishedReason::Abandoned(cause) => match cause {
             AbandonCause::ProcessExited => "the worker's process ended".to_owned(),
             AbandonCause::DaemonRestarted => "it was open when the daemon started".to_owned(),

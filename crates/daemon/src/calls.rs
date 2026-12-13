@@ -18,9 +18,9 @@ use descant_domain::team;
 use descant_domain::waiting::Attending;
 use descant_protocol::{
     Call, Caller, Credential, DaemonStatus, Faulted, FoundArgs, FoundResult, Health, Inbox,
-    InboxMail, MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, RoleEntry, SendArgs,
-    SendResult, SessionState, StartArgs, Stopping, TeamDescription, TeamHealth, TeamSummary, View,
-    ViewArgs, Waited, rpc_error,
+    InboxMail, MailPage, PROTOCOL_VERSION, Problem, Reachable, Response, RetryResult, RoleEntry,
+    SendArgs, SendResult, SessionState, StartArgs, Stopping, TeamDescription, TeamHealth,
+    TeamSummary, View, ViewArgs, Waited, rpc_error,
 };
 use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
 
@@ -367,6 +367,7 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         | Call::Send(_)
         | Call::Start(_)
         | Call::Stop(_)
+        | Call::Retry(_)
         | Call::TeamDescribe(_)
         | Call::SessionRegister(_)
         | Call::SessionEnd(_)
@@ -573,6 +574,37 @@ fn given(prompts: &BTreeMap<String, String>) -> descant_score::PromptFiles {
         .collect()
 }
 
+/// Ends the hold of `worker`, which `authorize` allowed `membership`'s participant to retry,
+/// and has its mail offered again.
+fn retry(
+    store: &mut Store,
+    id: u64,
+    membership: &Membership,
+    worker: ParticipantId,
+    call: &Call,
+) -> Result<Served, StoreError> {
+    let by = membership.participant;
+    let detail = format!(
+        "worker {} was retried by participant {}: its mail is offered again",
+        worker.get(),
+        by.get()
+    );
+    if !store.retry(membership.team, worker, by, &detail)? {
+        // Retried by another call since `authorize` read it.
+        let refusal = authorize::Refusal::NotHeld(worker);
+        return refuse_in_team(store, id, membership, call, &refusal).map(Served::Answer);
+    }
+    let retries = store.hold_of(worker)?.retries;
+    let response = Response::result(
+        id,
+        &RetryResult {
+            participant: worker.get(),
+            retries,
+        },
+    );
+    Ok(Served::Deliver(response, worker))
+}
+
 /// A call within `membership`'s team; `by_human` when the Human made it.
 fn team_call(
     store: &mut Store,
@@ -641,6 +673,7 @@ fn team_call(
             start_plan(store, id, &checked, membership, worker)
         }
         (Ok(Allowed::Stop(worker)), Call::Stop(_)) => Ok(Served::Stop { id, worker }),
+        (Ok(Allowed::Retry(worker)), Call::Retry(_)) => retry(store, id, membership, worker, call),
         (Ok(Allowed::Describe(reach)), Call::TeamDescribe(_)) => answer(Response::result(
             id,
             &TeamDescription {

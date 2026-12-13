@@ -21,6 +21,8 @@ fn member(id: u64, role: &str, kind: ParticipantKind) -> Member {
         role: RoleName::new(role).unwrap(),
         kind,
         started_by: None,
+        held: false,
+        retries: 0,
     }
 }
 

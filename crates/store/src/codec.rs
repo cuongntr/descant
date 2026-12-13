@@ -52,12 +52,16 @@ pub(crate) fn record_kind_to_sql(kind: RecordKind) -> &'static str {
         RecordKind::PermissionDenied => "permission_denied",
         RecordKind::Close => "close",
         RecordKind::Attendance => "attendance",
+        RecordKind::Held => "held",
+        RecordKind::Retry => "retry",
     }
 }
 
 pub(crate) fn record_kind_from_sql(text: &str) -> Result<RecordKind, StoreError> {
     match text {
         "refusal" => Ok(RecordKind::Refusal),
+        "held" => Ok(RecordKind::Held),
+        "retry" => Ok(RecordKind::Retry),
         "start" => Ok(RecordKind::Start),
         "stop" => Ok(RecordKind::Stop),
         "stray_end" => Ok(RecordKind::StrayEnd),
@@ -136,6 +140,8 @@ fn reason_to_sql(reason: UnfinishedReason) -> &'static str {
         UnfinishedReason::Abandoned(AbandonCause::StartFailed) => "abandoned:start_failed",
         UnfinishedReason::Abandoned(AbandonCause::SessionLeft) => "abandoned:session_left",
         UnfinishedReason::Abandoned(AbandonCause::BatchNotSeen) => "abandoned:batch_not_seen",
+        UnfinishedReason::ProviderFailed => "reported:failed:provider",
+        UnfinishedReason::ProviderRefused => "abandoned:start_failed:provider",
     }
 }
 
@@ -144,6 +150,8 @@ fn reason_from_sql(text: &str) -> Result<UnfinishedReason, StoreError> {
         "reported:completed" => UnfinishedReason::Reported(Outcome::Completed),
         "reported:interrupted" => UnfinishedReason::Reported(Outcome::Interrupted),
         "reported:failed" => UnfinishedReason::Reported(Outcome::Failed),
+        "reported:failed:provider" => UnfinishedReason::ProviderFailed,
+        "abandoned:start_failed:provider" => UnfinishedReason::ProviderRefused,
         "abandoned:process_exited" => UnfinishedReason::Abandoned(AbandonCause::ProcessExited),
         "abandoned:daemon_restarted" => UnfinishedReason::Abandoned(AbandonCause::DaemonRestarted),
         "abandoned:write_failed" => UnfinishedReason::Abandoned(AbandonCause::WriteFailed),

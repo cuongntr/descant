@@ -609,10 +609,13 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
     let events = one_turn(
         &real,
         &args,
-        "Do these three steps with your Descant tools, in this order, even if one fails, then \
-         reply with the single word: done. 1. Call mcp__descant__team. 2. Call \
-         mcp__descant__send with to = allower, body = PING, client_id = ping-1. 3. Call \
-         mcp__descant__start with role = allower.",
+        &format!(
+            "Do these four steps with your Descant tools, in this order, even if one fails, then \
+             reply with the single word: done. 1. Call mcp__descant__team. 2. Call \
+             mcp__descant__send with to = allower, body = PING, client_id = ping-1. 3. Call \
+             mcp__descant__start with role = allower. 4. Call mcp__descant__retry with \
+             participant = {worker}."
+        ),
     );
 
     let init = events
@@ -630,6 +633,7 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
     assert_eq!(
         listed,
         [
+            "mcp__descant__retry",
             "mcp__descant__send",
             "mcp__descant__start",
             "mcp__descant__team"
@@ -674,6 +678,8 @@ fn a_real_worker_lists_descants_tools_and_is_refused_with_the_clis_codes() {
     for (tool, code) in [
         (Tool::Send, Refusal::RouteNotAllowed),
         (Tool::Start, Refusal::StartNotAllowed),
+        // A worker did not start itself, so it may not retry itself.
+        (Tool::Retry, Refusal::StartNotAllowed),
     ] {
         let (_, given, failed) = call(tool);
         let expected = format!("\"refusal\":\"{}\"", code.code());
@@ -785,4 +791,30 @@ fn a_real_worker_follows_its_role_card() {
         assert!(sent["result"]["mail"].is_u64(), "{sent}");
         common::card_run(&mut c, &credential, worker, TURN_WAIT, &log)
     });
+}
+
+/// AC-023 for Claude Code: a worker whose model provider cannot be reached is held at its
+/// second failed turn, and the Human that started it gets Descant's alert with Claude Code's
+/// words. It spends no quota: nothing reaches the provider.
+#[test]
+fn a_real_worker_whose_provider_cannot_be_reached_is_held_and_the_human_alerted() {
+    let Some(real) = Real::new("a_real_worker_whose_provider_cannot_be_reached") else {
+        return;
+    };
+    plan_roles(&real.state, &[("refuser", "haiku")]);
+    let url = format!("http://127.0.0.1:{}", common::closed_port());
+    let mut env = real.env(&real.config);
+    env.push(("DESCANT_TEST_DESCANT", &real.descant));
+    env.push(("ANTHROPIC_BASE_URL", &url));
+    env.push(("CLAUDE_CODE_MAX_RETRIES", "1"));
+    let daemon = Daemon::start_real(&real.state, &env);
+    let mut c = daemon.connect();
+    let human = Human::found(&mut c, &daemon, &real.project);
+    let worker = human.start(&mut c, "refuser");
+    human.send(&mut c, worker, "1", "Reply with the single word: OK");
+    let alert = common::held_alert(&mut c, &human.credential, worker, TURN_WAIT);
+    assert!(
+        alert.contains("\"agent_error\":\"API Error: Connection refused"),
+        "{alert}"
+    );
 }

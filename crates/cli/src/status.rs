@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use descant_protocol::{MailState, ParticipantState, StateDir, Status, TeamStatus};
+use descant_protocol::{MailKind, MailState, ParticipantState, StateDir, Status, TeamStatus};
 
 use crate::daemon;
 
@@ -95,13 +95,14 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
                 MailState::Offered => "offered",
                 MailState::Acknowledged => "acknowledged",
             };
-            let _ = write!(
-                out,
-                "    mail {}: {} -> {}, {state}",
-                m.mail,
-                who(m.from),
-                who(m.to)
-            );
+            // An alert is Descant's, about the worker that is its sender (CHG-001).
+            let alert = m.kind == Some(MailKind::Alert);
+            let from = if alert {
+                format!("Descant about {}", who(m.from))
+            } else {
+                who(m.from)
+            };
+            let _ = write!(out, "    mail {}: {from} -> {}, {state}", m.mail, who(m.to));
             if let Some(kind) = m.kind {
                 let _ = write!(out, ", {}", kind.name());
             }
@@ -150,7 +151,7 @@ fn render_team(out: &mut String, team: &TeamStatus, now: i64) {
 
 #[cfg(test)]
 mod tests {
-    use descant_protocol::{MailKind, MailStatus, ParticipantStatus, RefusalEntry, WaitingEntry};
+    use descant_protocol::{MailStatus, ParticipantStatus, RefusalEntry, WaitingEntry};
 
     use super::*;
 
@@ -179,15 +180,26 @@ mod tests {
                     started_by: Some(1),
                 },
             ],
-            mail: vec![MailStatus {
-                mail: 7,
-                from: 1,
-                to: 2,
-                state: MailState::Recorded,
-                redelivered: true,
-                kind: Some(MailKind::Note),
-                reply_to: Some(5),
-            }],
+            mail: vec![
+                MailStatus {
+                    mail: 7,
+                    from: 1,
+                    to: 2,
+                    state: MailState::Recorded,
+                    redelivered: true,
+                    kind: Some(MailKind::Note),
+                    reply_to: Some(5),
+                },
+                MailStatus {
+                    mail: 8,
+                    from: 2,
+                    to: 1,
+                    state: MailState::Recorded,
+                    redelivered: false,
+                    kind: Some(MailKind::Alert),
+                    reply_to: None,
+                },
+            ],
             refusals: vec![RefusalEntry {
                 participant: Some(2),
                 detail: "route_not_allowed: send: the score does not let role `member` message \
@@ -225,6 +237,8 @@ mod tests {
             "    2 member: pi, stopped, isolation none, started by 1 (the Human)",
             "    mail 7: 1 (the Human) -> 2 (member), recorded, note, reply to mail 5, redelivered",
             "    mail 7: its recipient is stopped; acting: 1 (the Human)",
+            // An alert is Descant's, about the worker that is its sender.
+            "    mail 8: Descant about 2 (member) -> 1 (the Human), recorded, alert",
             "    10s ago 2 (member): route_not_allowed: send:",
             "team old (score slp): closed",
             NONE_PREVENTS_NOTHING,
