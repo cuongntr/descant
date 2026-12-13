@@ -242,8 +242,9 @@ and the stale index guard file a killed Git leaves in a copy whose worker is not
 resets the copy whatever state the crash left it in, and its event names what it discarded, so
 paths a crashed step 2 discarded are named in no event. The
 worker is not stopped; its next turn gets the dispatch notice, which names its branch and scope. A writable dispatch's notice also tells the writer to run Git from its copy's directory as
-plain `git add` and `git commit`, without `git -C` or `cd … &&`: the writer's launch allows
-Git commands without asking only as written there, and the boundary stays that narrow.
+plain `git add` and `git commit`, without `git -C` or `cd … &&`, each as a command of its own,
+not joined to another with `&&` or `;`: the writer's launch allows Git commands without asking
+only as written there, and the boundary stays that narrow.
 A lease is released by accept or abandon, kept by send back, superseded by reclaim.
 
 ### Handback and candidates
@@ -702,7 +703,10 @@ assignment or any word before `git`, an option of Git's own before the subcomman
 no meaning there, so `git commit -m "a;b"` commits with the message `a;b`. As for Claude Code's
 `acceptEdits`, this narrows a writer's asking, not what it can reach: `edit` and `write` are not
 bound to the copy, and a writer can change its copy's Git directory (Security, "What the levels
-do not prevent").
+do not prevent"). The reason the extension gives a writer's blocked call names what goes
+through without asking, the one plain Git command at a time included (WP-016: a real pi writer
+joined `git add` and `git commit` with `&&`, and the reason it was given, that it may only
+read, led it to stop).
 
 ## Contracts
 

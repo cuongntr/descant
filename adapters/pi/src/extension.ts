@@ -116,6 +116,20 @@ export function plainGit(command: unknown): boolean {
   );
 }
 
+/** Why a call of a refusing role's worker was blocked. */
+export const REFUSAL =
+  "Descant refused this: the role of this worker refuses permissions, so it may only read files and use Descant's tools";
+
+/**
+ * Why a call of a refusing writer was blocked: what it may do without asking, so that it runs
+ * its Git commands as they go through.
+ */
+export const WRITER_REFUSAL =
+  "Descant refused this: the role of this worker refuses permissions. As a writer it may read files, " +
+  "edit and write files, use Descant's tools, and run one plain Git command at a time: `git add`, " +
+  "`git commit`, `git status`, `git diff` or `git log`, each as a command of its own, not joined " +
+  "to another with `&&` or `;`, and without `cd` or `git -C`";
+
 /** The title of the question a refusing role asks; the daemon answers it no. */
 export const PERMISSION_TITLE = "descant: permission";
 
@@ -189,11 +203,7 @@ export default function descant(pi: ExtensionAPI, options?: AttendedOptions): vo
       if (allowed) {
         return undefined;
       }
-      return {
-        block: true,
-        reason:
-          "Descant refused this: the role of this worker refuses permissions, so it may only read files and use Descant's tools",
-      };
+      return { block: true, reason: writer ? WRITER_REFUSAL : REFUSAL };
     });
   }
 }

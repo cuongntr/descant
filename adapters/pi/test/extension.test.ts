@@ -11,7 +11,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { plainGit, words } from "../src/extension.ts";
+import { plainGit, REFUSAL, WRITER_REFUSAL, words } from "../src/extension.ts";
 import { TOOLS } from "../src/generated/control.ts";
 
 const bin = process.env["DESCANT_BIN"];
@@ -328,12 +328,16 @@ test("a writer refusing permissions edits, writes and commits without asking, an
     for (const command of NOT_PLAIN_GIT) {
       assert.ok(blocked(await toolCall({ toolName: "bash", input: { command } }, ctx)), command);
     }
+    // The refusal tells a writer what goes through: one plain Git command at a time.
+    const joined = await toolCall({ toolName: "bash", input: { command: "git add a && git commit -m a" } }, ctx);
+    assert.deepEqual(joined, { block: true, reason: WRITER_REFUSAL });
+    assert.ok(WRITER_REFUSAL.includes("each as a command of its own"));
     assert.ok(blocked(await toolCall({ toolName: "bash" }, ctx)));
     assert.ok(blocked(await toolCall({ toolName: "bash", input: {} }, ctx)));
     for (const name of ["powershell", "custom", "constructor"]) {
       assert.ok(blocked(await toolCall({ toolName: name, input: { command: "git add ." } }, ctx)), name);
     }
-    assert.equal(asked.length, NOT_PLAIN_GIT.length + 5);
+    assert.equal(asked.length, NOT_PLAIN_GIT.length + 6);
     assert.ok(asked.every((tool) => ["bash", "powershell", "custom", "constructor"].includes(tool)));
     asked.length = 0;
   }
@@ -346,7 +350,7 @@ test("a writer refusing permissions edits, writes and commits without asking, an
       ["write", {}],
       ["bash", { command: "git add ." }],
     ] as const) {
-      assert.ok(blocked(await toolCall({ toolName: name, input }, ctx)), name);
+      assert.deepEqual(await toolCall({ toolName: name, input }, ctx), { block: true, reason: REFUSAL }, name);
     }
     assert.deepEqual(asked, ["edit", "write", "bash"]);
     asked.length = 0;
