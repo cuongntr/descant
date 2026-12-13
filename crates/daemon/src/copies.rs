@@ -442,7 +442,11 @@ fn open_dir(dir: &OwnedFd, name: &CStr) -> Result<Opened, Errno> {
     };
     let mode = rustix::fs::fstat(&fd)?.st_mode;
     if mode & 0o700 != 0o700 {
-        rustix::fs::fchmod(&fd, owner_full(mode))?;
+        match rustix::fs::fchmod(&fd, owner_full(mode)) {
+            // Another user's directory, open already: what can be removed in it, is.
+            Ok(()) | Err(Errno::PERM) => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(Opened::Dir(fd))
 }
@@ -639,8 +643,31 @@ mod tests {
         untouched(&outside);
     }
 
+    /// Set in the child process [`a_tree_thousands_of_levels_deep_is_removed`] runs itself in,
+    /// so that its low limit on open files touches no other test.
+    const DEEP_CHILD: &str = "DESCANT_TEST_DEEP_REMOVAL_CHILD";
+
     #[test]
     fn a_tree_thousands_of_levels_deep_is_removed() {
+        if std::env::var_os(DEEP_CHILD).is_none() {
+            let name = "copies::tests::a_tree_thousands_of_levels_deep_is_removed";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--test-threads=1", "--nocapture"])
+                .env(DEEP_CHILD, "1")
+                .output()
+                .unwrap();
+            let shown = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{shown}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                shown.contains("1 passed"),
+                "the child ran the test: {shown}"
+            );
+            return;
+        }
         let (_root, copies, outside) = world();
         let tree = team(&copies).join("5/tree");
         std::fs::create_dir_all(&tree).unwrap();
@@ -663,16 +690,15 @@ mod tests {
             fd = rustix::fs::openat(&fd, "d", dir_flags(), Mode::empty()).unwrap();
         }
         drop(fd);
-        // Far fewer open files than levels: a removal that held one per level would run out.
+        // Far fewer open files than levels, in this child alone: a removal that held one per
+        // level would run out.
         let limit = rustix::process::getrlimit(Resource::Nofile);
         let low = Rlimit {
-            current: Some(512),
+            current: Some(limit.maximum.map_or(512, |hard| hard.min(512))),
             maximum: limit.maximum,
         };
         rustix::process::setrlimit(Resource::Nofile, low).unwrap();
-        let removed = copies.remove_team(TeamId::new(7), &HashSet::new());
-        rustix::process::setrlimit(Resource::Nofile, limit).unwrap();
-        removed.unwrap();
+        copies.remove_team(TeamId::new(7), &HashSet::new()).unwrap();
         assert!(std::fs::symlink_metadata(team(&copies)).is_err());
         untouched(&outside);
     }
