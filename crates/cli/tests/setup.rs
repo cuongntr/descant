@@ -313,6 +313,12 @@ fn setup_lists_then_sets_up_once_and_removal_puts_everything_back() {
         // AC-008, each statement.
         "Descant runs as your user",
         "Isolation level `none` prevents nothing",
+        // AC-010 of FEAT-004: what `worktree` does not prevent, and whose code verification runs.
+        "Isolation level `worktree` contains nothing either: a writer at that level works in a \
+         copy of its own, but can write anywhere you can, the team's repository and other copies \
+         included. A lease and a scope prevent collisions between cooperating writers, and the \
+         checks at handback detect what a writer changed in its own copy, not elsewhere.",
+        "verification runs the command the repository names in .descant/verification.toml",
         &format!("hook entries in {}", world.settings_path().display()),
         &format!(
             "the MCP server `descant` in {}",
@@ -326,6 +332,8 @@ fn setup_lists_then_sets_up_once_and_removal_puts_everything_back() {
     ] {
         assert!(listed.contains(said), "{said:?} not in:\n{listed}");
     }
+    // AC-010 of FEAT-004: no level is called containment.
+    assert!(!listed.to_lowercase().contains("containment"), "{listed}");
 
     world.ok(&["setup", "--yes"]);
     world.assert_set_up();

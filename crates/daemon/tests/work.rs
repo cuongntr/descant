@@ -6,6 +6,8 @@
 //! (WP-008) start in copies of their own, and a writable dispatch takes a lease and prepares the
 //! writer's copy, leaving the team's own repository as it was. A writer's commit is handed back
 //! as a candidate, refused with a code for each cause, and accepted in the store alone (WP-009).
+//! Writers at `worktree` hold leases side by side within the writer limit and disjoint scopes,
+//! and of concurrent dispatches whose scopes overlap exactly one wins (WP-011).
 
 #![allow(clippy::too_many_lines)]
 
@@ -2842,4 +2844,408 @@ fn paths_that_are_not_utf8_and_read_alike_are_recorded_once() {
     let (_, details) = world.events(a).pop().unwrap();
     assert_eq!(details["paths"], json!(["src/a\u{fffd}"]));
     assert_eq!(details["outside"], json!([]));
+}
+
+// --- Parallel writers at `worktree` (FEAT-004/WP-011). ---
+
+impl Caller {
+    /// Starts a worker of `role`, whose start answers with `level`; its participant id.
+    fn start_at(&self, c: &mut Connection, role: &str, level: &str) -> u64 {
+        let answer = self.call(c, "start", json!({"role": role}));
+        // AC-010: the control channel's answer about a worker names its level.
+        assert_eq!(answer["result"]["isolation"], level, "{answer}");
+        answer["result"]["participant"].as_u64().unwrap()
+    }
+}
+
+/// The team's holding leases, sorted, as (assignment, holder, state).
+fn holding_sorted(world: &World) -> Vec<(u64, u64, &'static str)> {
+    let mut holding = world.holding();
+    holding.sort_unstable();
+    holding
+}
+
+/// The level `status` shows for each of `workers`, as the Human reads it (AC-010).
+fn levels_in_status(c: &mut Connection, daemon: &Daemon, workers: &[u64]) -> Vec<String> {
+    let status = c.call("status", &json!({"credential": daemon.human_credential()}));
+    let participants = status["result"]["teams"][0]["participants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{status}"));
+    workers
+        .iter()
+        .map(|w| {
+            let p = participants
+                .iter()
+                .find(|p| p["participant"] == *w)
+                .unwrap_or_else(|| panic!("{status}"));
+            p["isolation"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// AC-009's dispatches, by `dispatcher` to three writers at `worktree`: two with disjoint
+/// scopes hold live leases at once, each in its own copy on its assignment's branch at the
+/// exact base; a third whose scope overlaps the first's is refused `scope_conflict` naming both
+/// paths and the first assignment, before anything starts; then both hand back a commit while
+/// the other's lease is live. The two assignments' numbers.
+fn two_disjoint_writers_and_an_overlapping_third(
+    world: &World,
+    c: &mut Connection,
+    dispatcher: &Caller,
+    peers: &[u64],
+) -> (u64, u64) {
+    let base = world.head();
+    let team = world.store().teams().unwrap()[0].id.get();
+    let first = dispatcher.writable(c, &["src"]);
+    let second = dispatcher.writable(c, &["docs"]);
+    let third = dispatcher.writable(c, &["src/parser"]);
+    let third_before = (branch_of(&world.tree(peers[2])), world.events(third));
+    for (a, peer) in [(first, peers[0]), (second, peers[1])] {
+        done(&dispatcher.dispatch(c, a, &peer.to_string()));
+    }
+    assert_eq!(
+        holding_sorted(world),
+        [(first, peers[0], "live"), (second, peers[1], "live")]
+    );
+    for (a, peer) in [(first, peers[0]), (second, peers[1])] {
+        let tree = world.tree(peer);
+        assert_eq!(branch_of(&tree), format!("descant/{team}/{a}"));
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), base);
+    }
+    assert_ne!(world.tree(peers[0]), world.tree(peers[1]));
+
+    let answer = dispatcher.dispatch(c, third, &peers[2].to_string());
+    assert_eq!(refusal(&answer), "scope_conflict", "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "scope path `src/parser` overlaps `src`, which assignment {first} holds"
+        )),
+        "{answer}"
+    );
+    // Nothing started: no lease, no event, the third writer's copy where it was.
+    assert_eq!(holding_sorted(world).len(), 2);
+    assert_eq!(
+        (branch_of(&world.tree(peers[2])), world.events(third)),
+        third_before
+    );
+
+    // Both write and hand back, side by side.
+    commit(
+        &world.tree(peers[0]),
+        &[
+            ("src/lib.rs", Some("first\n")),
+            ("lib/free.md", Some("first\n")),
+        ],
+        "first",
+    );
+    commit(
+        &world.tree(peers[1]),
+        &[
+            ("docs/guide.md", Some("second\n")),
+            ("lib/free.md", Some("second\n")),
+        ],
+        "second",
+    );
+    for (a, peer) in [(first, peers[0]), (second, peers[1])] {
+        let answer = worker(world, peer).hand_back_commit(c, a, json!({}));
+        assert_eq!(done(&answer)["state"], "handed_back", "{answer}");
+        assert_eq!(done(&answer)["candidate"], 1, "{answer}");
+    }
+    (first, second)
+}
+
+/// AC-009 under the shipped `slp`, with stand-in writers, and AC-011: the lead, started by the
+/// supervisor, starts peers at `worktree` and dispatches two disjoint assignments that work at
+/// once and hand back, and an overlapping third is refused naming the path. A path outside the
+/// first's scope that no one else holds or changed is reported and accepted without override;
+/// the same path in the second's candidate is contested by the first's open candidate, and its
+/// acceptance needs an override with a reason. The control channel shows each worker's level.
+#[test]
+fn ac_009_ac_011_parallel_writers_under_slp() {
+    let world = World::new();
+    plan_roles(
+        &world.state,
+        &[("lead", "completed"), ("peer", "completed")],
+    );
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let slp = descant_score::shipped("slp").unwrap();
+    assert!(found(&mut c, &daemon, "slp", slp, &world.project)["result"].is_object());
+    let lead_id = human(&daemon).start_at(&mut c, "lead", "none");
+    let lead = worker(&world, lead_id);
+    let peers: Vec<u64> = (0..3)
+        .map(|_| lead.start_at(&mut c, "peer", "worktree"))
+        .collect();
+    assert_eq!(
+        levels_in_status(&mut c, &daemon, &[lead_id, peers[0], peers[1], peers[2]]),
+        ["none", "worktree", "worktree", "worktree"]
+    );
+
+    let (first, second) =
+        two_disjoint_writers_and_an_overlapping_third(&world, &mut c, &lead, &peers);
+    let (_, details) = world.events(first).pop().unwrap();
+    assert_eq!(details["outside"], json!(["lib/free.md"]));
+    assert_eq!(details["contested"], json!([]));
+    let (_, details) = world.events(second).pop().unwrap();
+    assert_eq!(details["outside"], json!(["lib/free.md"]));
+    assert_eq!(details["contested"], json!(["lib/free.md"]));
+
+    // Uncontested: accepted without an override.
+    let accept = |c: &mut Connection, a: u64, extra: Value| {
+        let mut args = json!({"assignment": a, "decision": "accept", "candidate": 1});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        lead.call(c, "decide", args)
+    };
+    let answer = accept(&mut c, first, json!({}));
+    assert_eq!(done(&answer)["state"], "accepted", "{answer}");
+    let (_, details) = world.events(first).pop().unwrap();
+    assert!(details.get("override_covers").is_none(), "{details}");
+    // Contested: refused until an override with a reason.
+    let answer = accept(&mut c, second, json!({}));
+    assert_eq!(refusal(&answer), "override_needed", "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("contested paths: lib/free.md"),
+        "{answer}"
+    );
+    let answer = accept(
+        &mut c,
+        second,
+        json!({"override": true, "reason": "Both agree."}),
+    );
+    assert_eq!(done(&answer)["state"], "accepted", "{answer}");
+    let (_, details) = world.events(second).pop().unwrap();
+    assert_eq!(details["override_covers"], json!(["contested"]));
+    assert!(world.holding().is_empty());
+}
+
+/// AC-009 under the shipped `lead-reviewer`, with stand-in writers: the lead, the Human,
+/// dispatches two disjoint assignments to peers at `worktree`, which work at once and both hand
+/// back; an overlapping third is refused naming the path.
+#[test]
+fn ac_009_parallel_writers_under_lead_reviewer() {
+    let world = World::new();
+    plan_roles(
+        &world.state,
+        &[("peer", "completed"), ("reviewer", "completed")],
+    );
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let text = descant_score::shipped("lead-reviewer").unwrap();
+    let answer = c.call(
+        "team.found",
+        &json!({"credential": daemon.human_credential(), "score": "lead-reviewer",
+                "score_text": text, "prompts": common::shipped_prompts("lead-reviewer"),
+                "directory": world.project, "name": "crew"}),
+    );
+    assert_eq!(answer["result"]["role"], "lead", "{answer}");
+    let lead = human(&daemon);
+    let peers: Vec<u64> = (0..3)
+        .map(|_| lead.start_at(&mut c, "peer", "worktree"))
+        .collect();
+    let reviewer = lead.start_at(&mut c, "reviewer", "none");
+    assert_eq!(
+        levels_in_status(&mut c, &daemon, &[peers[0], reviewer]),
+        ["worktree", "none"]
+    );
+    let (first, second) =
+        two_disjoint_writers_and_an_overlapping_third(&world, &mut c, &lead, &peers);
+    for a in [first, second] {
+        let (kind, _) = world.events(a).pop().unwrap();
+        assert_eq!(kind, "handed_back");
+    }
+    assert_eq!(world.holding().len(), 2, "kept while their candidates wait");
+}
+
+/// AC-009's limit: in `slp` with a writer limit of two, a third disjoint dispatch while two
+/// writers are live is refused `writer_limit` naming the limit, and nothing starts.
+#[test]
+fn ac_009_a_third_disjoint_writer_is_refused_naming_the_limit_of_two() {
+    let world = World::new();
+    plan_roles(
+        &world.state,
+        &[("lead", "completed"), ("peer", "completed")],
+    );
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let slp = descant_score::shipped("slp").unwrap();
+    assert!(slp.contains("max_writers = 3\n"));
+    let two = slp.replace("max_writers = 3\n", "max_writers = 2\n");
+    assert!(found(&mut c, &daemon, "slp", &two, &world.project)["result"].is_object());
+    let lead_id = human(&daemon).start_at(&mut c, "lead", "none");
+    let lead = worker(&world, lead_id);
+    let peers: Vec<u64> = (0..3)
+        .map(|_| lead.start_at(&mut c, "peer", "worktree"))
+        .collect();
+    let scopes: [&[&str]; 3] = [&["src"], &["docs"], &["lib"]];
+    let assignments: Vec<u64> = scopes.iter().map(|s| lead.writable(&mut c, s)).collect();
+    for i in 0..2 {
+        done(&lead.dispatch(&mut c, assignments[i], &peers[i].to_string()));
+    }
+    let answer = lead.dispatch(&mut c, assignments[2], &peers[2].to_string());
+    assert_eq!(refusal(&answer), "writer_limit", "{answer}");
+    assert!(
+        answer["error"]["message"].as_str().unwrap().contains(
+            "the team has 2 writers already, as many as its score's `max_writers` allows"
+        ),
+        "{answer}"
+    );
+    assert_eq!(holding_sorted(&world).len(), 2);
+    assert_eq!(branch_of(&world.tree(peers[2])), "HEAD");
+    assert_eq!(
+        world.events(assignments[2]).len(),
+        1,
+        "created, nothing more"
+    );
+}
+
+/// Writers at `worktree` beside a writer at `none`.
+const MIXED_SCORE: &str = r#"descant_score = 1
+founder = "lead"
+
+[roles.lead]
+may_message = ["peer", "solo"]
+may_start = ["peer", "solo"]
+work = ["create", "dispatch", "answer", "decide"]
+
+[roles.peer]
+max_instances = 4
+may_message = ["lead"]
+work = ["write"]
+isolation = "worktree"
+
+[roles.solo]
+may_message = ["lead"]
+work = ["write"]
+"#;
+
+/// AC-009 with the levels mixed, as the design says: writers at `worktree` hold leases side by
+/// side, but a writer at `none` excludes every other: its dispatch is refused `writer_limit`
+/// naming a holder while one at `worktree` holds a lease, and once it holds one, a dispatch to
+/// a writer at `worktree` is refused naming it.
+#[test]
+fn ac_009_a_writer_at_none_excludes_writers_at_worktree_and_they_it() {
+    let world = World::new();
+    plan_roles(
+        &world.state,
+        &[("peer", "completed"), ("solo", "completed")],
+    );
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    assert!(found(&mut c, &daemon, "mixed", MIXED_SCORE, &world.project)["result"].is_object());
+    let lead = human(&daemon);
+    let peers = [
+        lead.start_at(&mut c, "peer", "worktree"),
+        lead.start_at(&mut c, "peer", "worktree"),
+    ];
+    let solo = lead.start_at(&mut c, "solo", "none");
+    assert_eq!(
+        levels_in_status(&mut c, &daemon, &[peers[0], peers[1], solo]),
+        ["worktree", "worktree", "none"]
+    );
+    let src = lead.writable(&mut c, &["src"]);
+    let docs = lead.writable(&mut c, &["docs"]);
+    let lib = lead.writable(&mut c, &["lib"]);
+    done(&lead.dispatch(&mut c, src, &peers[0].to_string()));
+    done(&lead.dispatch(&mut c, docs, &peers[1].to_string()));
+
+    let answer = lead.dispatch(&mut c, lib, &solo.to_string());
+    assert_eq!(refusal(&answer), "writer_limit", "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "a writer at isolation `none` excludes every other, and participant {} holds a lease",
+            peers[0]
+        )),
+        "{answer}"
+    );
+    assert_eq!(branch_of(&world.tree(solo)), "HEAD");
+
+    for a in [src, docs] {
+        done(&lead.abandon(&mut c, a));
+    }
+    assert!(world.holding().is_empty());
+    done(&lead.dispatch(&mut c, lib, &solo.to_string()));
+    let tests = lead.writable(&mut c, &["tests"]);
+    let answer = lead.dispatch(&mut c, tests, &peers[0].to_string());
+    assert_eq!(refusal(&answer), "writer_limit", "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("participant {solo} holds a lease")),
+        "{answer}"
+    );
+    assert_eq!(world.holding(), [(lib, solo, "live")]);
+}
+
+/// Writable dispatches whose scopes overlap, sent at once on connections of their own to four
+/// writers: exactly one wins, every other is refused `scope_conflict`, and no loser's copy
+/// moves; repeated, each round after the winner's assignment is abandoned.
+#[test]
+fn of_concurrent_dispatches_whose_scopes_overlap_exactly_one_wins() {
+    const ROUNDS: usize = 6;
+    let world = World::new();
+    plan_roles(&world.state, &[("peer", "completed")]);
+    let daemon = Daemon::start(&world.state);
+    let mut c = daemon.connect();
+    let text = descant_score::shipped("lead-reviewer").unwrap();
+    let answer = c.call(
+        "team.found",
+        &json!({"credential": daemon.human_credential(), "score": "lead-reviewer",
+                "score_text": text, "prompts": common::shipped_prompts("lead-reviewer"),
+                "directory": world.project, "name": "crew"}),
+    );
+    assert!(answer["result"].is_object(), "{answer}");
+    let lead = human(&daemon);
+    let peers: Vec<u64> = (0..4)
+        .map(|_| lead.start_at(&mut c, "peer", "worktree"))
+        .collect();
+    // Any two of these overlap.
+    let scopes: [&[&str]; 4] = [&["src"], &["src/a"], &["src/a/b"], &["src/a/b/c.rs"]];
+    let mut winners = std::collections::BTreeSet::new();
+    for round in 0..ROUNDS {
+        let assignments: Vec<u64> = scopes.iter().map(|s| lead.writable(&mut c, s)).collect();
+        let before: Vec<String> = peers.iter().map(|p| branch_of(&world.tree(*p))).collect();
+        let barrier = std::sync::Barrier::new(peers.len());
+        let answers: Vec<Value> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..peers.len())
+                .map(|i| {
+                    let mut c = daemon.connect();
+                    let lead = human(&daemon);
+                    let (a, to, barrier) = (assignments[i], peers[i], &barrier);
+                    s.spawn(move || {
+                        barrier.wait();
+                        lead.dispatch(&mut c, a, &to.to_string())
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let won: Vec<usize> = (0..peers.len())
+            .filter(|i| answers[*i].get("result").is_some())
+            .collect();
+        assert_eq!(won.len(), 1, "round {round}: {answers:?}");
+        let winner = won[0];
+        winners.insert(winner);
+        for (i, answer) in answers.iter().enumerate() {
+            if i != winner {
+                assert_eq!(refusal(answer), "scope_conflict", "round {round}: {answer}");
+                assert_eq!(branch_of(&world.tree(peers[i])), before[i], "round {round}");
+            }
+        }
+        assert_eq!(
+            world.holding(),
+            [(assignments[winner], peers[winner], "live")],
+            "round {round}"
+        );
+        done(&lead.abandon(&mut c, assignments[winner]));
+        assert!(world.holding().is_empty(), "round {round}");
+    }
+    eprintln!("winners over {ROUNDS} rounds: {winners:?}");
 }

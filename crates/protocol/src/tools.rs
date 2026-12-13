@@ -437,7 +437,9 @@ impl Tool {
             }
             Self::Start => {
                 "Start a new worker in your team in Descant for a role the team's score lets you \
-                 start. Answers with its participant id, which you can send mail to."
+                 start. Answers with its participant id, which you can send mail to, and its \
+                 isolation level, `none` or `worktree`: neither keeps it from writing anywhere \
+                 your user can."
             }
             Self::Retry => {
                 "Retry a worker you started that Descant holds after two failed turns of its \

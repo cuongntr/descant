@@ -1313,7 +1313,7 @@ fn running_warning(s: &mut Setup<'_>, claude: bool, codex: bool, pi: bool) -> Re
     Ok(())
 }
 
-/// The statements AC-008 requires, in plain words.
+/// The statements AC-008 of FEAT-003 and AC-010 of FEAT-004 require, in plain words.
 fn statements(
     s: &mut Setup<'_>,
     home: Option<&ClaudeCodeHome>,
@@ -1329,6 +1329,14 @@ fn statements(
     say!(
         s,
         "- Isolation level `none` prevents nothing: a worker at that level can read and write anywhere you can."
+    )?;
+    say!(
+        s,
+        "- Isolation level `worktree` contains nothing either: a writer at that level works in a copy of its own, but can write anywhere you can, the team's repository and other copies included. A lease and a scope prevent collisions between cooperating writers, and the checks at handback detect what a writer changed in its own copy, not elsewhere."
+    )?;
+    say!(
+        s,
+        "- In a team with work rules, verification runs the command the repository names in .descant/verification.toml, read at each assignment's base commit, as you and with your rights, as if you ran it by hand: reading it at the base keeps a writer from choosing it, not the command from doing harm."
     )?;
     if let Some(home) = home {
         say!(

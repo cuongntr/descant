@@ -12,6 +12,14 @@ use crate::daemon;
 pub(crate) const NONE_PREVENTS_NOTHING: &str = "isolation `none` prevents nothing: the worker \
     can read and write anywhere you can, as you";
 
+/// What isolation level `worktree` does not prevent, in the words `start` uses (FEAT-004
+/// design, "Security"; AC-010).
+pub(crate) const WORKTREE_PREVENTS_NOTHING_ELSEWHERE: &str = "isolation `worktree` contains \
+    nothing: the writer works in a copy of its own but can write anywhere you can, the \
+    team's repository and other copies included; a lease and a scope prevent collisions between \
+    cooperating writers, and the checks at handback detect what a writer changed in its own \
+    copy, not elsewhere";
+
 pub(crate) fn status(state: &StateDir) -> Result<(), String> {
     let (mut client, credential) = daemon::as_human(state)?;
     let status = client.status(&credential).map_err(|e| e.to_string())?;

@@ -279,8 +279,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// `descant start`, as the Human: the worker's id and isolation level, what level `none` does
-/// not prevent (AC-014), and any warning.
+/// `descant start`, as the Human: the worker's id and isolation level, what its level does not
+/// prevent (AC-010, AC-014), and any warning.
 fn start(state: &StateDir, args: StartArgs) -> Result<(), String> {
     let (mut client, credential) = daemon::as_human(state)?;
     let started = client.start(&credential, args).map_err(|e| e.to_string())?;
@@ -288,8 +288,10 @@ fn start(state: &StateDir, args: StartArgs) -> Result<(), String> {
         "participant {}, isolation {}",
         started.participant, started.isolation
     );
-    if started.isolation == "none" {
-        println!("{}.", status::NONE_PREVENTS_NOTHING);
+    match started.isolation.as_str() {
+        "none" => println!("{}.", status::NONE_PREVENTS_NOTHING),
+        "worktree" => println!("{}.", status::WORKTREE_PREVENTS_NOTHING_ELSEWHERE),
+        _ => {}
     }
     if let Some(warning) = started.warning {
         eprintln!("warning: {warning}");

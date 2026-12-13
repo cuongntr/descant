@@ -378,7 +378,7 @@ var TOOLS = {
     }
   },
   "start": {
-    "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to.",
+    "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to, and its isolation level, `none` or `worktree`: neither keeps it from writing anywhere your user can.",
     "method": "start",
     "parameters": {
       "additionalProperties": false,
@@ -833,7 +833,7 @@ var ATTENDED_TOOLS = {
     }
   },
   "start": {
-    "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to.",
+    "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to, and its isolation level, `none` or `worktree`: neither keeps it from writing anywhere your user can.",
     "method": "start",
     "parameters": {
       "additionalProperties": false,

@@ -2153,7 +2153,7 @@
           ]
         },
         "isolation": {
-          "description": "A worker's isolation level; `none` prevents no write anywhere the Human can write.",
+          "description": "A worker's isolation level, `none` or `worktree`. Neither contains anything: the\nworker can write anywhere the Human can, the team's repository and other writers' copies\nincluded; at `worktree` a lease and a scope prevent collisions between cooperating writers,\nand the checks at handback detect what a writer changed in its own copy, not elsewhere.",
           "type": [
             "string",
             "null"
@@ -3296,7 +3296,7 @@
       "description": "The result of `start`: the worker's process has started.",
       "properties": {
         "isolation": {
-          "description": "The worker's isolation level; `none` prevents no write anywhere the Human can write.",
+          "description": "The worker's isolation level, `none` or `worktree`. Neither contains anything: the\nworker can write anywhere the Human can, the team's repository and other writers' copies\nincluded; at `worktree` a lease and a scope prevent collisions between cooperating writers,\nand the checks at handback detect what a writer changed in its own copy, not elsewhere.",
           "type": "string"
         },
         "participant": {
@@ -3930,7 +3930,7 @@
       }
     },
     "start": {
-      "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to.",
+      "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to, and its isolation level, `none` or `worktree`: neither keeps it from writing anywhere your user can.",
       "method": "start",
       "params": {
         "$ref": "#/$defs/StartParams"
@@ -4122,7 +4122,7 @@
       }
     },
     "start": {
-      "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to.",
+      "description": "Start a new worker in your team in Descant for a role the team's score lets you start. Answers with its participant id, which you can send mail to, and its isolation level, `none` or `worktree`: neither keeps it from writing anywhere your user can.",
       "method": "start",
       "params": {
         "$ref": "#/$defs/StartParams"

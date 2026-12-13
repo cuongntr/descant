@@ -1124,7 +1124,10 @@ pub struct ParticipantStatus {
     /// The agent a worker runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// A worker's isolation level; `none` prevents no write anywhere the Human can write.
+    /// A worker's isolation level, `none` or `worktree`. Neither contains anything: the
+    /// worker can write anywhere the Human can, the team's repository and other writers' copies
+    /// included; at `worktree` a lease and a scope prevent collisions between cooperating writers,
+    /// and the checks at handback detect what a writer changed in its own copy, not elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<String>,
     /// The participant that started a worker.
@@ -1390,7 +1393,10 @@ pub struct FoundResult {
 pub struct StartResult {
     /// The worker's participant id: new, or the one started again.
     pub participant: u64,
-    /// The worker's isolation level; `none` prevents no write anywhere the Human can write.
+    /// The worker's isolation level, `none` or `worktree`. Neither contains anything: the
+    /// worker can write anywhere the Human can, the team's repository and other writers' copies
+    /// included; at `worktree` a lease and a scope prevent collisions between cooperating writers,
+    /// and the checks at handback detect what a writer changed in its own copy, not elsewhere.
     pub isolation: String,
     /// What the Human should know of this start, such as an agent's version this Descant was
     /// not tested with (REQ-041); absent when there is nothing.

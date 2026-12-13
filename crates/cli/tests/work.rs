@@ -480,3 +480,44 @@ fn the_human_verifies_a_candidate_and_reads_its_log() {
     let said = home.refused(&["verification", "log", "9"]);
     assert!(said.contains("no verification run 9"), "{said}");
 }
+
+/// AC-010 for `start` and `status` (FEAT-004/WP-011): a writer of the shipped `lead-reviewer`
+/// starts at `worktree`, and `start` says in plain words what that level does not prevent;
+/// `status` shows each worker's level; no text calls a level containment.
+#[test]
+fn start_shows_a_writers_level_and_what_worktree_does_not_prevent() {
+    let home = Home::new();
+    let (repo, _) = repository(&home);
+    let out = home.descant_in(&repo, &["team", "found", "lead-reviewer"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let said = home.ok(&["start", "peer"]);
+    let (first, rest) = said.split_once('\n').unwrap();
+    let peer = first
+        .strip_prefix("participant ")
+        .and_then(|rest| rest.strip_suffix(", isolation worktree"))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert_eq!(
+        rest.trim_end(),
+        "isolation `worktree` contains nothing: the writer works in a copy of its own but can \
+         write anywhere you can, the team's repository and other copies included; a lease and a \
+         scope prevent collisions between cooperating writers, and the checks at handback \
+         detect what a writer changed in its own copy, not elsewhere."
+    );
+    let reviewer = home.start(&["reviewer"]);
+    let status = home.ok(&["status"]);
+    assert!(
+        status.contains(&format!(
+            "    {peer} peer: claude-code, running, isolation worktree"
+        )),
+        "{status}"
+    );
+    assert!(
+        status.contains(&format!(
+            "    {reviewer} reviewer: claude-code, running, isolation none"
+        )),
+        "{status}"
+    );
+    for text in [&said, &status] {
+        assert!(!text.to_lowercase().contains("containment"), "{text}");
+    }
+}

@@ -719,14 +719,16 @@ migrates one with mail, turns and deliveries (AC-019).
   rewritten `.git` file, and checks that none runs or redirects any `repo` call. A writer that changes its
   configuration between the check and the call is RISK-007.
 - **Trust.** The verification command is the repository's code, run as the Human, as the Human
-  runs it by hand; setup's and `team found`'s text say so for a team with work rules. Reading the
+  runs it by hand; setup's and `team found`'s text say so for a team with work rules (setup,
+  which knows no team, says it of every team with work rules). Reading the
   definition at the base keeps a writer from choosing it; it does not make the command safe
   (brief, Out).
 - **What the levels do not prevent.** `none` and `worktree` contain nothing: a writer can write
   anywhere its user can, the team's repository and other copies included; a lease and a scope
   prevent collisions between cooperating writers, and the checks at handback detect what a
   writer changed in its own copy, not elsewhere. Every view and `start` say this in those words
-  (AC-010).
+  (AC-010). On the control channel, whose answers carry the level's name alone, the schema's
+  description of each `isolation` field and the `start` tool's description say it.
 - **No new credential**; work calls are authorized as today, each by `domain` (INV-003).
 - **Output.** Verification logs may hold secrets the command prints; they are 0600 in the state
   directory and never copied to the store or a log (INV-006).
