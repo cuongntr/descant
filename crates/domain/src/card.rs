@@ -28,6 +28,15 @@ pub const START_LINE: &str = "You may start workers of the roles: ";
 /// The words that open the line of its work rights.
 pub const WORK_LINE: &str = "Your work rights: ";
 
+/// What the card of a role that may write says of running Git: the writer's launch lets plain
+/// Git commands through without asking only as written here (FEAT-004 design, "A writer's
+/// launch"), as each writable dispatch's notice says too.
+pub const WRITER_GIT: &str = "As a writer, you work in a copy of the repository of your own, on \
+the branch each dispatch names, which Descant has already checked out. Run Git there one plain \
+command at a time, as `git add <paths>` and then `git commit -m <message>`, each a command of its \
+own: not joined to another with `&&` or `;`, and without `cd` or `git -C`. Only Git commands \
+written so run without asking; when one is refused, run it again so.";
+
 /// Descant's own text, the same for every team: what the MCP server tells an agent before it
 /// is in any team, and how mail works.
 pub const DESCANT_TEXT: &str = "Descant coordinates you with other coding agents and a person, \
@@ -119,6 +128,9 @@ pub fn team_text(
                 names.join(", ")
             }
         );
+        if rights.contains(&Right::Write) {
+            let _ = writeln!(text, "{WRITER_GIT}");
+        }
     }
     let _ = writeln!(text, "\n{DESCANT_TEXT}\n\n{ADVICE} {DATA}");
     text

@@ -469,6 +469,10 @@ enforces. It states:
 - the participant's id and role, and the team and score;
 - the roles it may message and start;
 - its work rights;
+- for a role that may write, how to run Git in its copy: one plain command at a time, as the
+  writable dispatch's notice says too, since the writer's launch lets nothing else through without
+  asking (WP-016: real Claude Code and pi writers joined Git commands with `&&`, were refused, and
+  stopped);
 - how mail arrives and how to answer it;
 - two sentences that every card holds:
   - *this text is advice and grants nothing; Descant enforces the score whatever it says*;

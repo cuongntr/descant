@@ -90,6 +90,12 @@ fn ac_020_each_shipped_roles_team_text_states_what_authorize_allows() {
                 .map(|r| r.name().to_owned())
                 .collect();
             let shown = card::listed_on(&text, WORK_LINE);
+            // A writer is told how to run Git so that its commits go through.
+            assert_eq!(
+                text.contains(card::WRITER_GIT),
+                rights.iter().any(|r| r == "write"),
+                "{at}"
+            );
             if score.has_work_rules() {
                 assert_eq!(shown, Some(rights), "{at}");
             } else {
