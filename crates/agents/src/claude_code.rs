@@ -45,7 +45,7 @@ const SUB_AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
 
 /// The versions this Descant was tested with: its transcripts were recorded from them, and the
 /// tests against the real agent passed on them (RISK-002).
-pub const TESTED: &[&str] = &["2.1.337", "2.1.341"];
+pub const TESTED: &[&str] = &["2.1.337", "2.1.341", "2.1.346"];
 
 /// The versions known to break Descant, each with the reason.
 pub const BREAKING: &[(&str, &str)] = &[];
