@@ -299,3 +299,39 @@ FINDINGS:
   6. Codex error text in the team record — nit, fixed words
   7. alert wording after retries — nit, fixed
 ```
+
+```text
+ITEM: FEAT-004/WP-006
+RESULT: ready to accept
+COMMIT: c902a3c (a5cb5f5, 2d5ebdb, 2a30686, c902a3c)
+TREE: eea947919e2082d15ddf205e1391eb94668d39a6
+VERIFIED: full — cargo xtask verify on the branch — pass on 2a30686 and on c902a3c (fmt, clippy pedantic, every test, pi build and tests, dependency direction, offline scenarios); merged to main by fast-forward, same tree
+ACCEPTANCE:
+  founding — pass — daemon work.rs a_team_with_work_rules_is_founded_only_inside_a_repository_and_records_it (outside: not_a_repository, nothing kept; inside: top and Git directory recorded; a conversation-only score founds anywhere with no repository), a_team_with_work_rules_is_not_founded_in_a_sha256_repository (design § Security, risk accepted at WP-004)
+  AC-002 for create and dispatch — pass — work.rs ac_002_an_assignment_created_by_the_lead_of_slp_is_dispatched_to_a_peer_and_listed (lead creates and dispatches to a peer; the peer's next turn gets the notice, kind task; acknowledged by its completed turn; assignments lists it with its history, actor and time; supervisor and peer refused work_not_allowed, refusals in the team record without the outcome text); a_conversation_only_team_refuses_every_work_method; CLI tests/work.rs for descant assignment create|dispatch|list|show
+  AC-003 for create and dispatch — pass — crash tests at the store's assignment, create, state, event, notice points and the daemon's create and dispatch points: after restart both or neither, and a later dispatch succeeds
+  AC-025 for create and dispatch — pass — the notice's kind task, no reply_to, asserted in the AC-002 test
+  alert to the dispatcher — pass — work.rs tests of a held assignee: one alert each to its starter and the assignment's dispatcher naming the assignment; one when they are the same participant
+  schema and pi — pass — schema regenerated; pi types and bundle rebuilt, its tests and the verify's stale-bundle check pass
+  base — pass — options, paths, trees, blobs, NUL, newline and empty bases refused as invalid params
+OUTSIDE THE PACKAGE: repo gains keep_ref and object_format; every worker and attended session lists the work tools until WP-007 narrows a worker's set by role (calls in a conversation-only team are work_not_allowed)
+DECISIONS: a writable dispatch is refused work_not_allowed ("not available yet") in the daemon until WP-008; a base ref that cannot be kept refuses the dispatch (fault) and only reports at create
+NOT DONE: none of the package
+RISK ACCEPTED: check nits left: no test forces the dispatch keep_base fault; found's Git faults are invalid params while dispatch's is internal. Open for the owner: self-dispatch gives no notice (design silent)
+
+ITEM: FEAT-004/WP-006
+CHECK: PASS
+ROUND: 2
+BY: Claude Sonnet, independent subagents without the implementer's context
+TREE: round 1 on 2a30686 (SEND BACK), round 2 on c902a3c; verification reused
+RAN: nothing (verifications ran meanwhile); read the diff against the design
+FINDINGS:
+  1. team found accepted a SHA-256 repository (design § Security) — blocking, fixed in c902a3c with a test
+  2. base resolution untested for the singled-out cases, NUL answered as internal — nit, fixed
+  3. keep_base failure silent at dispatch — nit, now refuses the dispatch
+  4. keep_ref runs with the repository's own configuration — nit, consistent with the fetch rule; left
+  5. writable-dispatch refusal in the shell — nit, until WP-008
+  6. work tools on every worker — nit, WP-007
+  round 2: two nits left (see RISK ACCEPTED)
+CAUSE: code-error (round 1)
+```
