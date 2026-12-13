@@ -6,12 +6,15 @@
 //! - `offline`: the brief's offline scenarios with no network (`offline.rs`), skipped where the
 //!   system forbids an unprivileged network namespace. `offline-inside` is its second half, which
 //!   it runs inside the namespace.
-//! - `exit`: the exit suite of FEAT-002 and FEAT-003 with the real agents (`exit.rs`), recorded under
-//!   `docs/research/`.
+//! - `exit`: the exit suite of FEAT-002, FEAT-003 and FEAT-004 with the real agents (`exit.rs`),
+//!   recorded under `docs/research/`.
+//! - `upgrade-check`: state written by the Phase 1 release, migrated by this tree's binary
+//!   (`upgrade.rs`, FEAT-004 AC-019); part of `exit`.
 
 mod deps;
 mod exit;
 mod offline;
+mod upgrade;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -22,10 +25,11 @@ fn main() -> ExitCode {
         Some("verify") => verify(),
         Some("check-deps") => check_deps(manifest_arg(&args[1..])),
         Some("offline") => offline::offline(&target_dir()),
-        Some("exit") => exit::exit(&root()),
+        Some("exit") => exit::exit(&root(), &target_dir()),
+        Some("upgrade-check") => upgrade_check(),
         Some("offline-inside") if args.len() == 2 => offline::inside(Path::new(&args[1])),
         _ => Err(
-            "usage: cargo xtask <verify | check-deps [--manifest-path <Cargo.toml>] | offline | exit>"
+            "usage: cargo xtask <verify | check-deps [--manifest-path <Cargo.toml>] | offline | exit | upgrade-check>"
                 .into(),
         ),
     };
@@ -78,6 +82,17 @@ fn verify() -> Result<(), String> {
     offline::offline(&target_dir())?;
     eprintln!("xtask verify: all steps passed");
     Ok(())
+}
+
+/// `upgrade-check` alone: its transcript, and whether it passed.
+fn upgrade_check() -> Result<(), String> {
+    let (passed, text) = upgrade::upgrade_check(&root(), &target_dir())?;
+    eprint!("{text}");
+    if passed {
+        Ok(())
+    } else {
+        Err("the upgrade check failed".into())
+    }
 }
 
 /// The workspace's root.

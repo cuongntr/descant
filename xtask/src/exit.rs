@@ -1,13 +1,16 @@
-//! `cargo xtask exit`: the exit suite of FEAT-002 (WP-016) and FEAT-003 (WP-014). Every
-//! acceptance criterion of both briefs a script can drive, the real agents included, run
-//! together on one tree, with what each showed written to `docs/research/exit-suite-<date>.md`.
+//! `cargo xtask exit`: the exit suite of FEAT-002 (WP-016), FEAT-003 (WP-014) and FEAT-004
+//! (WP-017). Every acceptance criterion of the three briefs a script can drive, the real agents
+//! included, run together on one tree, with what each showed written to
+//! `docs/research/exit-suite-feat-004-<date>.md`.
 //!
 //! It runs `verify` first, with the real agents' settings removed so no real test runs twice,
 //! then every test target of the workspace once more with them set, one result per target, and
 //! maps each criterion to the targets that prove it. Then it builds this machine's release archive
 //! and the installer with `dist build` and installs them on a clean Linux container, which checks setup's text from the
-//! installed binary (FEAT-003 AC-008). FEAT-002's AC-020, installing a release on clean machines
-//! of each platform, is run by the release workflow on a tag and recorded beside this run.
+//! installed binary (FEAT-003 AC-008). Last, state written by the Phase 1 release's own binary is
+//! migrated by this tree's (`upgrade.rs`, FEAT-004 AC-019). FEAT-002's AC-020, installing a
+//! release on clean machines of each platform, is run by the release workflow on a tag and
+//! recorded beside this run.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -20,6 +23,13 @@ const REAL: [&str; 3] = [
     "DESCANT_REAL_CODEX_HOME",
     "DESCANT_REAL_PI_AGENT_DIR",
 ];
+
+/// The record's name, before its date.
+const RECORD: &str = "exit-suite-feat-004";
+
+/// How many times a failed test against a real agent runs again, at most: the providers' capacity
+/// fails a run for minutes at a time (FEAT-004's RISK-101).
+const RERUNS: u32 = 3;
 
 /// The clean container the release is installed on.
 const CLEAN_IMAGE: &str = "ubuntu:24.04";
@@ -134,6 +144,125 @@ const FEAT_003: &[(&str, &[&str])] = &[
     ("AC-012", &["cli/setup"]),
 ];
 
+/// Each criterion of FEAT-004's brief and the test targets that prove it, as for [`FEAT_002`];
+/// `upgrade-check` is the Phase 1 release's state migrated ([`crate::upgrade`]). The pi
+/// extension's own tests, which prove the pi part of AC-001 and AC-020, run in `verify`; so does
+/// `xtask offline`, which runs the delegate journey with stand-ins and no network.
+const FEAT_004: &[(&str, &[&str])] = &[
+    (
+        "AC-001",
+        &[
+            "score/findings",
+            "daemon/work",
+            "protocol/tools",
+            "cli/attended_mcp",
+            "daemon/sessions",
+        ],
+    ),
+    ("AC-002", &["domain/assignment", "daemon/work", "cli/work"]),
+    (
+        "AC-003",
+        &["store/work", "daemon/work", "daemon/verification"],
+    ),
+    ("AC-004", &["daemon/work"]),
+    ("AC-005", &["daemon/verification", "cli/work"]),
+    ("AC-006", &["daemon/work"]),
+    ("AC-007", &["daemon/verification"]),
+    ("AC-008", &["daemon/work"]),
+    ("AC-009", &["daemon/work", "daemon/real_journeys"]),
+    ("AC-010", &["cli/work", "cli/setup", "cli/unit", "tui/draw"]),
+    ("AC-011", &["daemon/work"]),
+    ("AC-012", &["daemon/work"]),
+    ("AC-013", &["domain/assignment", "daemon/work"]),
+    (
+        "AC-014",
+        &[
+            "score/shipped",
+            "score/work_rights",
+            "domain/assignment",
+            "daemon/work",
+        ],
+    ),
+    (
+        "AC-015",
+        &[
+            "daemon/real_journeys",
+            "daemon/journeys",
+            "xtask offline (in verify)",
+        ],
+    ),
+    ("AC-016", &["daemon/real_journeys"]),
+    ("AC-017", &["daemon/work", "daemon/verification"]),
+    (
+        "AC-018",
+        &["daemon/work_scale", "store/work", "tui/draw", "cli/unit"],
+    ),
+    (
+        "AC-019",
+        &[
+            "store/upgrade",
+            "daemon/upgrade",
+            "cli/upgrade",
+            "upgrade-check",
+        ],
+    ),
+    (
+        "AC-020",
+        &[
+            "daemon/workers",
+            "score/team_text",
+            "daemon/sessions",
+            "mcp/serve",
+            "daemon/real_claude_code",
+            "daemon/real_codex",
+            "daemon/real_pi",
+        ],
+    ),
+    (
+        "AC-021",
+        &[
+            "score/findings",
+            "score/shipped",
+            "client/prompts",
+            "cli/score",
+            "daemon/enforcement",
+            "daemon/health",
+        ],
+    ),
+    (
+        "AC-022",
+        &[
+            "daemon/enforcement",
+            "store/send",
+            "agents/claude_code",
+            "tui/draw",
+        ],
+    ),
+    (
+        "AC-023",
+        &[
+            "daemon/workers",
+            "store/hold",
+            "daemon/real_claude_code",
+            "daemon/real_codex",
+            "daemon/real_pi",
+        ],
+    ),
+    (
+        "AC-024",
+        &[
+            "daemon/workers",
+            "agents/claude_code",
+            "agents/codex",
+            "agents/pi",
+        ],
+    ),
+    (
+        "AC-025",
+        &["domain/assignment", "store/work", "daemon/work"],
+    ),
+];
+
 /// What one test target showed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Outcome {
@@ -142,8 +271,28 @@ struct Outcome {
     ignored: u32,
 }
 
+/// What the suite ran: each step's success and what it printed, and each target's result.
+struct Ran {
+    verify: (bool, String),
+    tests: (bool, String),
+    outcomes: BTreeMap<String, Outcome>,
+    reruns: Vec<Rerun>,
+    release: (bool, String),
+    upgrade: (bool, String),
+}
+
+impl Ran {
+    fn passed(&self) -> bool {
+        self.verify.0
+            && self.tests.0
+            && self.release.0
+            && self.upgrade.0
+            && self.outcomes.values().all(|o| o.failed == 0)
+    }
+}
+
 /// Runs the suite and writes its record; fails when anything failed, after writing it.
-pub fn exit(root: &Path) -> Result<(), String> {
+pub fn exit(root: &Path, target: &Path) -> Result<(), String> {
     let missing: Vec<&str> = REAL
         .iter()
         .copied()
@@ -174,9 +323,12 @@ pub fn exit(root: &Path) -> Result<(), String> {
         let (passed, text) = run_merged(command, root)?;
         let mut read = self::outcomes(&short(&package), &text);
         for failure in failed_real_tests(&text) {
-            eprintln!("xtask exit: {} failed; once more", failure.test);
+            eprintln!(
+                "xtask exit: {} failed; again, up to {RERUNS} times",
+                failure.test
+            );
             let rerun = rerun(root, &package, &failure)?;
-            if rerun.passed_again
+            if rerun.passed_again()
                 && let Some(outcome) =
                     read.get_mut(&format!("{}/{}", short(&package), failure.target))
             {
@@ -192,9 +344,25 @@ pub fn exit(root: &Path) -> Result<(), String> {
     }
     eprintln!("xtask exit: the release built with dist, installed on a clean {CLEAN_IMAGE}");
     let release = release(root)?;
+    eprintln!(
+        "xtask exit: state written by release {}, migrated",
+        crate::upgrade::PHASE_1
+    );
+    let upgrade = crate::upgrade::upgrade_check(root, target)?;
     let log = root.join("target/exit-suite.log");
-    let _ = std::fs::write(&log, format!("{}\n{}\n{}", verify.1, tests.1, release.1));
-    let record = record(root, &verify, &tests, &outcomes, &reruns, &release);
+    let _ = std::fs::write(
+        &log,
+        format!("{}\n{}\n{}\n{}", verify.1, tests.1, release.1, upgrade.1),
+    );
+    let ran = Ran {
+        verify,
+        tests,
+        outcomes,
+        reruns,
+        release,
+        upgrade,
+    };
+    let record = record(root, &ran);
     let date = output(Command::new("date").arg("+%F"), root)?;
     // A record already written that day is kept: the run after it gets the next number.
     let file = (1..100)
@@ -204,17 +372,13 @@ pub fn exit(root: &Path) -> Result<(), String> {
             } else {
                 format!("-{n}")
             };
-            root.join(format!(
-                "docs/research/exit-suite-{}{suffix}.md",
-                date.trim()
-            ))
+            root.join(format!("docs/research/{RECORD}-{}{suffix}.md", date.trim()))
         })
         .find(|file| !file.exists())
         .expect("a free name");
     std::fs::write(&file, record).map_err(|e| format!("writing {}: {e}", file.display()))?;
     eprintln!("xtask exit: recorded in {}", file.display());
-    let failed = !verify.0 || !tests.0 || !release.0 || outcomes.values().any(|o| o.failed > 0);
-    if failed {
+    if !ran.passed() {
         return Err("the exit suite failed; the record says where".into());
     }
     Ok(())
@@ -259,7 +423,7 @@ struct Failure {
 }
 
 /// The target triple of this machine, as `rustc -vV` names it.
-fn host_target() -> Result<String, String> {
+pub fn host_target() -> Result<String, String> {
     let out = Command::new("rustc")
         .arg("-vV")
         .output()
@@ -271,12 +435,28 @@ fn host_target() -> Result<String, String> {
         .ok_or_else(|| "rustc -vV names no host".to_owned())
 }
 
-/// A failed test against a real agent, run once more: the agents' answers vary from run to run,
-/// so one that fails is asked again, and the record keeps both.
+/// A failed test against a real agent, run again until it passes, [`RERUNS`] times at most: the
+/// agents' answers vary from run to run and their providers fail for minutes at a time, so one
+/// that fails is asked again, and the record keeps every run.
 #[derive(Debug, Clone)]
 struct Rerun {
     failure: Failure,
-    passed_again: bool,
+    attempts: Vec<Attempt>,
+}
+
+impl Rerun {
+    fn passed_again(&self) -> bool {
+        self.attempts.iter().any(|a| a.passed)
+    }
+}
+
+/// One run again: whether it passed; else why, as it said, and whether its output shows the
+/// agent's provider failing (at capacity or overloaded), which is recorded as such, not as passed.
+#[derive(Debug, Clone)]
+struct Attempt {
+    passed: bool,
+    why: String,
+    provider: bool,
 }
 
 /// The tests of `real_*` targets that failed in a package's output, with the lines of their
@@ -312,22 +492,49 @@ fn failed_real_tests(text: &str) -> Vec<Failure> {
 }
 
 fn rerun(root: &Path, package: &str, failure: &Failure) -> Result<Rerun, String> {
-    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    command.args([
-        "test",
-        "-p",
-        package,
-        "--test",
-        &failure.target,
-        "--",
-        "--exact",
-        &failure.test,
-    ]);
-    let (passed_again, _) = run_merged(command, root)?;
+    let mut attempts = Vec::new();
+    while attempts.len() < RERUNS as usize && !attempts.iter().any(|a: &Attempt| a.passed) {
+        let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        command.args([
+            "test",
+            "-p",
+            package,
+            "--test",
+            &failure.target,
+            "--",
+            "--exact",
+            &failure.test,
+        ]);
+        let (passed, text) = run_merged(command, root)?;
+        attempts.push(attempt(&failure.test, passed, &text));
+    }
     Ok(Rerun {
         failure: failure.clone(),
-        passed_again,
+        attempts,
     })
+}
+
+/// What one run of `test` showed, from its output.
+fn attempt(test: &str, passed: bool, output: &str) -> Attempt {
+    let why = output
+        .lines()
+        .skip_while(|l| !l.starts_with(&format!("thread '{test}'")))
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    let lower = output.to_lowercase();
+    let provider = !passed
+        && ["at capacity", "overloaded", "provider failed"]
+            .iter()
+            .any(|sign| lower.contains(sign));
+    Attempt {
+        passed,
+        why,
+        provider,
+    }
 }
 
 /// The workspace's packages, by name.
@@ -432,14 +639,15 @@ fn counts(result: &str) -> Outcome {
 }
 
 /// The record, in Markdown, with the frontmatter `docs/research/` asks for.
-fn record(
-    root: &Path,
-    verify: &(bool, String),
-    tests: &(bool, String),
-    outcomes: &BTreeMap<String, Outcome>,
-    reruns: &[Rerun],
-    release: &(bool, String),
-) -> String {
+fn record(root: &Path, ran: &Ran) -> String {
+    let Ran {
+        verify,
+        tests,
+        outcomes,
+        reruns,
+        release,
+        upgrade,
+    } = ran;
     let git = |args: &[&str]| output(Command::new("git").args(args), root).unwrap_or_default();
     let commit = git(&["rev-parse", "--short", "HEAD"]);
     let tree = git(&["rev-parse", "HEAD^{tree}"]);
@@ -452,18 +660,17 @@ fn record(
     };
     let date = output(Command::new("date").arg("+%F"), root).unwrap_or_default();
     let mut text = String::new();
-    let all_passed = verify.0 && tests.0 && release.0 && outcomes.values().all(|o| o.failed == 0);
     let _ = write!(
         text,
         "---\ntype: research\nstatus: active\nowner: Repository owner\nsummary: The exit suite \
-         of FEAT-002 and FEAT-003 on {date}: every criterion a script drives, with the real \
-         agents, {verdict}.\n---\n\n# Exit suite — FEAT-002 and FEAT-003\n\n\
-         Written by `cargo xtask exit` (FEAT-002/WP-016, FEAT-003/WP-014). Run on {date} at \
+         of FEAT-002, FEAT-003 and FEAT-004 on {date}: every criterion a script drives, with \
+         the real agents, {verdict}.\n---\n\n# Exit suite — FEAT-002, FEAT-003 and FEAT-004\n\n\
+         Written by `cargo xtask exit` (FEAT-002/WP-016, FEAT-003/WP-014, FEAT-004/WP-017). Run on {date} at \
          commit `{commit}`, tree `{tree}`{dirty}.\n\n\
          Agents: Claude Code `{claude}`, Codex `{codex}`, pi `{pi}`.\n\n\
          `cargo xtask verify`, without the real agents: **{verify_result}**.\n",
         date = date.trim(),
-        verdict = if all_passed {
+        verdict = if ran.passed() {
             "all passed"
         } else {
             "failures found"
@@ -483,8 +690,9 @@ fn record(
     for line in verify.1.lines().filter(|l| l.starts_with("xtask offline:")) {
         let _ = writeln!(text, "\n> {line}");
     }
-    criteria_section(&mut text, verify, outcomes, release);
+    criteria_section(&mut text, ran);
     release_section(&mut text, release);
+    upgrade_section(&mut text, upgrade);
     text.push_str(
         "\n## Test targets\n\nWith the real agents' settings, all at once.\n\n\
          | Target | Passed | Failed | Ignored |\n|---|---|---|---|\n",
@@ -513,33 +721,22 @@ fn record(
 }
 
 /// Each feature's criteria, each with the targets that prove it and their result.
-fn criteria_section(
-    text: &mut String,
-    verify: &(bool, String),
-    outcomes: &BTreeMap<String, Outcome>,
-    release: &(bool, String),
-) {
-    let result_of = |target: &str| match outcomes.get(target) {
+fn criteria_section(text: &mut String, ran: &Ran) {
+    let step = |passed: bool| if passed { "passed" } else { "FAILED" };
+    let result_of = |target: &str| match ran.outcomes.get(target) {
         Some(o) if o.failed == 0 && o.passed > 0 => "passed",
         Some(o) if o.failed > 0 => "FAILED",
         Some(_) => "ran nothing",
-        None if target.starts_with("xtask offline") => {
-            if verify.0 {
-                "passed"
-            } else {
-                "FAILED"
-            }
-        }
-        None if target == "release" => {
-            if release.0 {
-                "passed"
-            } else {
-                "FAILED"
-            }
-        }
+        None if target.starts_with("xtask offline") => step(ran.verify.0),
+        None if target == "release" => step(ran.release.0),
+        None if target == "upgrade-check" => step(ran.upgrade.0),
         None => "not run",
     };
-    for (feature, criteria) in [("FEAT-002", FEAT_002), ("FEAT-003", FEAT_003)] {
+    for (feature, criteria) in [
+        ("FEAT-002", FEAT_002),
+        ("FEAT-003", FEAT_003),
+        ("FEAT-004", FEAT_004),
+    ] {
         let _ = write!(
             *text,
             "\n## Criteria of {feature}\n\n| Criterion | Proved by | Result |\n|---|---|---|\n"
@@ -549,7 +746,7 @@ fn criteria_section(
                 .iter()
                 .map(|target| result_of(target))
                 .fold("passed", |all, one| if one == "passed" { all } else { one });
-            // Named with its feature: the two features number their criteria alike.
+            // Named with its feature: the features number their criteria alike.
             let _ = writeln!(
                 *text,
                 "| {feature}/{criterion} | {} | {result} |",
@@ -585,30 +782,55 @@ fn release_section(text: &mut String, release: &(bool, String)) {
     );
 }
 
-/// The tests against the real agents that ran twice, with why each failed first.
+/// What the Phase 1 release's binary and this tree's did on one state, in full.
+fn upgrade_section(text: &mut String, upgrade: &(bool, String)) {
+    let _ = write!(
+        *text,
+        "\n## State written by release {phase_1}\n\n`cargo xtask upgrade-check`: release \
+         {phase_1}'s archive for this machine, checked against its SHA-256, writes a team, a worker \
+         and a mail; this tree's binary starts on it; then the release's binary is given the \
+         upgraded database and, in its place, the backup: **{}**.\n\n```\n{}```\n",
+        if upgrade.0 { "passed" } else { "failed" },
+        upgrade.1,
+        phase_1 = crate::upgrade::PHASE_1,
+    );
+}
+
+/// The tests against the real agents that ran again, with why each failed first and what each
+/// run again showed.
 fn reruns_section(text: &mut String, reruns: &[Rerun]) {
     if reruns.is_empty() {
         return;
     }
-    {
-        text.push_str(
-            "\n## Run once more\n\nA test against a real agent that failed was run once more; \
-             the counts above take the second run.\n\n| Test | First run | Second run |\n|---|---|---|\n",
+    let _ = write!(
+        *text,
+        "\n## Run again\n\nA test against a real agent that failed was run again until it passed, \
+         {RERUNS} times at most; the counts above take the last run. A run whose output shows the \
+         agent's provider failing is marked so: it is not a pass.\n\n\
+         | Test | First run | Runs again |\n|---|---|---|\n",
+    );
+    for rerun in reruns {
+        let again: Vec<String> = rerun
+            .attempts
+            .iter()
+            .enumerate()
+            .map(|(n, a)| {
+                let what = match (a.passed, a.provider) {
+                    (true, _) => "passed".to_owned(),
+                    (false, true) => format!("FAILED, the provider failing: {}", a.why),
+                    (false, false) => format!("FAILED: {}", a.why),
+                };
+                format!("{}. {what}", n + 1)
+            })
+            .collect();
+        let _ = writeln!(
+            text,
+            "| {}/{} | failed: {} | {} |",
+            rerun.failure.target,
+            rerun.failure.test,
+            rerun.failure.why.replace('|', "\\|"),
+            again.join("<br>").replace('|', "\\|"),
         );
-        for rerun in reruns {
-            let _ = writeln!(
-                text,
-                "| {}/{} | failed: {} | {} |",
-                rerun.failure.target,
-                rerun.failure.test,
-                rerun.failure.why.replace('|', "\\|"),
-                if rerun.passed_again {
-                    "passed"
-                } else {
-                    "FAILED"
-                }
-            );
-        }
     }
 }
 
@@ -654,9 +876,13 @@ mod tests {
         };
         assert_eq!(named(FEAT_002), expected(25, 20));
         assert_eq!(named(FEAT_003), expected(12, 6));
-        for (criterion, targets) in FEAT_002.iter().chain(FEAT_003) {
+        assert_eq!(named(FEAT_004), expected(25, 0));
+        for (criterion, targets) in FEAT_002.iter().chain(FEAT_003).chain(FEAT_004) {
             for target in *targets {
-                if let Some((package, file)) = target.split_once('/') {
+                // `<package>/unit` is a package's unit tests, in its sources.
+                if let Some((package, file)) = target.split_once('/')
+                    && file != "unit"
+                {
                     let path = format!(
                         "{}/../crates/{package}/tests/{file}.rs",
                         env!("CARGO_MANIFEST_DIR")
@@ -689,5 +915,26 @@ mod rerun_tests {
             failures[0].why.contains("real_pi.rs:9:5: no file"),
             "{failures:?}"
         );
+    }
+
+    #[test]
+    fn a_run_again_that_shows_the_provider_failing_is_marked_so_and_not_passed() {
+        let text = "test a_real_codex_x ... FAILED\n\
+                    thread 'a_real_codex_x' (7) panicked at crates/daemon/tests/real_codex.rs:9:5:\n\
+                    mail 1 not acknowledged\n\
+                    stderr: Selected model is at capacity. Please try a different model.\n";
+        let failed = attempt("a_real_codex_x", false, text);
+        assert!(!failed.passed && failed.provider, "{failed:?}");
+        assert!(
+            failed.why.contains("real_codex.rs:9:5: mail 1"),
+            "{failed:?}"
+        );
+        let other = attempt(
+            "a_real_codex_x",
+            false,
+            "thread 'a_real_codex_x' panicked\nno file\n",
+        );
+        assert!(!other.provider, "{other:?}");
+        assert!(!attempt("a_real_codex_x", true, text).provider);
     }
 }
