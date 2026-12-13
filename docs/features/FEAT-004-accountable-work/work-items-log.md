@@ -606,3 +606,24 @@ RISK ACCEPTED: none
 ITEM: FEAT-004/WP-015
 CHECK: not run (risk none; optional by the rule)
 ```
+
+```text
+ITEM: FEAT-004/WP-016
+RESULT: ready to accept
+COMMIT: deda764 (b27bdf3, b348ddc, fc28901, d0e1f8a, 759ebcf, faff2bf, deda764)
+TREE: c1362042abdd9766e4066cb0811a8244ee29a401
+VERIFIED: full — cargo xtask verify on the branch — pass on deda764; merged to main by fast-forward, same tree
+ACCEPTANCE:
+  AC-015 with Claude Code, Codex and pi writers under slp and lead-reviewer — pass — daemon real_journeys.rs (same commit at handback, verification and acceptance from Descant's record; each candidate's ref in the team repository after the close removed the copies): delegate under lead-reviewer Claude Code 2 of 3 (one a test fault, fixed), pi 2 of 3 (fix 1), Codex 1 of 2 (capacity); both journeys under slp Claude Code 2 of 3 (fix 2), pi 2 of 2, Codex 1 of 2 (capacity)
+  AC-009 with real agents — pass — the slp runs above; parallel under lead-reviewer with pi, Claude Code and Codex writers at once 1 of 3 (fix 3; capacity)
+  AC-016 — pass — four-role fixture score (tests/fixtures/four-roles.toml) with a pi scribe, a Codex coder and a Claude Code checker, a conversation and an assignment, no product code change for the score
+  offline delegate journey with stand-ins, no network — pass — daemon journeys.rs under slp and lead-reviewer, run by cargo xtask offline (FEAT-004/AC-015)
+  Codex dev home config.toml 031e6e40d7d2 and ~/.codex/config.toml 0772345e3306 after every restore
+OUTSIDE THE PACKAGE: three product fixes found by the real journeys: the dispatch notice and pi's refusal tell a writer to run each Git command alone; a writing role's card carries that rule; the dispatch event records the scope and the notice names it and where to read the outcome (code brought to the design)
+DECISIONS: written into design.md (Verification): under slp a Claude Code lead coordinates and its peers' agent comes from the Human's configuration; the real parallel journey checks the writer limit at lead-reviewer's three, the limit of two stays with the stand-in test
+NOT DONE: the record of these runs under docs/research (WP-017's exit record); Claude Code 2.1.346 here is outside the tested versions list (for WP-017)
+RISK ACCEPTED: none
+
+ITEM: FEAT-004/WP-016
+CHECK: not run (risk integration; the real journeys are the check)
+```
