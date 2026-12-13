@@ -86,7 +86,7 @@ test("the tools are the schema's, and each calls the daemon", { skip: !bin && "D
   // A worker's set, written here: the attended tools of the schema are not a worker's.
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ["retry", "send", "start", "team"],
+    ["assignments", "create_assignment", "dispatch", "retry", "send", "start", "team"],
   );
   assert.deepEqual(
     tools.map((t) => [t.name, t.description, t.parameters]),
@@ -151,7 +151,9 @@ test("a refusing role asks before a tool that does more than read, and is blocke
   for (const permissions of [{}, { DESCANT_PERMISSIONS: "refuse" }] as Record<string, string>[]) {
     const { handlers } = await load({ ...env, ...permissions });
     const toolCall = handlers.get("tool_call")!;
-    for (const name of ["read", "grep", "find", "ls", "team", "send", "start", "retry"]) {
+    for (const name of [
+      "read", "grep", "find", "ls", "team", "send", "start", "retry", "create_assignment", "dispatch", "assignments",
+    ]) {
       assert.equal(await toolCall({ toolName: name }, ctx(false)), undefined, name);
     }
     assert.equal(asked.length, 0);

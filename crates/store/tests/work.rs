@@ -16,7 +16,7 @@ use descant_domain::authorize::Member;
 use descant_domain::ids::{AssignmentId, LeaseId, ParticipantId, ParticipantKind, TeamId};
 use descant_domain::mail::Body;
 use descant_domain::score::{Isolation, Limits, Right, Role, RoleName, Score};
-use descant_store::{NewAssignment, RunEnd, Store, StoreError, Write};
+use descant_store::{NewAssignment, NewTeam, RunEnd, Store, StoreError, Write};
 use rusqlite::Connection;
 
 fn name(text: &str) -> RoleName {
@@ -77,7 +77,15 @@ impl Fixture {
         let mut store = Store::open(&path).unwrap();
         let team = if found {
             let (team, _) = store
-                .found_team_in("t", "slp", "", "lead", "/r", Some(("/r", "/r/.git")))
+                .found_team_in(&NewTeam {
+                    name: "t",
+                    score: "slp",
+                    score_text: "",
+                    prompts: None,
+                    founder: "lead",
+                    directory: "/r",
+                    repository: Some(("/r", "/r/.git")),
+                })
                 .unwrap();
             for _ in 0..2 {
                 store
@@ -702,7 +710,15 @@ fn a_conversation_only_team_has_no_repository_and_no_work() {
     let path = dir.path().join("descant.db");
     let mut store = Store::open(&path).unwrap();
     let (team, _) = store
-        .found_team_in("c", "lead-peer", "", "lead", "/", None)
+        .found_team_in(&NewTeam {
+            name: "c",
+            score: "lead-peer",
+            score_text: "",
+            prompts: None,
+            founder: "lead",
+            directory: "/",
+            repository: None,
+        })
         .unwrap();
     assert_eq!(store.team_repository(team).unwrap(), None);
     assert_eq!(store.assignments(team, false, 10).unwrap().len(), 0);
@@ -755,7 +771,7 @@ fn the_open_reads_go_through_the_partial_index_of_open_assignments() {
     }
     // The store's own queries name the index, so a change that drops it fails to prepare.
     let source = include_str!("../src/work.rs");
-    assert_eq!(source.matches("INDEXED BY assignment_open").count(), 3);
+    assert_eq!(source.matches("INDEXED BY assignment_open").count(), 4);
 }
 
 #[test]
@@ -787,4 +803,17 @@ fn a_run_ends_only_for_the_assignment_it_verifies() {
     });
     assert!(matches!(refused, Err(StoreError::Stale(_))), "{refused:?}");
     assert_eq!(f.store.pending_runs(f.team).unwrap().len(), 1);
+}
+
+#[test]
+fn a_held_assignees_open_assignments_are_read_with_their_dispatchers() {
+    let mut f = Fixture::new();
+    let (a, _) = f.dispatched("src", 0);
+    let peer = f.peer(0).id;
+    let lead = f.lead().id;
+    assert_eq!(
+        f.store.open_assignments_of(f.team, peer).unwrap(),
+        vec![(a, Some(lead))]
+    );
+    assert_eq!(f.store.open_assignments_of(f.team, lead).unwrap(), vec![]);
 }

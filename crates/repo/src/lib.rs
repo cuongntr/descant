@@ -609,6 +609,25 @@ impl Git {
         self.output(command, "fetch").map(drop)
     }
 
+    /// Points `reference`, which must be under [`REF_PREFIX`], at `commit` in `repository`
+    /// (`git update-ref --no-deref`), so the commit stays reachable there; the same commit again
+    /// changes nothing. Nothing else in the repository changes.
+    ///
+    /// # Errors
+    /// [`Error::InvalidArgument`] for a ref outside [`REF_PREFIX`] or one Git does not take; or
+    /// the call's own, as for a commit the repository does not have.
+    pub fn keep_ref(
+        &self,
+        repository: &Repository,
+        reference: &str,
+        commit: &CommitId,
+    ) -> Result<(), Error> {
+        self.check_ref(reference)?;
+        let mut command = self.on_repository(repository);
+        command.args(["update-ref", "--no-deref", reference, commit.as_str()]);
+        self.output(command, "update-ref").map(drop)
+    }
+
     /// The paths that differ between `base` and `candidate` in `repository`
     /// (`git diff --name-only -z --no-renames`), so a renamed file gives both of its paths.
     ///

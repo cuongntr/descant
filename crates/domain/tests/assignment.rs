@@ -200,6 +200,7 @@ fn run(
         }
         Act::Abandon => assignment::abandon(team, &me, a, reason()),
         Act::Reclaim => assignment::reclaim(team, &me, a, Holder::StoppedWorker, Some(live.id)),
+        Act::List => unreachable!("listing is no transition"),
     }
 }
 
@@ -209,6 +210,7 @@ fn start_of(act: Act) -> (State, bool) {
         Act::Create | Act::Dispatch | Act::Abandon => (State::Created, true),
         Act::Ask | Act::Answer | Act::HandBack | Act::Reclaim => (State::Dispatched, true),
         Act::Verify | Act::Decide => (State::HandedBack, true),
+        Act::List => unreachable!("listing is no transition"),
     }
 }
 
@@ -231,6 +233,7 @@ fn allowed(act: Act) -> &'static [u64] {
         Act::Ask | Act::HandBack => &[PEER],
         Act::Verify => &[REVIEWER],
         Act::Decide | Act::Abandon => &[LEAD, REVIEWER],
+        Act::List => unreachable!("listing is no transition"),
     }
 }
 
@@ -272,7 +275,7 @@ fn each_act_outside_its_states_is_wrong_state() {
         let (from, _) = start_of(act);
         let also = match act {
             Act::Abandon => vec![State::Created, State::Dispatched],
-            Act::Create => State::ALL.to_vec(),
+            Act::Create | Act::List => State::ALL.to_vec(),
             Act::Dispatch
             | Act::Ask
             | Act::Answer
@@ -967,4 +970,23 @@ fn ac_013_each_open_assignment_and_holding_lease_waits_with_its_reason_and_party
     for item in waiting::work(&assignments, &leases) {
         assert_ne!(item.reason.to_string(), "", "{}", item.reason.code());
     }
+}
+
+#[test]
+fn assignments_are_listed_only_in_a_team_with_work_rules() {
+    let members = members();
+    let with = score();
+    let team = Team {
+        score: &with,
+        members: &members,
+    };
+    assert_eq!(assignment::list(team, &actor(PEER)), Ok(()));
+    let without = conversation_only();
+    let team = Team {
+        score: &without,
+        members: &members,
+    };
+    let refusal = assignment::list(team, &actor(LEAD)).unwrap_err();
+    assert_eq!(refusal.code(), "work_not_allowed");
+    assert!(refusal.to_string().contains("no work rules"), "{refusal}");
 }

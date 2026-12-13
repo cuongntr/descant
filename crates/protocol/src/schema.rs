@@ -10,9 +10,10 @@ use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    CloseResult, DaemonStatus, Faulted, FoundResult, Health, HelloResult, Inbox, PROTOCOL_VERSION,
-    Request, Response, RetryResult, SendResult, SessionState, StartResult, Status, StopResult,
-    Stopping, TeamDescription, TurnEnded, TurnStarted, View, Waited, tools,
+    AssignmentCreated, Assignments, CloseResult, DaemonStatus, Dispatched, Faulted, FoundResult,
+    Health, HelloResult, Inbox, PROTOCOL_VERSION, Request, Response, RetryResult, SendResult,
+    SessionState, StartResult, Status, StopResult, Stopping, TeamDescription, TurnEnded,
+    TurnStarted, View, Waited, tools,
 };
 
 /// Each method's result schema, by method name, in the order given.
@@ -53,6 +54,9 @@ pub fn document() -> Value {
         "session.turn_end" => TurnEnded,
         "session.wait" => Waited,
         "session.fault" => Faulted,
+        "create_assignment" => AssignmentCreated,
+        "dispatch" => Dispatched,
+        "assignments" => Assignments,
     );
     let tools = tools::document(&mut generator, &tools::Tool::WORKER);
     let attended_tools = tools::document(&mut generator, &tools::Tool::ATTENDED);

@@ -16,7 +16,17 @@ use common::mcp::Mcp;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 const CODEX_SESSION: &str = "019b0c1e-0000-7000-8000-000000000001";
-const ATTENDED: [&str; 6] = ["team", "send", "start", "retry", "found", "attend"];
+const ATTENDED: [&str; 9] = [
+    "team",
+    "send",
+    "start",
+    "retry",
+    "create_assignment",
+    "dispatch",
+    "assignments",
+    "found",
+    "attend",
+];
 
 /// A Human's home with the registration key written, as `descant setup` leaves it, and no
 /// daemon; and the session's working directory.

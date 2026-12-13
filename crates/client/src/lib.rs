@@ -11,10 +11,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use descant_protocol::{
-    Authenticated, Call, CloseArgs, CloseResult, Credential, DaemonStatus, FoundArgs, FoundResult,
-    Health, Hello, HelloResult, Inbox, JsonRpc, MustExist, NoArgs, Outcome, PROTOCOL_VERSION,
-    Refusal, Request, Response, RetryResult, SendArgs, SendResult, StartArgs, StartResult,
-    StateDir, Status, StopArgs, StopResult, Stopping, UnsafeState, View, ViewArgs,
+    AssignmentCreated, Assignments, AssignmentsArgs, Authenticated, Call, CloseArgs, CloseResult,
+    CreateAssignmentArgs, Credential, DaemonStatus, DispatchArgs, Dispatched, FoundArgs,
+    FoundResult, Health, Hello, HelloResult, Inbox, JsonRpc, MustExist, NoArgs, Outcome,
+    PROTOCOL_VERSION, Refusal, Request, Response, RetryResult, SendArgs, SendResult, StartArgs,
+    StartResult, StateDir, Status, StopArgs, StopResult, Stopping, UnsafeState, View, ViewArgs,
 };
 use serde::de::DeserializeOwned;
 
@@ -329,6 +330,45 @@ impl Client {
         args: StopArgs,
     ) -> Result<RetryResult, ClientError> {
         self.call(Call::Retry(authenticated(credential, args)))
+    }
+
+    /// `create_assignment` (FEAT-004).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn create_assignment(
+        &mut self,
+        credential: &Credential,
+        args: CreateAssignmentArgs,
+    ) -> Result<AssignmentCreated, ClientError> {
+        self.call(Call::CreateAssignment(authenticated(credential, args)))
+    }
+
+    /// `dispatch` (FEAT-004).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn dispatch(
+        &mut self,
+        credential: &Credential,
+        args: DispatchArgs,
+    ) -> Result<Dispatched, ClientError> {
+        self.call(Call::Dispatch(authenticated(credential, args)))
+    }
+
+    /// `assignments` (FEAT-004).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] as the daemon refuses or the connection fails.
+    pub fn assignments(
+        &mut self,
+        credential: &Credential,
+        args: AssignmentsArgs,
+    ) -> Result<Assignments, ClientError> {
+        self.call(Call::Assignments(authenticated(credential, args)))
     }
 
     /// `send`.

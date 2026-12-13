@@ -14,6 +14,7 @@ mod sessions;
 mod state;
 mod status;
 mod waking;
+mod work;
 mod workers;
 mod writer;
 

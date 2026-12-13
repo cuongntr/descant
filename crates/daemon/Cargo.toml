@@ -20,6 +20,7 @@ test-hooks = []
 descant-agents = { path = "../agents" }
 descant-domain = { path = "../domain" }
 descant-protocol = { path = "../protocol" }
+descant-repo = { path = "../repo" }
 descant-score = { path = "../score" }
 descant-store = { path = "../store" }
 descant-supervisor = { path = "../supervisor" }

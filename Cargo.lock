@@ -539,6 +539,7 @@ dependencies = [
  "descant-daemon",
  "descant-domain",
  "descant-protocol",
+ "descant-repo",
  "descant-score",
  "descant-store",
  "descant-supervisor",

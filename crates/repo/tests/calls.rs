@@ -434,3 +434,40 @@ fn loose_and_packed(objects: &Path) -> Vec<PathBuf> {
 fn err_text(err: &Error) -> String {
     err.to_string()
 }
+
+#[test]
+fn a_kept_ref_names_its_commit_and_changes_nothing_else() {
+    let fx = Fixture::new();
+    let team = fx.repo.toplevel();
+    let git_before = listing(fx.repo.git_dir(), &skipped_in_git_dir);
+    let tree_before = listing(team, &|path| path.starts_with(".git"));
+    let reference = "refs/descant/1/1/base";
+    fx.git.keep_ref(&fx.repo, reference, &fx.base).unwrap();
+    // Again: the same commit, nothing more.
+    fx.git.keep_ref(&fx.repo, reference, &fx.base).unwrap();
+    assert_eq!(
+        run(team, &["rev-parse", reference]).trim(),
+        fx.base.as_str()
+    );
+    assert_eq!(listing(team, &|path| path.starts_with(".git")), tree_before);
+    let changed: Vec<PathBuf> = listing(fx.repo.git_dir(), &|_| false)
+        .into_keys()
+        .filter(|path| !git_before.contains_key(path))
+        .filter(|path| !path.starts_with("objects"))
+        .collect();
+    assert_ne!(changed, Vec::<PathBuf>::new());
+    for path in &changed {
+        assert!(
+            path.starts_with("refs/descant") || path.starts_with("logs/refs/descant"),
+            "the ref made {}",
+            path.display()
+        );
+    }
+    for outside in ["refs/heads/kept", "refs/descant/a..b"] {
+        let err = fx.git.keep_ref(&fx.repo, outside, &fx.base).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidArgument(_)),
+            "{outside}: {err:?}"
+        );
+    }
+}

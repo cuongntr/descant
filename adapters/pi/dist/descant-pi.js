@@ -14,6 +14,89 @@ import { dirname, join } from "node:path";
 // src/generated/control.ts
 var PROTOCOL_VERSION = 5;
 var TOOLS = {
+  "assignments": {
+    "description": "The assignments of your team in Descant, newest first: each one's state, what it asks for, its base commit, creator, assignee and dispatcher. Name one to see its history: every event with who acted and when.",
+    "method": "assignments",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `assignments` tool.",
+      "properties": {
+        "all": {
+          "description": "With accepted and abandoned assignments too; by default only those not yet final.",
+          "type": "boolean"
+        },
+        "assignment": {
+          "description": "One assignment's id, to see it with its history; left out for the team's list.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "create_assignment": {
+    "description": "Create an assignment in your team in Descant, if your role has the work right `create`: what it asks for, and the commit of the team's repository it starts from. Answers with its id; `dispatch` gives it to a participant.",
+    "method": "create_assignment",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `create_assignment` tool.",
+      "properties": {
+        "base": {
+          "description": "The commit it starts from: any revision Git resolves in the team's repository, such as\n`HEAD`, a branch or a commit id.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "What the assignment asks for, in words, for whoever it is dispatched to.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "For a writable assignment, the paths it may change, relative to the repository's top:\neach a file or a directory, `.` for all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "writable": {
+          "description": "Whether its assignee writes commits within `scope`; by default it is read-only, answered\nin words.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "outcome",
+        "base"
+      ],
+      "type": "object"
+    }
+  },
+  "dispatch": {
+    "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
+    "method": "dispatch",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `dispatch` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id, as `create_assignment` or `assignments` gave it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "description": "The assignee: a participant id, or a role name that one participant holds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "to"
+      ],
+      "type": "object"
+    }
+  },
   "retry": {
     "description": "Retry a worker you started that Descant holds after two failed turns of its model provider, as Descant's alert about it says: its mail is offered to it again. Retry once the provider may answer again; after three retries without a completed turn only the Human may retry it.",
     "method": "retry",
@@ -143,6 +226,30 @@ var TOOLS = {
   }
 };
 var ATTENDED_TOOLS = {
+  "assignments": {
+    "description": "The assignments of your team in Descant, newest first: each one's state, what it asks for, its base commit, creator, assignee and dispatcher. Name one to see its history: every event with who acted and when.",
+    "method": "assignments",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `assignments` tool.",
+      "properties": {
+        "all": {
+          "description": "With accepted and abandoned assignments too; by default only those not yet final.",
+          "type": "boolean"
+        },
+        "assignment": {
+          "description": "One assignment's id, to see it with its history; left out for the team's list.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
   "attend": {
     "description": "Attend one of the Human's open teams in Descant, which `team` lists: this session then acts there as the Human's participant, taking the team from another session attending it.",
     "method": "team.attend",
@@ -157,6 +264,65 @@ var ATTENDED_TOOLS = {
       },
       "required": [
         "team"
+      ],
+      "type": "object"
+    }
+  },
+  "create_assignment": {
+    "description": "Create an assignment in your team in Descant, if your role has the work right `create`: what it asks for, and the commit of the team's repository it starts from. Answers with its id; `dispatch` gives it to a participant.",
+    "method": "create_assignment",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `create_assignment` tool.",
+      "properties": {
+        "base": {
+          "description": "The commit it starts from: any revision Git resolves in the team's repository, such as\n`HEAD`, a branch or a commit id.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "What the assignment asks for, in words, for whoever it is dispatched to.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "For a writable assignment, the paths it may change, relative to the repository's top:\neach a file or a directory, `.` for all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "writable": {
+          "description": "Whether its assignee writes commits within `scope`; by default it is read-only, answered\nin words.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "outcome",
+        "base"
+      ],
+      "type": "object"
+    }
+  },
+  "dispatch": {
+    "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
+    "method": "dispatch",
+    "parameters": {
+      "additionalProperties": false,
+      "description": "The params of the `dispatch` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id, as `create_assignment` or `assignments` gave it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "description": "The assignee: a participant id, or a role name that one participant holds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "to"
       ],
       "type": "object"
     }

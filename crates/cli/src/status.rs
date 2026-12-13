@@ -19,7 +19,7 @@ pub(crate) fn status(state: &StateDir) -> Result<(), String> {
     Ok(())
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {

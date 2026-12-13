@@ -12,7 +12,7 @@ use descant_domain::assignment::{
     Transition, Work, WorkRefusal,
 };
 use descant_domain::ids::{
-    AssignmentId, EventId, LeaseId, ParticipantId, ParticipantKind, RunId, TeamId,
+    AssignmentId, EventId, LeaseId, MailId, ParticipantId, ParticipantKind, RunId, TeamId,
 };
 use descant_domain::mail::Body;
 use descant_domain::score::Isolation;
@@ -25,6 +25,25 @@ use crate::{Store, StoreError};
 
 /// The most assignments a list or a waiting view reads at once.
 pub const ASSIGNMENT_PAGE: u32 = 200;
+
+/// A team to found with [`Store::found_team_in`].
+#[derive(Debug, Clone, Copy)]
+pub struct NewTeam<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// The score's name.
+    pub score: &'a str,
+    /// The score's text.
+    pub score_text: &'a str,
+    /// Its prompt files' texts, as JSON text, when it has any.
+    pub prompts: Option<&'a str>,
+    /// The founder's role, which the Human's participant takes.
+    pub founder: &'a str,
+    /// The directory its workers run in.
+    pub directory: &'a str,
+    /// For a team with work rules, its repository: `(top directory, common Git directory)`.
+    pub repository: Option<(&'a str, &'a str)>,
+}
 
 /// An assignment to create.
 #[derive(Debug, Clone)]
@@ -123,34 +142,61 @@ pub struct Run {
 }
 
 impl Store {
-    /// Founds a team as [`Store::found_team`] does, recording the repository a team with work
-    /// rules works in: its top directory and common Git directory.
+    /// Founds a team as [`Store::found_team_with_prompts`] does, recording the repository a team
+    /// with work rules works in: its top directory and common Git directory, in the same
+    /// transaction.
     ///
     /// # Errors
     ///
     /// As [`Store::found_team`].
     pub fn found_team_in(
         &mut self,
-        name: &str,
-        score: &str,
-        score_text: &str,
-        founder: &str,
-        directory: &str,
-        repository: Option<(&str, &str)>,
+        new: &NewTeam<'_>,
     ) -> Result<(TeamId, ParticipantId), StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let team = crate::insert_team(&tx, name, score, score_text, directory)?;
-        if let Some((top, git_dir)) = repository {
+        let team = crate::insert_team(&tx, new.name, new.score, new.score_text, new.directory)?;
+        tx.execute(
+            "UPDATE team SET prompts = ?2 WHERE id = ?1",
+            (sql(team.get())?, new.prompts),
+        )?;
+        if let Some((top, git_dir)) = new.repository {
             tx.execute(
                 "UPDATE team SET repository = ?2, git_dir = ?3 WHERE id = ?1",
                 (sql(team.get())?, top, git_dir),
             )?;
         }
-        let human = crate::insert_participant(&tx, team, founder, ParticipantKind::Human)?;
+        let human = crate::insert_participant(&tx, team, new.founder, ParticipantKind::Human)?;
         tx.commit()?;
         Ok((team, human))
+    }
+
+    /// The open assignments `assignee` holds in `team`, with their dispatchers, oldest first: those a
+    /// held worker's alert names (FEAT-004 design, "Failed turns reported upward").
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn open_assignments_of(
+        &self,
+        team: TeamId,
+        assignee: ParticipantId,
+    ) -> Result<Vec<(AssignmentId, Option<ParticipantId>)>, StoreError> {
+        all(
+            &self.conn,
+            "SELECT id, dispatcher FROM assignment INDEXED BY assignment_open
+             WHERE team = ?1 AND closed_at IS NULL AND assignee = ?2 ORDER BY id LIMIT ?3",
+            (sql(team.get())?, sql(assignee.get())?, ASSIGNMENT_PAGE),
+            |row| {
+                Ok((
+                    AssignmentId::new(codec::id(row.get(0)?)?),
+                    row.get::<_, Option<i64>>(1)?
+                        .map(|p| codec::id(p).map(ParticipantId::new))
+                        .transpose()?,
+                ))
+            },
+        )
     }
 
     /// The repository a team works in, `(top directory, common Git directory)`; `None` for a
@@ -243,6 +289,7 @@ impl Store {
                 )?;
             }
         }
+        crate::crash_point("assignment");
         let event = insert_event(&tx, id, Some(new.creator), &Event::Created)?;
         tx.commit()?;
         Ok((id, event))
@@ -330,6 +377,51 @@ impl Store {
         id: AssignmentId,
     ) -> Result<Option<Assignment>, StoreError> {
         read_assignment(&self.conn, team, id)
+    }
+
+    /// Assignment `id` of `team` with what it asks for and when it was created; `None` when the
+    /// team has no such assignment.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::assignment`].
+    pub fn assignment_entry(
+        &self,
+        team: TeamId,
+        id: AssignmentId,
+    ) -> Result<Option<AssignmentEntry>, StoreError> {
+        let Some(assignment) = read_assignment(&self.conn, team, id)? else {
+            return Ok(None);
+        };
+        let row = first(
+            &self.conn,
+            "SELECT outcome, created_at FROM assignment WHERE id = ?1",
+            [sql(id.get())?],
+            |row| Ok((Body::new(row.get::<_, String>(0)?), row.get::<_, i64>(1)?)),
+        )?;
+        Ok(row.map(|(outcome, created_at)| AssignmentEntry {
+            assignment,
+            outcome,
+            created_at,
+        }))
+    }
+
+    /// The notice of `event` to `recipient`, if one was written.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`].
+    pub fn notice_of(
+        &self,
+        event: EventId,
+        recipient: ParticipantId,
+    ) -> Result<Option<MailId>, StoreError> {
+        first(
+            &self.conn,
+            "SELECT id FROM mail WHERE event = ?1 AND recipient = ?2",
+            (sql(event.get())?, sql(recipient.get())?),
+            |row| Ok(MailId::new(codec::id(row.get(0)?)?)),
+        )
     }
 
     /// A team's assignments, newest first, at most `limit`; only the open ones when `open`.

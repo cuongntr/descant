@@ -6,12 +6,22 @@ use descant_protocol::{Call, Credential, ReadScore, Refusal, SessionAgent, Sessi
 use serde_json::{Value, json};
 
 #[test]
-fn a_workers_tools_are_team_send_start_and_retry_and_a_sessions_found_and_attend_besides() {
+fn a_workers_tools_are_team_send_start_retry_and_the_work_tools_and_a_sessions_found_and_attend_besides()
+ {
     let names = |set: &[Tool]| -> Vec<&str> { set.iter().map(|t| t.name()).collect() };
-    assert_eq!(names(&Tool::WORKER), ["team", "send", "start", "retry"]);
+    let worker = [
+        "team",
+        "send",
+        "start",
+        "retry",
+        "create_assignment",
+        "dispatch",
+        "assignments",
+    ];
+    assert_eq!(names(&Tool::WORKER), worker);
     assert_eq!(
         names(&Tool::ATTENDED),
-        ["team", "send", "start", "retry", "found", "attend"]
+        [&worker[..], &["found", "attend"]].concat()
     );
     for tool in Tool::ATTENDED {
         assert_eq!(Tool::named(&Tool::ATTENDED, tool.name()), Some(tool));
@@ -68,6 +78,18 @@ fn each_tool_gives_its_params_whole() {
     assert_eq!(required(Tool::Found), [json!("score")]);
     assert_eq!(properties(Tool::Attend), ["team"]);
     assert_eq!(required(Tool::Attend), [json!("team")]);
+    assert_eq!(
+        properties(Tool::CreateAssignment),
+        ["base", "outcome", "scope", "writable"]
+    );
+    assert_eq!(
+        required(Tool::CreateAssignment),
+        [json!("outcome"), json!("base")]
+    );
+    assert_eq!(properties(Tool::Dispatch), ["assignment", "to"]);
+    assert_eq!(required(Tool::Dispatch), [json!("assignment"), json!("to")]);
+    assert_eq!(properties(Tool::Assignments), ["all", "assignment"]);
+    assert_eq!(required(Tool::Assignments), Vec::<Value>::new());
 }
 
 #[test]
@@ -93,6 +115,40 @@ fn each_tool_makes_its_call_as_the_worker_with_no_team() {
         wire(call(Tool::Start, json!({"role": "peer"}))),
         json!({"method": "start", "params": {"credential": "ab", "role": "peer"}})
     );
+    assert_eq!(
+        wire(call(
+            Tool::CreateAssignment,
+            json!({"outcome": "Find the bug.", "base": "HEAD"})
+        )),
+        json!({"method": "create_assignment",
+               "params": {"credential": "ab", "outcome": "Find the bug.", "base": "HEAD"}})
+    );
+    assert_eq!(
+        wire(call(
+            Tool::CreateAssignment,
+            json!({"outcome": "Fix it.", "base": "main", "writable": true, "scope": ["src"]})
+        )),
+        json!({"method": "create_assignment",
+               "params": {"credential": "ab", "outcome": "Fix it.", "base": "main",
+                          "writable": true, "scope": ["src"]}})
+    );
+    assert_eq!(
+        wire(call(Tool::Dispatch, json!({"assignment": 3, "to": "peer"}))),
+        json!({"method": "dispatch", "params": {"credential": "ab", "assignment": 3, "to": "peer"}})
+    );
+    for none in [Value::Null, json!({})] {
+        assert_eq!(
+            wire(call(Tool::Assignments, none)),
+            json!({"method": "assignments", "params": {"credential": "ab"}})
+        );
+    }
+    assert_eq!(
+        wire(call(
+            Tool::Assignments,
+            json!({"assignment": 3, "all": true})
+        )),
+        json!({"method": "assignments", "params": {"credential": "ab", "assignment": 3, "all": true}})
+    );
 }
 
 /// A worker cannot name another team, nor pass anything the tool does not take.
@@ -112,6 +168,14 @@ fn arguments_beyond_the_params_are_refused() {
         (Tool::Start, json!("peer")),
         (Tool::Attend, json!({})),
         (Tool::Attend, json!({"team": "t", "session": 1})),
+        (Tool::CreateAssignment, json!({"outcome": "x"})),
+        (
+            Tool::CreateAssignment,
+            json!({"outcome": "x", "base": "HEAD", "team": "other"}),
+        ),
+        (Tool::Dispatch, json!({"assignment": 1})),
+        (Tool::Dispatch, json!({"assignment": "one", "to": "peer"})),
+        (Tool::Assignments, json!({"team": "other"})),
     ] {
         let fault = tool.call(arguments.clone(), &by).unwrap_err();
         assert!(
@@ -204,11 +268,19 @@ fn the_committed_schema_names_each_tool_and_its_method() {
     let document = descant_protocol::schema::document();
     let listed =
         |key: &str| -> Vec<String> { document[key].as_object().unwrap().keys().cloned().collect() };
-    assert_eq!(listed("x-tools"), ["retry", "send", "start", "team"]);
-    assert_eq!(
-        listed("x-attended-tools"),
-        ["attend", "found", "retry", "send", "start", "team"]
-    );
+    let worker = [
+        "assignments",
+        "create_assignment",
+        "dispatch",
+        "retry",
+        "send",
+        "start",
+        "team",
+    ];
+    assert_eq!(listed("x-tools"), worker);
+    let mut attended = [&worker[..], &["attend", "found"]].concat();
+    attended.sort_unstable();
+    assert_eq!(listed("x-attended-tools"), attended);
     for tool in Tool::ATTENDED {
         let entry = &document["x-attended-tools"][tool.name()];
         assert_eq!(entry["method"], tool.method());

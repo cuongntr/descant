@@ -22,12 +22,12 @@ use descant_protocol::{
     SendArgs, SendResult, SessionState, StartArgs, Stopping, TeamDescription, TeamHealth,
     TeamSummary, View, ViewArgs, Waited, rpc_error,
 };
-use descant_store::{Chosen, NewMail, RecordKind, Sent, Store, StoreError, TeamView};
+use descant_store::{Chosen, NewMail, NewTeam, RecordKind, Sent, Store, StoreError, TeamView};
 
 use crate::sessions::{self, Attended};
 use crate::workers::StartPlan;
 use crate::{config, crash_point};
-use crate::{credential, status, waking};
+use crate::{credential, status, waking, work};
 
 /// What serving a call decided, on the writer's thread. Starting and stopping a worker go
 /// on outside it, in `workers`, and are answered from there.
@@ -374,7 +374,10 @@ fn daemon_call(store: &mut Store, id: u64, call: &Call) -> Result<Response, Stor
         | Call::TeamAttend(_)
         | Call::SessionTurnStart(_)
         | Call::SessionTurnEnd(_)
-        | Call::SessionWait(_) => {
+        | Call::SessionWait(_)
+        | Call::CreateAssignment(_)
+        | Call::Dispatch(_)
+        | Call::Assignments(_) => {
             unreachable!("`Call::action` maps only daemon methods to `Action::Daemon`")
         }
     }
@@ -674,47 +677,89 @@ fn team_call(
         }
         (Ok(Allowed::Stop(worker)), Call::Stop(_)) => Ok(Served::Stop { id, worker }),
         (Ok(Allowed::Retry(worker)), Call::Retry(_)) => retry(store, id, membership, worker, call),
-        (Ok(Allowed::Describe(reach)), Call::TeamDescribe(_)) => answer(Response::result(
-            id,
-            &TeamDescription {
-                team: membership.name.clone(),
-                participant: membership.participant.get(),
-                role: reach.role.to_string(),
-                may_message: reach
-                    .participants
-                    .into_iter()
-                    .map(|(participant, role)| Reachable {
-                        participant: participant.get(),
-                        role: role.to_string(),
-                    })
-                    .collect(),
-                may_message_roles: reach.may_message.iter().map(ToString::to_string).collect(),
-                may_start: reach.may_start.iter().map(ToString::to_string).collect(),
-                roles: rules
-                    .roles()
-                    .keys()
-                    .map(|role| RoleEntry {
-                        role: role.to_string(),
-                        description: checked
-                            .cards
-                            .roles
-                            .get(role)
-                            .and_then(|c| c.description.clone()),
-                    })
-                    .collect(),
-                card: card_of(
-                    store,
-                    &checked,
-                    membership,
-                    membership.participant,
-                    &reach.role,
-                )?,
-            },
-        )),
+        (Ok(Allowed::CreateAssignment), Call::CreateAssignment(create)) => {
+            let work = work_call(id, call, membership, rules, &members);
+            work::create(store, &work, &create.args)
+        }
+        (Ok(Allowed::Dispatch(to)), Call::Dispatch(dispatch)) => {
+            let work = work_call(id, call, membership, rules, &members);
+            work::dispatch(store, &work, to, &dispatch.args)
+        }
+        (Ok(Allowed::Assignments), Call::Assignments(list)) => {
+            let work = work_call(id, call, membership, rules, &members);
+            work::list(store, &work, &list.args)
+        }
+        (Ok(Allowed::Describe(reach)), Call::TeamDescribe(_)) => {
+            describe(store, id, membership, &checked, reach).map(Served::Answer)
+        }
         (Ok(_), _) => {
             unreachable!("`authorize` answers each action with its own allowance")
         }
     }
+}
+
+fn work_call<'a>(
+    id: u64,
+    call: &'a Call,
+    membership: &'a Membership,
+    score: &'a descant_domain::score::Score,
+    members: &'a [authorize::Member],
+) -> work::WorkCall<'a> {
+    work::WorkCall {
+        id,
+        call,
+        membership,
+        score,
+        members,
+    }
+}
+
+/// `team.describe`: what the caller may reach in its team, and its role card.
+fn describe(
+    store: &Store,
+    id: u64,
+    membership: &Membership,
+    checked: &descant_score::Checked,
+    reach: authorize::Reach,
+) -> Result<Response, StoreError> {
+    let rules = &checked.score;
+    Ok(Response::result(
+        id,
+        &TeamDescription {
+            team: membership.name.clone(),
+            participant: membership.participant.get(),
+            role: reach.role.to_string(),
+            may_message: reach
+                .participants
+                .into_iter()
+                .map(|(participant, role)| Reachable {
+                    participant: participant.get(),
+                    role: role.to_string(),
+                })
+                .collect(),
+            may_message_roles: reach.may_message.iter().map(ToString::to_string).collect(),
+            may_start: reach.may_start.iter().map(ToString::to_string).collect(),
+            roles: rules
+                .roles()
+                .keys()
+                .map(|role| RoleEntry {
+                    role: role.to_string(),
+                    description: checked
+                        .cards
+                        .roles
+                        .get(role)
+                        .and_then(|c| c.description.clone()),
+                })
+                .collect(),
+            card: card_of(
+                store,
+                checked,
+                membership,
+                membership.participant,
+                &reach.role,
+            )?,
+        },
+    ))
 }
 
 /// `start` of a new worker for `role`, which the score allows: with what the Human named, if
@@ -980,20 +1025,33 @@ fn found_team(
             args.directory
         )));
     }
+    // A team with work rules works in the Git repository its directory is in (FEAT-004);
+    // a conversation-only one needs none.
+    let repository = if checked.score.has_work_rules() {
+        match work::found_in(id, &args.directory) {
+            Ok(repository) => Some(repository),
+            Err(response) => return Ok(response),
+        }
+    } else {
+        None
+    };
     let founder = checked.score.founder().clone();
     let kept = if prompts.is_empty() {
         None
     } else {
         Some(serde_json::to_string(&prompts).expect("a map of strings serializes"))
     };
-    let (_, participant) = store.found_team_with_prompts(
-        &name,
-        &args.score,
-        &args.score_text,
-        kept.as_deref(),
-        founder.as_str(),
-        &args.directory,
-    )?;
+    let (_, participant) = store.found_team_in(&NewTeam {
+        name: &name,
+        score: &args.score,
+        score_text: &args.score_text,
+        prompts: kept.as_deref(),
+        founder: founder.as_str(),
+        directory: &args.directory,
+        repository: repository
+            .as_ref()
+            .map(|(top, git_dir)| (top.as_str(), git_dir.as_str())),
+    })?;
     if let Some(session) = session {
         sessions::attend(store, session, Some(participant))?;
     }

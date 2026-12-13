@@ -1,6 +1,7 @@
 //! The `descant` binary: argument parsing and wiring only. Subcommands arrive with the work
 //! packages that need them.
 
+mod assignment;
 mod daemon;
 mod health;
 mod setup;
@@ -81,6 +82,12 @@ enum Command {
         /// The held worker's participant id.
         participant: u64,
     },
+    /// Create, dispatch, list and show assignments, as the Human's role in the team's score
+    /// allows.
+    Assignment {
+        #[command(subcommand)]
+        action: assignment::Action,
+    },
     /// Show the mail sent to you in every open team; reading it changes nothing.
     Inbox,
     /// Show each open team: participants, mail not yet acknowledged, what waits on whom, and
@@ -127,7 +134,7 @@ enum Command {
         )]
         credential_file: Option<std::path::PathBuf>,
         /// Serve an attended session of the Human's: as that session, with the tools `team`,
-        /// `send`, `start`, `found` and `attend`.
+        /// `send`, `start`, `retry`, the work tools, `found` and `attend`.
         #[arg(long)]
         attended: bool,
         /// The state directory of the Descant that set the session up.
@@ -335,6 +342,7 @@ fn run(command: Command) -> Result<(), String> {
             descant_mcp::run_attended(state, &team::Founding).map_err(|e| e.to_string())
         }
         Command::Inbox => inbox(&state),
+        Command::Assignment { action } => assignment::run(&state, action),
         Command::Team {
             action: TeamAction::Found { score, name },
         } => team::found(&state, &score, name),

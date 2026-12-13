@@ -82,6 +82,9 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         "session.turn_end",
         "session.wait",
         "session.fault",
+        "create_assignment",
+        "dispatch",
+        "assignments",
     ] {
         assert!(results.contains_key(method), "{method}");
         assert!(
@@ -117,6 +120,9 @@ fn every_method_has_a_result_and_every_refusal_is_listed() {
         | Call::SessionTurnStart(_)
         | Call::SessionTurnEnd(_)
         | Call::SessionWait(_)
-        | Call::SessionFault(_) => {}
+        | Call::SessionFault(_)
+        | Call::CreateAssignment(_)
+        | Call::Dispatch(_)
+        | Call::Assignments(_) => {}
     };
 }

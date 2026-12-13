@@ -62,6 +62,212 @@
         }
       ]
     },
+    "AssignmentCreated": {
+      "description": "The result of `create_assignment`.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "base": {
+          "description": "The full id of its base commit.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "base"
+      ],
+      "type": "object"
+    },
+    "AssignmentEvent": {
+      "description": "One event of an assignment's history.",
+      "properties": {
+        "actor": {
+          "description": "The participant that acted; absent for Descant.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "at": {
+          "description": "When, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "details": {
+          "$ref": "#/$defs/MailText",
+          "description": "The event's details, as JSON text: for a dispatch its assignee, for a question or an\nanswer its text."
+        },
+        "event": {
+          "description": "The event's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "What happened, such as `created` or `dispatched`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "kind",
+        "at",
+        "details"
+      ],
+      "type": "object"
+    },
+    "AssignmentState": {
+      "description": "Where an assignment is.",
+      "oneOf": [
+        {
+          "const": "created",
+          "description": "Created, not dispatched.",
+          "type": "string"
+        },
+        {
+          "const": "dispatched",
+          "description": "Dispatched to its assignee.",
+          "type": "string"
+        },
+        {
+          "const": "handed_back",
+          "description": "Handed back, to be decided.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "Accepted. Final.",
+          "type": "string"
+        },
+        {
+          "const": "abandoned",
+          "description": "Abandoned. Final.",
+          "type": "string"
+        }
+      ]
+    },
+    "AssignmentStatus": {
+      "description": "One assignment in [`Assignments`].",
+      "properties": {
+        "assignee": {
+          "description": "Its assignee, once dispatched.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "assignment": {
+          "description": "Its id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "base": {
+          "description": "The full id of its base commit.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "When it was created, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "creator": {
+          "description": "The participant that created it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dispatcher": {
+          "description": "The participant that dispatched it last.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "history": {
+          "description": "Every event, oldest first, when this one assignment was asked for.",
+          "items": {
+            "$ref": "#/$defs/AssignmentEvent"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/$defs/MailText",
+          "description": "What it asks for."
+        },
+        "scope": {
+          "description": "The paths a writable one may change.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/AssignmentState",
+          "description": "Where it is in its lifecycle."
+        },
+        "writable": {
+          "description": "Whether its assignee writes commits.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "assignment",
+        "state",
+        "outcome",
+        "base",
+        "writable",
+        "creator",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "Assignments": {
+      "description": "The result of `assignments`.",
+      "properties": {
+        "assignments": {
+          "description": "The team's assignments, newest first, at most 200; or the one asked for, with its\nhistory.",
+          "items": {
+            "$ref": "#/$defs/AssignmentStatus"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "assignments"
+      ],
+      "type": "object"
+    },
+    "AssignmentsParams": {
+      "additionalProperties": false,
+      "description": "The params of the `assignments` tool.",
+      "properties": {
+        "all": {
+          "description": "With accepted and abandoned assignments too; by default only those not yet final.",
+          "type": "boolean"
+        },
+        "assignment": {
+          "description": "One assignment's id, to see it with its history; left out for the team's list.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "AttendParams": {
       "additionalProperties": false,
       "description": "The params of the `attend` tool.",
@@ -74,6 +280,54 @@
       "required": [
         "team"
       ],
+      "type": "object"
+    },
+    "Authenticated_AssignmentsArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "all": {
+          "description": "With accepted and abandoned assignments too; by default only those not yet final.",
+          "type": "boolean"
+        },
+        "assignment": {
+          "description": "One assignment, by id, to be given with its history; left out for the team's list.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "Authenticated_AttendArgs": {
@@ -143,6 +397,113 @@
       },
       "required": [
         "team"
+      ],
+      "type": "object"
+    },
+    "Authenticated_CreateAssignmentArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "base": {
+          "description": "The commit it starts from: any revision Git resolves in the team's repository, such as\n`HEAD` or a branch; recorded as the commit's full id.",
+          "type": "string"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "outcome": {
+          "$ref": "#/$defs/MailText",
+          "description": "What the assignment asks for, in words, for its assignee."
+        },
+        "scope": {
+          "description": "For a writable one, the paths it may change, relative to the repository's top: each a\nfile or a directory, `.` for all. Left out for a read-only one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writable": {
+          "description": "Whether its assignee writes commits within `scope`; a read-only one is answered in words.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "outcome",
+        "base"
+      ],
+      "type": "object"
+    },
+    "Authenticated_DispatchArgs": {
+      "description": "Params that carry the caller's credential, besides the method's own.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Credential"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The caller's credential, read from its credential file. A call with neither this nor\na session, or with both, is refused as [`Refusal::NotRegistered`]."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCaller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The attended session making the call, instead of a credential (FEAT-003)."
+        },
+        "team": {
+          "description": "The team, by name; may be left out when the caller is in exactly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The assignee: a participant id or a role name that one participant holds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "to"
       ],
       "type": "object"
     },
@@ -684,6 +1045,36 @@
       ],
       "type": "object"
     },
+    "CreateAssignmentParams": {
+      "additionalProperties": false,
+      "description": "The params of the `create_assignment` tool.",
+      "properties": {
+        "base": {
+          "description": "The commit it starts from: any revision Git resolves in the team's repository, such as\n`HEAD`, a branch or a commit id.",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/MailText",
+          "description": "What the assignment asks for, in words, for whoever it is dispatched to."
+        },
+        "scope": {
+          "description": "For a writable assignment, the paths it may change, relative to the repository's top:\neach a file or a directory, `.` for all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "writable": {
+          "description": "Whether its assignee writes commits within `scope`; by default it is read-only, answered\nin words.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "outcome",
+        "base"
+      ],
+      "type": "object"
+    },
     "Credential": {
       "description": "A participant's credential: 32 random bytes, written as 64 lowercase hex digits.",
       "type": "string"
@@ -720,6 +1111,58 @@
         "daemon",
         "protocol",
         "teams"
+      ],
+      "type": "object"
+    },
+    "DispatchParams": {
+      "additionalProperties": false,
+      "description": "The params of the `dispatch` tool.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id, as `create_assignment` or `assignments` gave it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "description": "The assignee: a participant id, or a role name that one participant holds.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assignment",
+        "to"
+      ],
+      "type": "object"
+    },
+    "Dispatched": {
+      "description": "The result of `dispatch`.",
+      "properties": {
+        "assignment": {
+          "description": "The assignment's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notice": {
+          "description": "The id of the notice mailed to the assignee, of kind `task`; absent when the caller\ndispatched to itself.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The assignee's participant id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "assignment",
+        "to"
       ],
       "type": "object"
     },
@@ -1357,6 +1800,96 @@
           "const": "retries_exhausted",
           "description": "The worker was retried three times without a completed turn: only the Human may retry\nit again.",
           "type": "string"
+        },
+        {
+          "const": "not_a_repository",
+          "description": "The score has work rules, and the team's directory is in no Git repository.",
+          "type": "string"
+        },
+        {
+          "const": "work_not_allowed",
+          "description": "The score's work rights do not let the caller do this, or the team has no work rules.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_assignment",
+          "description": "The team has no such assignment.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_state",
+          "description": "The assignment is not in a state this act is taken in.",
+          "type": "string"
+        },
+        {
+          "const": "writer_busy",
+          "description": "The writer holds a lease already.",
+          "type": "string"
+        },
+        {
+          "const": "scope_conflict",
+          "description": "The scope overlaps one a live lease holds.",
+          "type": "string"
+        },
+        {
+          "const": "writer_limit",
+          "description": "The team has as many writers as it may.",
+          "type": "string"
+        },
+        {
+          "const": "copy_unusable",
+          "description": "The writer's copy could not be prepared.",
+          "type": "string"
+        },
+        {
+          "const": "copy_tampered",
+          "description": "The copy's Git settings are not those Descant gave it.",
+          "type": "string"
+        },
+        {
+          "const": "copy_dirty",
+          "description": "The copy has uncommitted changes.",
+          "type": "string"
+        },
+        {
+          "const": "wrong_branch",
+          "description": "The copy is not on the assignment's branch.",
+          "type": "string"
+        },
+        {
+          "const": "not_head",
+          "description": "The commit named is not the copy's HEAD.",
+          "type": "string"
+        },
+        {
+          "const": "not_descendant",
+          "description": "The commit does not descend from the assignment's base.",
+          "type": "string"
+        },
+        {
+          "const": "no_change",
+          "description": "The commit is the base or the previous candidate.",
+          "type": "string"
+        },
+        {
+          "const": "not_latest",
+          "description": "The candidate named is not the latest.",
+          "type": "string"
+        },
+        {
+          "const": "override_needed",
+          "description": "Accepting needs an override with a reason.",
+          "type": "string"
+        },
+        {
+          "const": "holder_running",
+          "description": "The lease's holder runs or is being started.",
+          "type": "string"
+        },
+        {
+          "const": "lease_superseded",
+          "description": "The caller's lease was superseded by a reclaim.",
+          "type": "string"
         }
       ]
     },
@@ -1740,6 +2273,57 @@
             },
             "params": {
               "$ref": "#/$defs/Authenticated_FaultArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates an assignment at a base commit of the team's repository, as the score's work\nrights allow (FEAT-004). Answered with [`AssignmentCreated`].",
+          "properties": {
+            "method": {
+              "const": "create_assignment",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_CreateAssignmentArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Dispatches a created assignment to a participant, who gets a notice of kind `task`, as\nthe score's work rights allow (FEAT-004). Answered with [`Dispatched`].",
+          "properties": {
+            "method": {
+              "const": "dispatch",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_DispatchArgs"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The team's assignments, or one with its history: every event with its actor and time.\nAny participant of a team with work rules (FEAT-004). Answered with [`Assignments`].",
+          "properties": {
+            "method": {
+              "const": "assignments",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/Authenticated_AssignmentsArgs"
             }
           },
           "required": [
@@ -2482,11 +3066,32 @@
   "description": "One line of the control channel: a request or a response.",
   "title": "Descant control channel",
   "x-attended-tools": {
+    "assignments": {
+      "description": "The assignments of your team in Descant, newest first: each one's state, what it asks for, its base commit, creator, assignee and dispatcher. Name one to see its history: every event with who acted and when.",
+      "method": "assignments",
+      "params": {
+        "$ref": "#/$defs/AssignmentsParams"
+      }
+    },
     "attend": {
       "description": "Attend one of the Human's open teams in Descant, which `team` lists: this session then acts there as the Human's participant, taking the team from another session attending it.",
       "method": "team.attend",
       "params": {
         "$ref": "#/$defs/AttendParams"
+      }
+    },
+    "create_assignment": {
+      "description": "Create an assignment in your team in Descant, if your role has the work right `create`: what it asks for, and the commit of the team's repository it starts from. Answers with its id; `dispatch` gives it to a participant.",
+      "method": "create_assignment",
+      "params": {
+        "$ref": "#/$defs/CreateAssignmentParams"
+      }
+    },
+    "dispatch": {
+      "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
+      "method": "dispatch",
+      "params": {
+        "$ref": "#/$defs/DispatchParams"
       }
     },
     "found": {
@@ -2527,11 +3132,20 @@
   },
   "x-protocol": 5,
   "x-results": {
+    "assignments": {
+      "$ref": "#/$defs/Assignments"
+    },
+    "create_assignment": {
+      "$ref": "#/$defs/AssignmentCreated"
+    },
     "daemon.status": {
       "$ref": "#/$defs/DaemonStatus"
     },
     "daemon.stop": {
       "$ref": "#/$defs/Stopping"
+    },
+    "dispatch": {
+      "$ref": "#/$defs/Dispatched"
     },
     "health": {
       "$ref": "#/$defs/Health"
@@ -2595,6 +3209,27 @@
     "$ref": "#/$defs/ToolError"
   },
   "x-tools": {
+    "assignments": {
+      "description": "The assignments of your team in Descant, newest first: each one's state, what it asks for, its base commit, creator, assignee and dispatcher. Name one to see its history: every event with who acted and when.",
+      "method": "assignments",
+      "params": {
+        "$ref": "#/$defs/AssignmentsParams"
+      }
+    },
+    "create_assignment": {
+      "description": "Create an assignment in your team in Descant, if your role has the work right `create`: what it asks for, and the commit of the team's repository it starts from. Answers with its id; `dispatch` gives it to a participant.",
+      "method": "create_assignment",
+      "params": {
+        "$ref": "#/$defs/CreateAssignmentParams"
+      }
+    },
+    "dispatch": {
+      "description": "Dispatch a created assignment in your team in Descant to a participant, by participant id or by role name, if your role has the work right `dispatch`. The assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only read-only assignments are dispatched for now.",
+      "method": "dispatch",
+      "params": {
+        "$ref": "#/$defs/DispatchParams"
+      }
+    },
     "retry": {
       "description": "Retry a worker you started that Descant holds after two failed turns of its model provider, as Descant's alert about it says: its mail is offered to it again. Retry once the provider may answer again; after three retries without a completed turn only the Human may retry it.",
       "method": "retry",

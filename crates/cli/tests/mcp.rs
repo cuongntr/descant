@@ -52,7 +52,18 @@ fn a_worker_answers_the_human_through_its_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["team", "send", "start", "retry"]);
+    assert_eq!(
+        names,
+        [
+            "team",
+            "send",
+            "start",
+            "retry",
+            "create_assignment",
+            "dispatch",
+            "assignments"
+        ]
+    );
 
     let mut team = mcp.call("team", &json!({})).unwrap();
     // The worker's role card, its role prompt from the shipped score's file (AC-020).

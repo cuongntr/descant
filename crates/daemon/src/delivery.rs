@@ -6,6 +6,9 @@
 //! Descant ends the turn itself. Every change goes through `domain`'s types and the store's
 //! write rule.
 
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
 use descant_domain::ids::{AgentTurnId, ParticipantId, ParticipantKind, SessionId, TeamId, TurnId};
 use descant_domain::turn::{
     AbandonCause, Failure, MAX_RETRIES, OpenTurn, ReportedEnd, Settlement, UnfinishedReason,
@@ -209,9 +212,10 @@ pub(crate) enum Words<'a> {
 
 /// One alert about `worker` for each of its recipients (FEAT-004 design, "Failed turns reported
 /// upward"): the participant that started it, or the Human when that participant is a worker
-/// that does not run. Its client id names the worker, the turn and the recipient, so a repeat
-/// writes nothing; the agent's words are given as a JSON string, so a recipient reads them as
-/// data.
+/// that does not run; and, when the worker is the assignee of assignments not yet final, the
+/// participant that dispatched each, the alert then naming them. Each recipient gets one. Its
+/// client id names the worker, the turn and the recipient, so a repeat writes nothing; the
+/// agent's words are given as a JSON string, so a recipient reads them as data.
 pub(crate) fn alerts(
     store: &Store,
     team: TeamId,
@@ -240,7 +244,15 @@ pub(crate) fn alerts(
         }
         _ => human.id,
     };
-    let (prefix, says, error) = match words {
+    let assigned = store.open_assignments_of(team, worker)?;
+    let mut recipients = BTreeSet::from([recipient]);
+    recipients.extend(
+        assigned
+            .iter()
+            .filter_map(|(_, dispatcher)| *dispatcher)
+            .filter(|dispatcher| *dispatcher != worker),
+    );
+    let (prefix, mut says, error) = match words {
         Words::Held(failure) => (
             "held",
             format!(
@@ -265,20 +277,36 @@ pub(crate) fn alerts(
             *text,
         ),
     };
+    if !assigned.is_empty() {
+        let ids: Vec<String> = assigned.iter().map(|(a, _)| a.get().to_string()).collect();
+        let (noun, its) = if ids.len() == 1 {
+            ("assignment", "it waits")
+        } else {
+            ("assignments", "they wait")
+        };
+        let _ = write!(
+            says,
+            " It is the assignee of {noun} {}, and {its} on it.",
+            ids.join(", ")
+        );
+    }
     let error = serde_json::json!({ "agent_error": error });
     let body = format!("This alert is Descant's, not the worker's: {says}\n{error}");
-    Ok(vec![Alert {
-        team,
-        worker,
-        recipient,
-        client_id: format!(
-            "{prefix}:{}:{}:{}",
-            worker.get(),
-            turn.get(),
-            recipient.get()
-        ),
-        body,
-    }])
+    Ok(recipients
+        .into_iter()
+        .map(|recipient| Alert {
+            team,
+            worker,
+            recipient,
+            client_id: format!(
+                "{prefix}:{}:{}:{}",
+                worker.get(),
+                turn.get(),
+                recipient.get()
+            ),
+            body: body.clone(),
+        })
+        .collect())
 }
 
 fn open_turn(store: &Store, worker: ParticipantId, turn: TurnId) -> Result<OpenTurn, StoreError> {

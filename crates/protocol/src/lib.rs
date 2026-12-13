@@ -150,6 +150,18 @@ pub enum Call {
     /// attended session only. Answered with [`Faulted`].
     #[serde(rename = "session.fault")]
     SessionFault(Authenticated<FaultArgs>),
+    /// Creates an assignment at a base commit of the team's repository, as the score's work
+    /// rights allow (FEAT-004). Answered with [`AssignmentCreated`].
+    #[serde(rename = "create_assignment")]
+    CreateAssignment(Authenticated<CreateAssignmentArgs>),
+    /// Dispatches a created assignment to a participant, who gets a notice of kind `task`, as
+    /// the score's work rights allow (FEAT-004). Answered with [`Dispatched`].
+    #[serde(rename = "dispatch")]
+    Dispatch(Authenticated<DispatchArgs>),
+    /// The team's assignments, or one with its history: every event with its actor and time.
+    /// Any participant of a team with work rules (FEAT-004). Answered with [`Assignments`].
+    #[serde(rename = "assignments")]
+    Assignments(Authenticated<AssignmentsArgs>),
 }
 
 impl Call {
@@ -178,6 +190,9 @@ impl Call {
             Self::SessionTurnEnd(_) => "session.turn_end",
             Self::SessionWait(_) => "session.wait",
             Self::SessionFault(_) => "session.fault",
+            Self::CreateAssignment(_) => "create_assignment",
+            Self::Dispatch(_) => "dispatch",
+            Self::Assignments(_) => "assignments",
         }
     }
 
@@ -235,6 +250,18 @@ impl Call {
                 team: call.args.team.as_deref(),
                 action: TeamAction::Describe,
             },
+            Self::CreateAssignment(call) => Action::Team {
+                team: call.args.team.as_deref(),
+                action: TeamAction::CreateAssignment,
+            },
+            Self::Dispatch(call) => Action::Team {
+                team: call.args.team.as_deref(),
+                action: TeamAction::Dispatch { to: &call.args.to },
+            },
+            Self::Assignments(call) => Action::Team {
+                team: call.args.team.as_deref(),
+                action: TeamAction::Assignments,
+            },
         }
     }
 
@@ -263,6 +290,9 @@ impl Call {
             Self::SessionTurnStart(call) => call.caller(),
             Self::SessionTurnEnd(call) => call.caller(),
             Self::SessionFault(call) => call.caller(),
+            Self::CreateAssignment(call) => call.caller(),
+            Self::Dispatch(call) => call.caller(),
+            Self::Assignments(call) => call.caller(),
         }
     }
 }
@@ -615,6 +645,159 @@ impl From<mail::MailKind> for MailKind {
             mail::MailKind::Alert => Self::Alert,
         }
     }
+}
+
+/// The params of `create_assignment`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CreateAssignmentArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// What the assignment asks for, in words, for its assignee.
+    pub outcome: MailText,
+    /// The commit it starts from: any revision Git resolves in the team's repository, such as
+    /// `HEAD` or a branch; recorded as the commit's full id.
+    pub base: String,
+    /// Whether its assignee writes commits within `scope`; a read-only one is answered in words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writable: bool,
+    /// For a writable one, the paths it may change, relative to the repository's top: each a
+    /// file or a directory, `.` for all. Left out for a read-only one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+}
+
+/// The result of `create_assignment`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentCreated {
+    /// The assignment's id.
+    pub assignment: u64,
+    /// The full id of its base commit.
+    pub base: String,
+}
+
+/// The params of `dispatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DispatchArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// The assignment's id.
+    pub assignment: u64,
+    /// The assignee: a participant id or a role name that one participant holds.
+    pub to: String,
+}
+
+/// The result of `dispatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Dispatched {
+    /// The assignment's id.
+    pub assignment: u64,
+    /// The assignee's participant id.
+    pub to: u64,
+    /// The id of the notice mailed to the assignee, of kind `task`; absent when the caller
+    /// dispatched to itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<u64>,
+}
+
+/// The params of `assignments`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentsArgs {
+    /// The team, by name; may be left out when the caller is in exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// One assignment, by id, to be given with its history; left out for the team's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<u64>,
+    /// With accepted and abandoned assignments too; by default only those not yet final.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
+}
+
+/// The result of `assignments`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Assignments {
+    /// The team's assignments, newest first, at most 200; or the one asked for, with its
+    /// history.
+    pub assignments: Vec<AssignmentStatus>,
+}
+
+/// One assignment in [`Assignments`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentStatus {
+    /// Its id.
+    pub assignment: u64,
+    /// Where it is in its lifecycle.
+    pub state: AssignmentState,
+    /// What it asks for.
+    pub outcome: MailText,
+    /// The full id of its base commit.
+    pub base: String,
+    /// Whether its assignee writes commits.
+    pub writable: bool,
+    /// The paths a writable one may change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+    /// The participant that created it.
+    pub creator: u64,
+    /// Its assignee, once dispatched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<u64>,
+    /// The participant that dispatched it last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatcher: Option<u64>,
+    /// When it was created, in seconds since the Unix epoch.
+    pub created_at: i64,
+    /// Every event, oldest first, when this one assignment was asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<AssignmentEvent>,
+}
+
+/// Where an assignment is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignmentState {
+    /// Created, not dispatched.
+    Created,
+    /// Dispatched to its assignee.
+    Dispatched,
+    /// Handed back, to be decided.
+    HandedBack,
+    /// Accepted. Final.
+    Accepted,
+    /// Abandoned. Final.
+    Abandoned,
+}
+
+impl From<descant_domain::assignment::State> for AssignmentState {
+    fn from(state: descant_domain::assignment::State) -> Self {
+        use descant_domain::assignment::State as S;
+        match state {
+            S::Created => Self::Created,
+            S::Dispatched => Self::Dispatched,
+            S::HandedBack => Self::HandedBack,
+            S::Accepted => Self::Accepted,
+            S::Abandoned => Self::Abandoned,
+        }
+    }
+}
+
+/// One event of an assignment's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentEvent {
+    /// The event's id.
+    pub event: u64,
+    /// What happened, such as `created` or `dispatched`.
+    pub kind: String,
+    /// The participant that acted; absent for Descant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<u64>,
+    /// When, in seconds since the Unix epoch.
+    pub at: i64,
+    /// The event's details, as JSON text: for a dispatch its assignee, for a question or an
+    /// answer its text.
+    pub details: MailText,
 }
 
 /// The params of `team.found`.
@@ -1185,11 +1368,47 @@ pub enum Refusal {
     /// The worker was retried three times without a completed turn: only the Human may retry
     /// it again.
     RetriesExhausted,
+    /// The score has work rules, and the team's directory is in no Git repository.
+    NotARepository,
+    /// The score's work rights do not let the caller do this, or the team has no work rules.
+    WorkNotAllowed,
+    /// The team has no such assignment.
+    UnknownAssignment,
+    /// The assignment is not in a state this act is taken in.
+    WrongState,
+    /// The writer holds a lease already.
+    WriterBusy,
+    /// The scope overlaps one a live lease holds.
+    ScopeConflict,
+    /// The team has as many writers as it may.
+    WriterLimit,
+    /// The writer's copy could not be prepared.
+    CopyUnusable,
+    /// The copy's Git settings are not those Descant gave it.
+    CopyTampered,
+    /// The copy has uncommitted changes.
+    CopyDirty,
+    /// The copy is not on the assignment's branch.
+    WrongBranch,
+    /// The commit named is not the copy's HEAD.
+    NotHead,
+    /// The commit does not descend from the assignment's base.
+    NotDescendant,
+    /// The commit is the base or the previous candidate.
+    NoChange,
+    /// The candidate named is not the latest.
+    NotLatest,
+    /// Accepting needs an override with a reason.
+    OverrideNeeded,
+    /// The lease's holder runs or is being started.
+    HolderRunning,
+    /// The caller's lease was superseded by a reclaim.
+    LeaseSuperseded,
 }
 
 impl Refusal {
     /// Every refusal, in the order of the design's list.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 33] = [
         Self::DaemonUnreachable,
         Self::VersionMismatch,
         Self::NotRegistered,
@@ -1205,6 +1424,24 @@ impl Refusal {
         Self::UnknownMail,
         Self::NotHeld,
         Self::RetriesExhausted,
+        Self::NotARepository,
+        Self::WorkNotAllowed,
+        Self::UnknownAssignment,
+        Self::WrongState,
+        Self::WriterBusy,
+        Self::ScopeConflict,
+        Self::WriterLimit,
+        Self::CopyUnusable,
+        Self::CopyTampered,
+        Self::CopyDirty,
+        Self::WrongBranch,
+        Self::NotHead,
+        Self::NotDescendant,
+        Self::NoChange,
+        Self::NotLatest,
+        Self::OverrideNeeded,
+        Self::HolderRunning,
+        Self::LeaseSuperseded,
     ];
 
     /// The code as it appears on the wire.
@@ -1226,6 +1463,24 @@ impl Refusal {
             Self::UnknownMail => "unknown_mail",
             Self::NotHeld => "not_held",
             Self::RetriesExhausted => "retries_exhausted",
+            Self::NotARepository => "not_a_repository",
+            Self::WorkNotAllowed => "work_not_allowed",
+            Self::UnknownAssignment => "unknown_assignment",
+            Self::WrongState => "wrong_state",
+            Self::WriterBusy => "writer_busy",
+            Self::ScopeConflict => "scope_conflict",
+            Self::WriterLimit => "writer_limit",
+            Self::CopyUnusable => "copy_unusable",
+            Self::CopyTampered => "copy_tampered",
+            Self::CopyDirty => "copy_dirty",
+            Self::WrongBranch => "wrong_branch",
+            Self::NotHead => "not_head",
+            Self::NotDescendant => "not_descendant",
+            Self::NoChange => "no_change",
+            Self::NotLatest => "not_latest",
+            Self::OverrideNeeded => "override_needed",
+            Self::HolderRunning => "holder_running",
+            Self::LeaseSuperseded => "lease_superseded",
         }
     }
 }
@@ -1251,6 +1506,32 @@ impl From<&authorize::Refusal> for Refusal {
             R::UnknownMail(_) => Self::UnknownMail,
             R::NotHeld(_) => Self::NotHeld,
             R::RetriesExhausted { .. } => Self::RetriesExhausted,
+        }
+    }
+}
+
+impl From<&descant_domain::assignment::WorkRefusal> for Refusal {
+    fn from(refusal: &descant_domain::assignment::WorkRefusal) -> Self {
+        use descant_domain::assignment::WorkRefusal as W;
+        match refusal {
+            W::NotARepository => Self::NotARepository,
+            W::WorkNotAllowed { .. } => Self::WorkNotAllowed,
+            W::UnknownAssignment(_) => Self::UnknownAssignment,
+            W::WrongState { .. } => Self::WrongState,
+            W::WriterBusy { .. } => Self::WriterBusy,
+            W::ScopeConflict { .. } => Self::ScopeConflict,
+            W::WriterLimit(_) => Self::WriterLimit,
+            W::CopyUnusable(_) => Self::CopyUnusable,
+            W::CopyTampered(_) => Self::CopyTampered,
+            W::CopyDirty(_) => Self::CopyDirty,
+            W::WrongBranch { .. } => Self::WrongBranch,
+            W::NotHead { .. } => Self::NotHead,
+            W::NotDescendant { .. } => Self::NotDescendant,
+            W::NoChange(_) => Self::NoChange,
+            W::NotLatest { .. } => Self::NotLatest,
+            W::OverrideNeeded(_) => Self::OverrideNeeded,
+            W::HolderRunning(_) => Self::HolderRunning,
+            W::LeaseSuperseded(_) => Self::LeaseSuperseded,
         }
     }
 }

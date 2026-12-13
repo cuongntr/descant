@@ -790,6 +790,8 @@ pub enum Act {
     Abandon,
     /// Reclaim one.
     Reclaim,
+    /// List the team's assignments, or one with its history: no transition.
+    List,
 }
 
 impl Act {
@@ -806,6 +808,7 @@ impl Act {
             Self::Decide => "decide on an assignment",
             Self::Abandon => "abandon this assignment",
             Self::Reclaim => "reclaim an assignment",
+            Self::List => "list assignments",
         }
     }
 }
@@ -1127,6 +1130,35 @@ fn recipients(
     who: impl IntoIterator<Item = ParticipantId>,
 ) -> BTreeSet<ParticipantId> {
     who.into_iter().filter(|p| *p != actor.id).collect()
+}
+
+/// Whether `actor`'s role has `right` in a team with work rules, for the shell to decide before
+/// it reads the assignment an act names, so that a participant without the right learns nothing
+/// of the team's assignments.
+///
+/// # Errors
+///
+/// `work_not_allowed` for `act` without the right or work rules.
+pub fn may(team: Team<'_>, actor: &Actor, right: Right, act: Act) -> Result<(), WorkRefusal> {
+    team.require(actor, right, act)
+}
+
+/// Decides a listing of the team's assignments, or of one with its history: any participant
+/// of a team with work rules may read them.
+///
+/// # Errors
+///
+/// `work_not_allowed` in a conversation-only team.
+pub fn list(team: Team<'_>, actor: &Actor) -> Result<(), WorkRefusal> {
+    let _ = actor;
+    if team.score.has_work_rules() {
+        Ok(())
+    } else {
+        Err(WorkRefusal::WorkNotAllowed {
+            act: Act::List,
+            why: "the team's score has no work rules".into(),
+        })
+    }
 }
 
 /// Decides a creation. The shell checks the base resolves in the team's repository.

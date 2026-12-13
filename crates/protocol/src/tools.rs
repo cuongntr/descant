@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AttendArgs, Authenticated, Call, Credential, FoundArgs, MailKind, MailText, ReadScore, Refusal,
-    SendArgs, SessionCaller, StartArgs, StopArgs, TeamArgs,
+    AssignmentsArgs, AttendArgs, Authenticated, Call, CreateAssignmentArgs, Credential,
+    DispatchArgs, FoundArgs, MailKind, MailText, ReadScore, Refusal, SendArgs, SessionCaller,
+    StartArgs, StopArgs, TeamArgs,
 };
 
 /// What Descant's MCP server tells an agent at `initialize`: Descant's own text, the same for
@@ -67,6 +68,47 @@ pub struct StartParams {
 pub struct RetryParams {
     /// The held worker's participant id, as Descant's alert about it names it.
     pub participant: u64,
+}
+
+/// The params of the `create_assignment` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateAssignmentParams {
+    /// What the assignment asks for, in words, for whoever it is dispatched to.
+    pub outcome: MailText,
+    /// The commit it starts from: any revision Git resolves in the team's repository, such as
+    /// `HEAD`, a branch or a commit id.
+    pub base: String,
+    /// Whether its assignee writes commits within `scope`; by default it is read-only, answered
+    /// in words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writable: bool,
+    /// For a writable assignment, the paths it may change, relative to the repository's top:
+    /// each a file or a directory, `.` for all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+}
+
+/// The params of the `dispatch` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchParams {
+    /// The assignment's id, as `create_assignment` or `assignments` gave it.
+    pub assignment: u64,
+    /// The assignee: a participant id, or a role name that one participant holds.
+    pub to: String,
+}
+
+/// The params of the `assignments` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentsParams {
+    /// One assignment's id, to see it with its history; left out for the team's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<u64>,
+    /// With accepted and abandoned assignments too; by default only those not yet final.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
 }
 
 /// The params of the `found` tool.
@@ -138,6 +180,12 @@ pub enum Tool {
     Start,
     /// `retry`.
     Retry,
+    /// `create_assignment`.
+    CreateAssignment,
+    /// `dispatch`.
+    Dispatch,
+    /// `assignments`.
+    Assignments,
     /// `found`, of an attended session only.
     Found,
     /// `attend`, of an attended session only.
@@ -145,15 +193,27 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// A worker's tools, in the design's order.
-    pub const WORKER: [Self; 4] = [Self::Team, Self::Send, Self::Start, Self::Retry];
-
-    /// An attended session's tools, the same on every agent (REQ-006).
-    pub const ATTENDED: [Self; 6] = [
+    /// A worker's tools, in the design's order. Every worker lists the work tools for now;
+    /// a worker's set is chosen from its role in a later package (FEAT-004/WP-007).
+    pub const WORKER: [Self; 7] = [
         Self::Team,
         Self::Send,
         Self::Start,
         Self::Retry,
+        Self::CreateAssignment,
+        Self::Dispatch,
+        Self::Assignments,
+    ];
+
+    /// An attended session's tools, the same on every agent (REQ-006).
+    pub const ATTENDED: [Self; 9] = [
+        Self::Team,
+        Self::Send,
+        Self::Start,
+        Self::Retry,
+        Self::CreateAssignment,
+        Self::Dispatch,
+        Self::Assignments,
         Self::Found,
         Self::Attend,
     ];
@@ -167,6 +227,9 @@ impl Tool {
             Self::Send => "send",
             Self::Start => "start",
             Self::Retry => "retry",
+            Self::CreateAssignment => "create_assignment",
+            Self::Dispatch => "dispatch",
+            Self::Assignments => "assignments",
             Self::Found => "found",
             Self::Attend => "attend",
         }
@@ -202,6 +265,22 @@ impl Tool {
                  again. Retry once the provider may answer again; after three retries without a \
                  completed turn only the Human may retry it."
             }
+            Self::CreateAssignment => {
+                "Create an assignment in your team in Descant, if your role has the work right \
+                 `create`: what it asks for, and the commit of the team's repository it starts \
+                 from. Answers with its id; `dispatch` gives it to a participant."
+            }
+            Self::Dispatch => {
+                "Dispatch a created assignment in your team in Descant to a participant, by \
+                 participant id or by role name, if your role has the work right `dispatch`. The \
+                 assignee is mailed a notice of kind `task`; it answers with `hand_back`. Only \
+                 read-only assignments are dispatched for now."
+            }
+            Self::Assignments => {
+                "The assignments of your team in Descant, newest first: each one's state, what \
+                 it asks for, its base commit, creator, assignee and dispatcher. Name one to see \
+                 its history: every event with who acted and when."
+            }
             Self::Found => {
                 "Found a team in Descant from a score, a shipped score's name such as \
                  `lead-peer` or a score file's absolute path, in this session's working \
@@ -224,6 +303,9 @@ impl Tool {
             Self::Send => "send",
             Self::Start => "start",
             Self::Retry => "retry",
+            Self::CreateAssignment => "create_assignment",
+            Self::Dispatch => "dispatch",
+            Self::Assignments => "assignments",
             Self::Found => "team.found",
             Self::Attend => "team.attend",
         }
@@ -250,6 +332,9 @@ impl Tool {
             Self::Send => generator.root_schema_for::<SendParams>(),
             Self::Start => generator.root_schema_for::<StartParams>(),
             Self::Retry => generator.root_schema_for::<RetryParams>(),
+            Self::CreateAssignment => generator.root_schema_for::<CreateAssignmentParams>(),
+            Self::Dispatch => generator.root_schema_for::<DispatchParams>(),
+            Self::Assignments => generator.root_schema_for::<AssignmentsParams>(),
             Self::Found => generator.root_schema_for::<FoundParams>(),
             Self::Attend => generator.root_schema_for::<AttendParams>(),
         }
@@ -303,6 +388,33 @@ impl Tool {
                     participant: params.participant,
                 }))
             }
+            Self::CreateAssignment => {
+                let params: CreateAssignmentParams =
+                    serde_json::from_value(arguments).map_err(fault)?;
+                Call::CreateAssignment(by.authenticated(CreateAssignmentArgs {
+                    team: None,
+                    outcome: params.outcome,
+                    base: params.base,
+                    writable: params.writable,
+                    scope: params.scope,
+                }))
+            }
+            Self::Dispatch => {
+                let params: DispatchParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Dispatch(by.authenticated(DispatchArgs {
+                    team: None,
+                    assignment: params.assignment,
+                    to: params.to,
+                }))
+            }
+            Self::Assignments => {
+                let params: AssignmentsParams = serde_json::from_value(arguments).map_err(fault)?;
+                Call::Assignments(by.authenticated(AssignmentsArgs {
+                    team: None,
+                    assignment: params.assignment,
+                    all: params.all,
+                }))
+            }
             Self::Attend => {
                 let params: AttendParams = serde_json::from_value(arguments).map_err(fault)?;
                 Call::TeamAttend(by.authenticated(AttendArgs { team: params.team }))
@@ -350,6 +462,9 @@ pub(crate) fn document(generator: &mut SchemaGenerator, set: &[Tool]) -> Value {
             Tool::Send => generator.subschema_for::<SendParams>(),
             Tool::Start => generator.subschema_for::<StartParams>(),
             Tool::Retry => generator.subschema_for::<RetryParams>(),
+            Tool::CreateAssignment => generator.subschema_for::<CreateAssignmentParams>(),
+            Tool::Dispatch => generator.subschema_for::<DispatchParams>(),
+            Tool::Assignments => generator.subschema_for::<AssignmentsParams>(),
             Tool::Found => generator.subschema_for::<FoundParams>(),
             Tool::Attend => generator.subschema_for::<AttendParams>(),
         };

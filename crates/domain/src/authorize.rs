@@ -116,6 +116,17 @@ pub enum TeamAction<'a> {
     },
     /// Learn the team: one's own role, and whom one may message or start.
     Describe,
+    /// Create an assignment (FEAT-004): the right is decided by `assignment::create`.
+    CreateAssignment,
+    /// Dispatch an assignment to a participant, by id or by a role one participant holds; the
+    /// right is decided by `assignment::dispatch`. Notices follow the work rights, not
+    /// `may_message`, so no route is checked.
+    Dispatch {
+        /// The assignee as the caller wrote it.
+        to: &'a str,
+    },
+    /// List the team's assignments, or one with its history (`assignment::list` decides).
+    Assignments,
 }
 
 /// One participant of a team, as the store holds it.
@@ -163,6 +174,12 @@ pub enum Allowed {
     Retry(ParticipantId),
     /// Answer with what the caller may reach in its team.
     Describe(Reach),
+    /// Create an assignment, as `assignment::create` decides.
+    CreateAssignment,
+    /// Dispatch an assignment to this participant, as `assignment::dispatch` decides.
+    Dispatch(ParticipantId),
+    /// List assignments, as `assignment::list` decides.
+    Assignments,
 }
 
 /// What a participant may reach in its team under the score: the participants and roles it may
@@ -536,6 +553,9 @@ pub fn authorize(
         }
         TeamAction::Retry { participant } => retry(members, me, participant).map(Allowed::Retry),
         TeamAction::Describe => Ok(Allowed::Describe(reach(score, members, me))),
+        TeamAction::CreateAssignment => Ok(Allowed::CreateAssignment),
+        TeamAction::Dispatch { to } => recipient(score, members, to).map(Allowed::Dispatch),
+        TeamAction::Assignments => Ok(Allowed::Assignments),
     }
 }
 
@@ -617,7 +637,6 @@ fn send(
     if let Some(kind) = kind.filter(|kind| !kind.sendable(work_rules)) {
         return Err(Refusal::KindReserved { kind, work_rules });
     }
-    let unknown = || Refusal::UnknownRecipient(to.to_owned());
     let route = |role: &RoleName| {
         if score.may_message(&me.role, role) {
             Ok(())
@@ -628,26 +647,58 @@ fn send(
             })
         }
     };
+    match named(score, members, to)? {
+        Named::Participant(recipient) => {
+            route(&recipient.role)?;
+            Ok(recipient.id)
+        }
+        Named::Role(role) => {
+            route(&role)?;
+            holder(members, role, to)
+        }
+    }
+}
+
+/// What a recipient's text names: a participant by its id, or a role of the score.
+enum Named<'m> {
+    Participant(&'m Member),
+    Role(RoleName),
+}
+
+fn named<'m>(score: &Score, members: &'m [Member], to: &str) -> Result<Named<'m>, Refusal> {
+    let unknown = || Refusal::UnknownRecipient(to.to_owned());
     if let Ok(id) = to.parse::<u64>() {
-        let recipient = members
+        return members
             .iter()
             .find(|m| m.id.get() == id)
-            .ok_or_else(unknown)?;
-        route(&recipient.role)?;
-        return Ok(recipient.id);
+            .map(Named::Participant)
+            .ok_or_else(unknown);
     }
-    let role = RoleName::new(to)
+    RoleName::new(to)
         .filter(|role| score.role(role).is_some())
-        .ok_or_else(unknown)?;
-    route(&role)?;
+        .map(Named::Role)
+        .ok_or_else(unknown)
+}
+
+/// The one participant holding `role`.
+fn holder(members: &[Member], role: RoleName, to: &str) -> Result<ParticipantId, Refusal> {
     let holders: Vec<&Member> = members.iter().filter(|m| m.role == role).collect();
     match holders.as_slice() {
-        [] => Err(unknown()),
+        [] => Err(Refusal::UnknownRecipient(to.to_owned())),
         [one] => Ok(one.id),
         several => Err(Refusal::AmbiguousRecipient {
             role,
             holders: several.iter().map(|m| m.id).collect(),
         }),
+    }
+}
+
+/// The participant `to` names, by id or by a role one participant holds, whatever the routes:
+/// an assignee is reached by the work rights.
+fn recipient(score: &Score, members: &[Member], to: &str) -> Result<ParticipantId, Refusal> {
+    match named(score, members, to)? {
+        Named::Participant(member) => Ok(member.id),
+        Named::Role(role) => holder(members, role, to),
     }
 }
 
@@ -956,6 +1007,52 @@ mod tests {
                 send(&team, 1, to),
                 Err(Refusal::UnknownRecipient(to.to_owned())),
                 "{to}"
+            );
+        }
+    }
+
+    /// An assignee is named as a recipient is, by id or by a role one participant holds, but
+    /// whatever the routes: notices follow the work rights (FEAT-004). The work methods are
+    /// allowed to any member here; `assignment` decides their rights.
+    #[test]
+    fn an_assignee_is_named_as_a_recipient_whatever_the_routes() {
+        let team = [human(), peer(2), peer(3)];
+        let dispatch = |actor: u64, to: &str| {
+            authorize(
+                &score(),
+                &team,
+                ParticipantId::new(actor),
+                TeamAction::Dispatch { to },
+            )
+        };
+        // No route is checked: the lead names itself, which the score does not let it message.
+        assert_eq!(
+            dispatch(2, "1"),
+            Ok(Allowed::Dispatch(ParticipantId::new(1)))
+        );
+        assert_eq!(
+            dispatch(1, "lead"),
+            Ok(Allowed::Dispatch(ParticipantId::new(1)))
+        );
+        assert_eq!(
+            dispatch(1, "peer"),
+            Err(Refusal::AmbiguousRecipient {
+                role: name("peer"),
+                holders: vec![ParticipantId::new(2), ParticipantId::new(3)]
+            })
+        );
+        assert_eq!(
+            dispatch(1, "9"),
+            Err(Refusal::UnknownRecipient("9".to_owned()))
+        );
+        for action in [TeamAction::CreateAssignment, TeamAction::Assignments] {
+            let allowed = authorize(&score(), &team, ParticipantId::new(2), action);
+            assert!(
+                matches!(
+                    allowed,
+                    Ok(Allowed::CreateAssignment | Allowed::Assignments)
+                ),
+                "{allowed:?}"
             );
         }
     }
