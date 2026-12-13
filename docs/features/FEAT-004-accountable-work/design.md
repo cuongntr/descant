@@ -447,7 +447,8 @@ after the text is written.
 network, or a turn the agent refuses to start for that reason.
 - A refusal to start, such as an error answer to Codex's `turn/start`, is
   `AbandonCause::StartFailed`. It gains the same class and text as a reported end, with a
-  parser test.
+  parser test. Codex 0.163.0's error answer carries no class (WP-001), so its refusal is
+  `other` and does not count, until an agent's answer names its provider.
 - What Descant's agent modules read today:
 
   | Agent | Fields |

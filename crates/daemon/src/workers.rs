@@ -1131,8 +1131,13 @@ impl Task {
                 Some(ending) => Next::End(ending),
                 None => Next::Read,
             },
-            codex::Event::NotBound(why, failure) => {
-                let why = format!("worker {}: its turn did not start: {why}", id.get());
+            // The agent's words stay out of the team's record (INV-006): they are mail text,
+            // given only in an alert.
+            codex::Event::NotBound(_, failure) => {
+                let why = format!(
+                    "worker {}: its turn did not start: Codex refused `turn/start`",
+                    id.get()
+                );
                 self.note(RecordKind::Stop, why).await;
                 self.refused = failure;
                 Next::End((AbandonCause::StartFailed, "its turn did not start"))
@@ -1192,11 +1197,10 @@ impl Task {
         match settled {
             Some(Ok(settled @ (Settled::Completed | Settled::Unfinished))) => {
                 crash_point("settle");
-                self.unfinished_in_a_row = match settled {
-                    Settled::Unfinished | Settled::Held(_) => {
-                        self.unfinished_in_a_row.saturating_add(1)
-                    }
-                    Settled::Completed | Settled::Stray => 0,
+                self.unfinished_in_a_row = if matches!(settled, Settled::Unfinished) {
+                    self.unfinished_in_a_row.saturating_add(1)
+                } else {
+                    0
                 };
                 let pause = retry_pause(self.unfinished_in_a_row, crate::quiet_second());
                 self.offer_after = (!pause.is_zero()).then(|| tokio::time::Instant::now() + pause);

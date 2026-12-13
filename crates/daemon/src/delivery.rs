@@ -8,7 +8,8 @@
 
 use descant_domain::ids::{AgentTurnId, ParticipantId, ParticipantKind, SessionId, TeamId, TurnId};
 use descant_domain::turn::{
-    AbandonCause, Failure, OpenTurn, ReportedEnd, Settlement, UnfinishedReason, UnfinishedTurn,
+    AbandonCause, Failure, MAX_RETRIES, OpenTurn, ReportedEnd, Settlement, UnfinishedReason,
+    UnfinishedTurn,
 };
 use descant_store::{Alert, Hold, OfferedMail, RecordKind, Store, StoreError};
 
@@ -168,7 +169,7 @@ fn end_unfinished(
     let id = unfinished.id();
     let offered = store.offered_in(id)?;
     let reason = unfinished.reason();
-    record_unfinished(store, team, worker, &unfinished)?;
+    let ended = unfinished_detail(&unfinished);
     let batch = unfinished
         .return_batch(&offered)
         .map_err(|e| StoreError::Corrupt(format!("ending turn {}: {e:?}", id.get())))?;
@@ -181,9 +182,10 @@ fn end_unfinished(
                 team,
                 worker,
                 turn: id,
+                // The turn's end is in the hold's record, written with it.
                 detail: format!(
-                    "worker {} is held after {failures} failed turns of its provider since its \
-                     last completed turn; a retry offers its mail again",
+                    "{ended}; worker {} is held after {failures} failed turns of its provider \
+                     since its last completed turn, and a retry offers its mail again",
                     worker.get()
                 ),
             };
@@ -192,6 +194,7 @@ fn end_unfinished(
             return Ok(Settled::Held(alerts.iter().map(|a| a.recipient).collect()));
         }
     }
+    store.append_record(team, Some(worker), RecordKind::Abandoned, &ended)?;
     store.apply(&batch)?;
     Ok(Settled::Unfinished)
 }
@@ -223,10 +226,17 @@ pub(crate) fn alerts(
     let Some(human) = members.iter().find(|m| m.kind == ParticipantKind::Human) else {
         return Ok(Vec::new());
     };
+    // The starter, while it can act on the alert: it runs, is not held itself, and has a
+    // retry left; else the Human, as the waiting view names it.
     let recipient = match me.started_by {
         Some(by) if by != human.id => {
             let runs = store.worker(by)?.is_some_and(|w| w.process.is_some());
-            if runs { by } else { human.id }
+            let held = members.iter().any(|m| m.id == by && m.held);
+            if runs && !held && me.retries < MAX_RETRIES {
+                by
+            } else {
+                human.id
+            }
         }
         _ => human.id,
     };
@@ -234,8 +244,8 @@ pub(crate) fn alerts(
         Words::Held(failure) => (
             "held",
             format!(
-                "worker {} (role `{}`) is held: its model provider failed two of its turns in a \
-                 row. Its mail waits, pending, and nothing more is offered to it until it is \
+                "worker {} (role `{}`) is held: its model provider failed its turns twice in a \
+                 row since its last completed turn or retry. Its mail waits, pending, and nothing more is offered to it until it is \
                  retried: `retry` with participant {}, once the provider may answer again.",
                 worker.get(),
                 me.role,
@@ -282,12 +292,8 @@ fn open_turn(store: &Store, worker: ParticipantId, turn: TurnId) -> Result<OpenT
     }
 }
 
-fn record_unfinished(
-    store: &mut Store,
-    team: TeamId,
-    worker: ParticipantId,
-    turn: &UnfinishedTurn,
-) -> Result<(), StoreError> {
+/// The team record's words for a turn that ended unfinished.
+fn unfinished_detail(turn: &UnfinishedTurn) -> String {
     let why = match turn.reason() {
         UnfinishedReason::Reported(outcome) => format!("the agent reported it {outcome:?}"),
         UnfinishedReason::ProviderFailed => {
@@ -311,11 +317,10 @@ fn record_unfinished(
             }
         },
     };
-    let detail = format!(
+    format!(
         "turn {} ended unfinished: {why}; its mail is offered again",
         turn.id().get()
-    );
-    store.append_record(team, Some(worker), RecordKind::Abandoned, &detail)
+    )
 }
 
 fn record_stray(

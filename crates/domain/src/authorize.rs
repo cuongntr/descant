@@ -748,6 +748,72 @@ mod tests {
         )
     }
 
+    /// Who may retry a worker held after failed turns of its provider (CHG-001, decision 5):
+    /// the refusal of a caller that did not start it comes first, then whether it is held,
+    /// then a worker starter's three retries; the Human has no limit.
+    #[test]
+    fn a_retry_is_its_starters_or_the_humans_and_a_workers_three_times_at_most() {
+        let retry = |members: &[Member], actor: u64, participant: u64| {
+            authorize(
+                &score(),
+                members,
+                ParticipantId::new(actor),
+                TeamAction::Retry { participant },
+            )
+        };
+        let held = |id: u64, by: u64, retries: u32| Member {
+            started_by: Some(ParticipantId::new(by)),
+            held: true,
+            retries,
+            ..peer(id)
+        };
+        let worker = ParticipantId::new(3);
+        // Peer 2 started peer 3, which is held.
+        for retries in 0..MAX_RETRIES {
+            let members = [human(), peer(2), held(3, 2, retries)];
+            assert_eq!(retry(&members, 2, 3), Ok(Allowed::Retry(worker)));
+            assert_eq!(retry(&members, 1, 3), Ok(Allowed::Retry(worker)));
+        }
+        let members = [human(), peer(2), held(3, 2, MAX_RETRIES)];
+        assert_eq!(
+            retry(&members, 2, 3),
+            Err(Refusal::RetriesExhausted {
+                participant: worker,
+                retries: MAX_RETRIES
+            })
+        );
+        assert_eq!(retry(&members, 1, 3), Ok(Allowed::Retry(worker)));
+        // A participant that did not start it is refused as for `stop`, held or not.
+        let other = Member {
+            started_by: Some(ParticipantId::new(2)),
+            ..peer(4)
+        };
+        for third in [held(3, 1, 0), peer(3)] {
+            let members = [human(), peer(2), third];
+            assert!(
+                matches!(retry(&members, 2, 3), Err(Refusal::NotItsStarter { .. })),
+                "{:?}",
+                retry(&members, 2, 3)
+            );
+        }
+        let members = [human(), peer(2), held(3, 2, 0), other];
+        assert!(matches!(
+            retry(&members, 4, 3),
+            Err(Refusal::NotItsStarter { .. })
+        ));
+        // Not held: refused, whoever asks.
+        let members = [
+            human(),
+            peer(2),
+            Member {
+                started_by: Some(ParticipantId::new(2)),
+                ..peer(3)
+            },
+        ];
+        assert_eq!(retry(&members, 2, 3), Err(Refusal::NotHeld(worker)));
+        assert_eq!(retry(&members, 1, 3), Err(Refusal::NotHeld(worker)));
+    }
+
     #[test]
     fn ac_022_reserved_kinds_are_refused_by_whether_the_score_has_work_rules() {
         let members = [human(), peer(2)];

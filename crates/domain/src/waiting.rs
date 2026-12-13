@@ -11,6 +11,7 @@ use std::fmt;
 use crate::assignment::{LeaseState, State};
 use crate::ids::{AssignmentId, LeaseId, MailId, ParticipantId, TurnId};
 use crate::score::Right;
+use crate::turn::MAX_RETRIES;
 
 /// How long a worker's open turn may go without an event before it is shown as silent.
 pub const SILENT_AFTER_SECS: u64 = 45;
@@ -336,7 +337,7 @@ fn worker_items(worker: &WorkerFacts, facts: &Facts) -> Vec<WaitingItem> {
     let decided = match (worker.held, worker.run) {
         // Held at a turn's end, so with no open turn: nothing is offered to it until a retry,
         // which its starter makes, or the Human when the starter is a worker that does not run
-        // (CHG-001).
+        // (CHG-001), is held itself, or has used its retries.
         (
             Some(retries),
             Run::Running {
@@ -345,7 +346,9 @@ fn worker_items(worker: &WorkerFacts, facts: &Facts) -> Vec<WaitingItem> {
             | Run::Stopped,
         ) => {
             let acting = match worker.started_by {
-                Some(by) if by != human && !runs(facts, by) => Party::Participant(human),
+                Some(by) if by != human && (!may_act(facts, by) || retries >= MAX_RETRIES) => {
+                    Party::Participant(human)
+                }
                 _ => starter,
             };
             Decided {
@@ -442,11 +445,12 @@ fn decide_run(worker: &WorkerFacts, run: Run, starter: Party, itself: Party) -> 
 }
 
 /// Whether the worker `id` of the team runs.
-fn runs(facts: &Facts, id: ParticipantId) -> bool {
+/// Whether worker `id` runs and is not held, so it can act on what it is told.
+fn may_act(facts: &Facts, id: ParticipantId) -> bool {
     facts
         .workers
         .iter()
-        .any(|w| w.id == id && matches!(w.run, Run::Running { .. }))
+        .any(|w| w.id == id && w.held.is_none() && matches!(w.run, Run::Running { .. }))
 }
 
 impl Reason {
