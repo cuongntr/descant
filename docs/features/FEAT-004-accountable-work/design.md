@@ -847,6 +847,12 @@ migrates one with mail, turns and deliveries (AC-019).
 | the offline scenarios gain the delegate journey with stand-ins | REQ-027 | INV-005 |
 | `xtask exit` gains FEAT-004's criteria | the exit | |
 
+As built (WP-016): under `slp` a Claude Code lead coordinates both journeys in one team, its peers
+of the agent under test (peers' agent comes from the Human's configuration, as only the Human
+names one at a start); under `lead-reviewer` the Human leads, a Claude Code reviewer verifies and
+decides, and the parallel journey runs a pi, a Claude Code and a Codex writer at once, so its
+limit refusal is at the score's three, the limit of two staying with the stand-in test.
+
 ## What changes in the living docs
 
 - **Overview:** the work parts (`repo`, the assignment lifecycle in `domain`), the dependency

@@ -1,0 +1,33 @@
+# A score shipped in no release (FEAT-004 AC-016), a fixture of `real_journeys.rs`: four roles,
+# none of them a shipped one's. The owner, the Human, plans and dispatches; a scribe only talks;
+# a coder writes in a copy of its own; a checker verifies and decides, and accepts only what
+# passed verification.
+descant_score = 1
+description = "An owner, a scribe, a coder and a checker"
+founder = "owner"
+
+[limits]
+max_participants = 4
+max_writers = 1
+
+[roles.owner]
+description = "Plans the work and dispatches it"
+may_message = ["scribe", "coder", "checker"]
+may_start = ["scribe", "coder", "checker"]
+work = ["create", "dispatch", "answer"]
+
+[roles.scribe]
+description = "Writes down what the team agrees"
+may_message = ["owner", "checker"]
+
+[roles.coder]
+description = "Does one assignment at a time in a copy of its own"
+may_message = ["owner"]
+work = ["write"]
+isolation = "worktree"
+
+[roles.checker]
+description = "Verifies each candidate and decides on it"
+may_message = ["owner", "scribe"]
+work = ["verify", "decide"]
+require_verification = true
