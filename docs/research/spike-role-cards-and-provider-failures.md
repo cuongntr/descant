@@ -141,3 +141,27 @@ any other, in the 90 to 240 seconds watched. The `Reconnecting... 2/5` recorded 
 the second attempt. So for Codex the in-turn signal starts only after the first wait, about six
 minutes on a model at capacity, and no alert can come before it. `codex exec` with the same home
 and model answered at once in the same minutes. No quota was spent beyond that one answer.
+
+## Later observation (2026-12-13, FEAT-004/WP-014)
+
+FEAT-004/WP-014 repeated Codex's attended check of FEAT-004/Q-104 before it built, as
+[FEAT-004/CHG-002](../features/FEAT-004-accountable-work/changes/CHG-002-codex-sessions-list-work-tools.md)
+asks. Codex 0.163.0 ran interactively in a pseudo-terminal, in the development home, with the
+spike's MCP server: tool `alpha`, which adds `beta` and sends `notifications/tools/list_changed`
+once called. Three runs:
+
+| Run | Model | What the server got | Model's answers |
+|---|---|---|---|
+| 1 | `gpt-5.6-luna` | `initialize` and one `tools/list` | after about 11 minutes at capacity, a reply that did not call `alpha`; the second prompt stayed unanswered for 12 minutes |
+| 2 | `gpt-5.6-terra` | `initialize` and one `tools/list` | none: at capacity for the whole 24 minutes (`Reconnecting... 2/5`) |
+| 3 | `gpt-5.6-luna` | `initialize`, one `tools/list`, and after 7 minutes `tools/call` of `alpha`, answered with `list_changed` | none after the call: the turn retried the model at capacity up to `Reconnecting... 5/5` |
+
+- **No re-listing.** In run 3, Codex did not ask `tools/list` again in the 25 minutes after the
+  notification. That is what its workers did.
+- **Not seen.** A new turn's start after the notification was not seen: the turn holding the
+  call had not ended when the run stopped.
+- **Outcome.** The attended answer does not differ from the workers'. CHG-002 stands:
+  Codex's attended sessions list the work tools always, and FEAT-004/WP-014 builds them so.
+- **Quota.** Runs 1 and 3 each spent one model turn; run 2 spent none.
+- **Codex home.** The development home's `config.toml` and `hooks.json` were put back after each
+  run, with their hashes checked.
