@@ -1,5 +1,6 @@
-//! `cargo xtask offline`: the brief's offline scenarios (FEAT-002 AC-013) run with no network
-//! available to the daemon's process tree (FEAT-002 design, "Verification").
+//! `cargo xtask offline`: the brief's offline scenarios (FEAT-002 AC-013), and FEAT-004's delegate
+//! journey with stand-ins (REQ-027), run with no network available to the daemon's process tree
+//! (FEAT-002 design, "Verification").
 //!
 //! The tests that prove those criteria use stand-in agents, so they need no network; this task
 //! builds them first, with the network, and then runs the built executables inside an
@@ -30,7 +31,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// The test targets that prove each criterion AC-013 lists, run whole. None of them calls a real
+/// The test targets that prove each criterion AC-013 lists, and FEAT-004's delegate journey, run
+/// whole. None of them calls a real
 /// agent: those tests are in the `real_*` targets, which are left out.
 const SCENARIOS: &[(&str, &str, &[&str])] = &[
     // The daemon killed with SIGKILL after each step of send, offer and acknowledge.
@@ -51,6 +53,9 @@ const SCENARIOS: &[(&str, &str, &[&str])] = &[
     ("AC-016", "descant-daemon", &["restart"]),
     // The daemon stopped: the CLI and a worker's tool are refused as unreachable.
     ("AC-018", "descant-cli", &["daemon", "mcp"]),
+    // FEAT-004's "Delegate, verify and accept one assignment" with stand-ins (REQ-027), under
+    // `slp` and `lead-reviewer`.
+    ("FEAT-004/AC-015", "descant-daemon", &["journeys"]),
 ];
 
 /// The host's directories bound into the namespace's root, where they exist. `/home`, `/root`,
@@ -449,7 +454,14 @@ mod tests {
         assert_eq!(
             criteria(),
             [
-                "AC-001", "AC-006", "AC-007", "AC-008", "AC-009", "AC-016", "AC-018"
+                "AC-001",
+                "AC-006",
+                "AC-007",
+                "AC-008",
+                "AC-009",
+                "AC-016",
+                "AC-018",
+                "FEAT-004/AC-015"
             ]
         );
         assert!(targets().iter().all(|t| !t.name.starts_with("real_")));
