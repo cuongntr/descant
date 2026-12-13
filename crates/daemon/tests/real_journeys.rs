@@ -72,6 +72,7 @@ struct Mail {
     from: u64,
     to: u64,
     state: String,
+    kind: String,
     body: String,
 }
 
@@ -249,6 +250,7 @@ impl Journey {
                     from: mail["from"].as_u64().unwrap(),
                     to: mail["to"].as_u64().unwrap(),
                     state: mail["state"].as_str().unwrap().to_owned(),
+                    kind: mail["kind"].as_str().unwrap_or("note").to_owned(),
                     body: body.as_str().to_owned(),
                 });
             }
@@ -424,6 +426,16 @@ impl Journey {
         self.wait_for(dir, &format!("assignment {a} {state}"), wait, || {
             self.assignment(team, a)["state"] == state
         });
+    }
+
+    /// Whether `writer` asked about assignment `a` of `team`: with the `ask` tool, an event of
+    /// the assignment, or in a mail of kind `ask`, which a team with work rules also takes.
+    fn asked(&self, team: &str, a: u64, writer: u64) -> bool {
+        self.has_event(team, a, "asked")
+            || self
+                .mails()
+                .iter()
+                .any(|m| m.from == writer && m.kind == "ask")
     }
 
     /// Whether assignment `a` of `team` has an event of `kind`.
@@ -841,7 +853,7 @@ fn delegate_under_lead_reviewer(test: &str, writer: (&str, &str)) {
         &["assignment", "dispatch", "--to", &peer.to_string(), "1"],
     );
     journey.wait_for(&project, "asked", WORK_WAIT, || {
-        journey.has_event(team, 1, "asked")
+        journey.asked(team, 1, peer)
     });
     journey.ok(
         &project,
@@ -850,7 +862,7 @@ fn delegate_under_lead_reviewer(test: &str, writer: (&str, &str)) {
     journey.wait_state(&project, team, 1, "accepted", WORK_WAIT);
     let commit = same_commit_throughout(&journey, &project, team, 1, (&base, reviewer));
     let events = history(&journey.assignment(team, 1));
-    assert_eq!(last(&events, "asked").2, peer);
+    assert!(journey.asked(team, 1, peer));
     assert_eq!(last(&events, "answered").2, 1);
     assert_eq!(last(&events, "handed_back").2, peer);
     journey.ok(&project, &["assignment", "show", "1"]);
@@ -1086,7 +1098,7 @@ fn journeys_under_slp(test: &str, writer: (&str, &str)) {
     let commit_a = same_commit_throughout(&journey, &project, team, first, (&base, lead));
     let events_a = history(&journey.assignment(team, first));
     let writer = last(&events_a, "handed_back").2;
-    assert_eq!(last(&events_a, "asked").2, writer);
+    assert!(journey.asked(team, first, writer));
     assert_eq!(last(&events_a, "answered").2, lead);
     assert_eq!(last(&events_a, "dispatched").2, lead);
 
