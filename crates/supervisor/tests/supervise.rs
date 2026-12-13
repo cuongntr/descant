@@ -514,10 +514,14 @@ fn a_process_names_its_program_while_it_runs() {
     let identity = descant_supervisor::identity_of(child.id())
         .unwrap()
         .unwrap();
-    assert_eq!(
-        descant_supervisor::program_of(identity).unwrap().as_deref(),
-        Some("sleep")
-    );
+    // Until the child execs, the system names it as the test's thread: wait for the exec.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut named = descant_supervisor::program_of(identity).unwrap();
+    while named.as_deref() != Some("sleep") && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        named = descant_supervisor::program_of(identity).unwrap();
+    }
+    assert_eq!(named.as_deref(), Some("sleep"));
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(descant_supervisor::program_of(identity).unwrap(), None);
