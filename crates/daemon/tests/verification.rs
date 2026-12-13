@@ -562,7 +562,7 @@ fn ac_005_a_run_killed_at_its_timeout_or_over_the_log_cap_is_untrustworthy() {
     let base = world.define(&sh(
         &world,
         "if [ -e big ]; then head -c 67108865 /dev/zero; exit 0; fi; \
-         sleep 300 & echo $! > \"$1/left\"; wait",
+         sleep 300 & echo $! > \"$1/left.part\"; mv \"$1/left.part\" \"$1/left\"; wait",
         "timeout_minutes = 3\n",
     ));
     // A minute of the definition is a second here.
@@ -755,7 +755,7 @@ fn a_teams_runs_go_one_at_a_time_in_order() {
 fn orphan_definition(world: &World) -> String {
     sh(
         world,
-        "if [ ! -e \"$1/orphan\" ]; then echo $$ > \"$1/orphan\"; exec sleep 300; fi; \
+        "if [ ! -e \"$1/orphan\" ]; then echo $$ > \"$1/orphan.part\"; mv \"$1/orphan.part\" \"$1/orphan\"; exec sleep 300; fi; \
          if kill -0 \"$(cat \"$1/orphan\")\" 2>/dev/null; then exit 3; fi; exit 0",
         "",
     )

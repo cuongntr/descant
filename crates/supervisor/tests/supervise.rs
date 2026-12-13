@@ -573,7 +573,8 @@ fn a_verification_is_stopped_whole_and_its_orphans_are_found_by_their_tag() {
     let mut command = Command::new("sh");
     command.args([
         "-c",
-        "setsid sleep 300 & echo $! > \"$1\"; exit 3",
+        // Written whole, then moved into place, so the test never reads a part of it.
+        "setsid sleep 300 & echo $! > \"$1.part\"; mv \"$1.part\" \"$1\"; exit 3",
         "sh",
         out.to_str().unwrap(),
     ]);

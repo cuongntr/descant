@@ -41,6 +41,9 @@ pub(crate) const LOG_CAP: u64 = 64 * 1024 * 1024;
 /// How long a run may take when its definition names no timeout.
 const DEFAULT_MINUTES: u64 = 60;
 
+/// How long a team's queue waits before it is taken up again after the store failed.
+const RETRY: Duration = Duration::from_secs(30);
+
 /// How often a run's watch looks at its process, its log and its clock.
 const WATCH: Duration = Duration::from_millis(20);
 
@@ -334,7 +337,7 @@ impl Verifier {
                     let taken = take(store, team);
                     // Read and left in one step of the writer, so that a run queued after it
                     // finds no task and starts one.
-                    if matches!(taken, Ok(None) | Err(_)) {
+                    if matches!(taken, Ok(Took::Nothing) | Err(_)) {
                         active
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
@@ -344,10 +347,25 @@ impl Verifier {
                 })
                 .await;
             let taken = match taken {
-                Some(Ok(Some(taken))) => taken,
-                Some(Ok(None)) => return,
+                Some(Ok(Took::Run(taken))) => taken,
+                Some(Ok(Took::Ended(run))) => {
+                    self.workers.deliver(run.requester);
+                    continue;
+                }
+                Some(Ok(Took::Nothing)) => return,
                 Some(Err(e)) => {
-                    eprintln!("descant daemon: taking a verification run: {e}");
+                    // The store failed: the team's queue is taken up again a little later, so
+                    // that its runs do not wait for the next `verify` or a restart.
+                    eprintln!(
+                        "descant daemon: taking a verification run: {e}; trying again in {} \
+                         seconds",
+                        RETRY.as_secs()
+                    );
+                    let this = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(RETRY).await;
+                        this.kick(team);
+                    });
                     return;
                 }
                 None => {
@@ -405,24 +423,47 @@ impl Verifier {
 
 /// The oldest queued run of `team`, marked running, with its team's repository and its
 /// assignment's base.
-fn take(store: &mut Store, team: TeamId) -> Result<Option<Taken>, StoreError> {
+fn take(store: &mut Store, team: TeamId) -> Result<Took, StoreError> {
     let Some(run) = store
         .pending_runs(team)?
         .into_iter()
         .find(|r| r.state == "queued")
     else {
-        return Ok(None);
+        return Ok(Took::Nothing);
     };
-    store.start_run(run.id)?;
-    let repository = work::repository(store, team)?;
-    let base = store
-        .assignment(team, run.assignment)?
-        .and_then(|a| CommitId::parse(a.base.as_str()));
-    Ok(Some(Taken {
-        run,
-        repository,
-        base,
-    }))
+    // Read before the run is marked running, so that no failure leaves it running with no
+    // process.
+    let read = work::repository(store, team).and_then(|repository| {
+        let base = store
+            .assignment(team, run.assignment)?
+            .and_then(|a| CommitId::parse(a.base.as_str()));
+        Ok((repository, base))
+    });
+    match read {
+        Ok((repository, base)) => {
+            store.start_run(run.id)?;
+            Ok(Took::Run(Taken {
+                run,
+                repository,
+                base,
+            }))
+        }
+        Err(e) => {
+            let why = format!("its team's repository or its assignment could not be read: {e}");
+            record(store, &run, &Ended::untrustworthy(why))?;
+            Ok(Took::Ended(run))
+        }
+    }
+}
+
+/// What [`take`] did with a team's oldest queued run.
+enum Took {
+    /// Marked it running, to be run.
+    Run(Taken),
+    /// Recorded it untrustworthy, as what it needs could not be read.
+    Ended(Run),
+    /// There is none.
+    Nothing,
 }
 
 /// What a run needs beside the run itself.
@@ -541,6 +582,10 @@ fn watch(context: &Context, definition: &Definition, tree: &Path, file: std::fs:
     let (done, logged) = std::sync::mpsc::channel();
     {
         let over = Arc::clone(&over);
+        // Not joined: once the run is killed, the reader ends when every holder of the pipe's
+        // writing end is gone. A process that escaped the sweep keeps it, and this thread with
+        // it, until that process ends; the run is then recorded without waiting for it
+        // (`LOG_WAIT`). The leak is bounded by such processes, which a kill of their own ends.
         std::thread::spawn(move || {
             let _ = done.send(copy_log(reader, file, &over));
         });

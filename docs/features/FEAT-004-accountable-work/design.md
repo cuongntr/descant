@@ -303,7 +303,10 @@ command not starting, its log not written) is `untrustworthy`, its reason saying
 command's first process ends, every other process of its group or carrying its tag is killed,
 so a run leaves nothing running; output still held open by a process that escaped makes the run
 `untrustworthy`. A daemon that stops while a run runs kills it and records it `untrustworthy`;
-queued runs stay queued. The verification copy has its own queue, as a writer's copy has. The
+queued runs stay queued. A run whose team repository or assignment cannot be read is recorded
+`untrustworthy` with the reason before it is marked running, and the team's next run goes ahead;
+when the store itself fails, the team's queue is taken up again 30 seconds later. The
+verification copy has its own queue, as a writer's copy has. The
 start's sweep finds a run's processes by their tag alone, since no run records its first
 process; the tag's scope is the state directory's, as for workers.
 
