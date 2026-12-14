@@ -2,15 +2,16 @@
 type: architecture
 status: active
 owner: Repository owner
-summary: How Descant is built today - its binary, crates and their direction, the store, mail and turns, credentials, workers, and the Human's attended sessions.
+summary: How Descant is built today - binary, crates, store, mail and turns, workers, attended sessions, and work with writers' copies and verification.
 ---
 
 # Architecture overview
 
 Describes the system as it is. Terms are the [glossary](../product/glossary.md)'s; the
-decisions behind the structure are in [the register](../decisions.md). The archived
-[FEAT-002](../features/FEAT-002-conversation/design.md) and
-[FEAT-003](../features/FEAT-003-attended-sessions/design.md) designs hold the reasoning and the
+decisions behind the structure are in [the register](../decisions.md). The
+[FEAT-002](../features/FEAT-002-conversation/design.md),
+[FEAT-003](../features/FEAT-003-attended-sessions/design.md) and
+[FEAT-004](../features/FEAT-004-accountable-work/design.md) designs hold the reasoning and the
 rejected alternatives in full; where they and this file differ, this file is current.
 
 ## One binary, several roles
@@ -22,12 +23,12 @@ shell installer (D-008). Its subcommands play every role:
 |---|---|---|
 | `descant daemon start`, `stop` | the Human | starts or stops the one long-lived process per user |
 | `descant daemon run` | that process | owns the store, supervises workers, delivers mail, enforces scores |
-| `descant mcp --credential-file <path>` | a child of a Claude Code or Codex worker, over stdio | the agent tools; forwards each call to the daemon |
+| `descant mcp --credential-file <path> --tools <names>` | a child of a Claude Code or Codex worker, over stdio | the agent tools the daemon chose from the worker's role; forwards each call to the daemon |
 | `descant mcp --attended --state-dir <path>` | a child of the Human's own Claude Code or Codex session, over stdio | the attended tools, called as that session |
 | `descant hook <agent> <event> --state-dir <path>` (hidden; `--wait` for Claude Code's waiter) | a hook of the Human's own Claude Code or Codex session | reports the session's turns, gives it its batch, waits to wake it |
 | `descant pi-found --state-dir <path>` (hidden) | a child of Descant's extension in the Human's own pi session | the `found` tool, which the extension cannot carry out itself |
 | `descant setup [--yes] [--remove] [--no-wait]` | the Human | lists, makes or takes out the entries in the Human's own agents' files that let their sessions attend |
-| `descant score check`, `team found`, `team close`, `send`, `inbox`, `start`, `stop`, `status`, `view`, `health` | the Human, or a script | the Human's participation and inspection |
+| `descant score check`, `team found`, `team close`, `send`, `inbox`, `start`, `stop`, `retry`, `assignment create\|dispatch\|answer\|verify\|decide\|abandon\|reclaim\|list\|show`, `verification log`, `status`, `view`, `health` | the Human, or a script | the Human's participation, work and inspection |
 
 Only the Human starts the daemon: `daemon start`, `team found` when none runs, or the `found`
 tool of an attended session, which is the Human's. When it is
@@ -46,20 +47,21 @@ values (D-002).
 
 | Part | Owns | Must not |
 |---|---|---|
-| `domain` | ids, the score model, routing and start rules, authorization, the mail and turn lifecycle and its proof types, refusal codes, the waiting-view projection | do I/O, run async code or read a clock; depend on any crate |
-| `score` | parsing a score's TOML into `domain::Score`, with findings that carry line and valid names | |
+| `domain` | ids, the score model, routing and start rules, authorization, the mail and turn lifecycle and its proof types, the assignment lifecycle (`assignment`: states, transitions, work rights, scope overlap, contested paths, notices and their bodies), role cards' team text (`card`), refusals, the waiting-view projection, the words of what each isolation level does not prevent | do I/O, run async code or read a clock; depend on any crate |
+| `score` | parsing a score's TOML into `domain::Score`, its work rules and role cards included, with findings that carry line and valid names | read files: prompt files' texts are given to it |
 | `store` | the SQLite file: schema, migrations, transactions, rows to and from `domain` types, the write rule | be bypassed: it is the only crate that may depend on `rusqlite` |
 | `protocol` | the control channel's messages, the agent tool definitions, `PROTOCOL_VERSION`, the generated schema | |
-| `client` | connecting to the daemon: version check, credential, calls | |
+| `client` | connecting to the daemon: version check, credential, calls; reading a score's prompt files (`prompts`), for the CLI, `descant mcp` and `descant pi-found` | |
 | `agents` | one module per coding agent: launch arguments, stream codecs, the mapping of events to a reported turn end, tested and breaking versions; the Human's `config.toml`; Claude Code's and Codex's hook input and output, and the batch's and the wake's marks | |
-| `supervisor` | process groups, bounded writes to a worker's input, identity-checked kills, sweeps, reaping | depend on any workspace crate; it is the one crate allowed `unsafe`, for system calls |
-| `daemon` | the Tokio shell: socket server, the writer task, one task per worker, delivery; attended sessions (`sessions`: registration, attendance, their turns, liveness) and waking them (`waking`) | decide a rule itself |
+| `supervisor` | process groups, bounded writes to a worker's input, identity-checked kills, sweeps of workers and of verification runs, reaping | depend on any workspace crate; it is the one crate allowed `unsafe`, for system calls |
+| `repo` | Git through its own `git` command, 2.32 or later, with fixed arguments and hardened settings (D-012): version, toplevel, clone, checkout, status, rev-parse, merge-base, fetch, diff, show, clean; the check of a copy's configuration | depend on any workspace crate; be used by any crate but `daemon` |
+| `daemon` | the Tokio shell: socket server, the writer task, one task per worker, delivery; attended sessions (`sessions`: registration, attendance, their turns, liveness) and waking them (`waking`); the work calls and closing a team with work (`work`), writers' copies and their queues (`copies`), the verification queue and its runs (`verification`) | decide a rule itself |
 | `mcp` | the MCP server the Claude Code and Codex workers run, and its attended mode in the Human's own sessions | keep anything between calls |
 | `attended` | the side of attended sessions that runs inside the agent: the hook command and its waiter; `descant setup` and its removal; what `health` says of the Human's own agents | |
 | `tui` | `descant view`, a read-only client that asks `view` once a second | change state |
 | `cli` | argument parsing and wiring only | |
 | `adapters/pi` | Descant's extension for pi (TypeScript, on types generated from the schema), compiled and embedded in the binary; loaded into a pi worker, or, in its attended mode, into the Human's own pi session | |
-| `scores/` | the shipped scores `slp`, `lead-peer`, `council` and `advisor`, embedded in the binary | |
+| `scores/` | the shipped scores `slp`, `lead-peer`, `council`, `advisor` and `lead-reviewer`, with their role cards in `scores/cards/`, embedded in the binary | |
 
 Dependency direction, checked by `cargo xtask check-deps` (rules in `xtask/src/deps.rs`):
 
@@ -69,9 +71,9 @@ client      ->  protocol
 mcp         ->  client, protocol
 attended    ->  client, protocol, agents
 tui         ->  client, protocol, domain
-daemon      ->  domain, score, store, protocol, agents, supervisor
+daemon      ->  domain, score, store, protocol, agents, supervisor, repo
 cli         ->  daemon, client, mcp, tui, attended, score, protocol, domain
-supervisor, domain  ->  nothing in the workspace
+supervisor, repo, domain  ->  nothing in the workspace
 ```
 
 A new coding agent is a new module in `agents`.
@@ -81,13 +83,15 @@ A new coding agent is a new module in `agents`.
 | Contract | Home | Consumers | Compatibility rule |
 |---|---|---|---|
 | Control channel: JSON-RPC 2.0, one object per line, over a per-user Unix socket of mode 0600 (D-004) | `crates/protocol`; `schema/control.schema.json`, generated from the Rust types and committed (D-007) | `client` (the CLI, the view, `mcp`, the hook command), the pi extension | a client sends its protocol version on connect and an exact match is required; the version rises with any method or field added |
-| Agent tools (D-005): a worker's `team`, `send`, `start`; an attended session's `team`, `send`, `start`, `found {score, name?}`, `attend {team}` | `crates/protocol` (`Tool::WORKER`, `Tool::ATTENDED`), the schema's `x-tools` | the three coding agents | names, parameters and refusal codes identical for every agent |
+| Agent tools (D-005): `team`, `send`, `start`, `retry`; the work tools `create_assignment`, `dispatch`, `ask`, `answer`, `hand_back`, `verify`, `decide`, `abandon`, `reclaim`, `assignments`; an attended session's also `found {score, name?}` and `attend {team}`. A worker lists those its role can use, fixed at its launch; an attended session as [Attended sessions](#attended-sessions) says | `crates/protocol` (`Tool::WORKER`, `Tool::ATTENDED`), the schema's `x-tools` | the three coding agents | names, parameters and refusal codes identical for every agent |
 | Hook command, `descant hook <agent> <event>`, reading the agent's hook input on stdin | `crates/attended`; the inputs in `crates/agents` | Claude Code and Codex | prints only what the agent is to be given, and exits 0 with nothing whenever Descant is absent or fails |
 | The Human's agent files, as setup writes them ([Setup and removal](#setup-and-removal)) | `crates/attended` | the three coding agents | removal takes out exactly the entries that are Descant's, and lists every other difference from the backups |
-| Refusal codes | `domain` | every client | closed and never renamed: `daemon_unreachable`, `version_mismatch`, `not_registered`, `not_a_member`, `unknown_recipient`, `ambiguous_recipient`, `unknown_role`, `route_not_allowed`, `start_not_allowed`, `limit_reached`, `client_id_reused`; adding one is a contract change |
-| Score file (D-006) | `crates/score`; `scores/` | score authors | `descant_score = 1`; a later format raises it and is refused by name; unknown keys are findings |
+| Refusal codes | `crates/protocol` (`Refusal`), from `domain`'s refusals | every client | closed and never renamed: `daemon_unreachable`, `version_mismatch`, `not_registered`, `not_a_member`, `unknown_recipient`, `ambiguous_recipient`, `unknown_role`, `route_not_allowed`, `start_not_allowed`, `limit_reached`, `client_id_reused`, `kind_reserved`, `unknown_mail`, `not_held`, `retries_exhausted`, and for work `not_a_repository`, `work_not_allowed`, `unknown_assignment`, `wrong_state`, `writer_busy`, `scope_conflict`, `writer_limit`, `copy_unusable`, `copy_tampered`, `copy_dirty`, `wrong_branch`, `not_head`, `not_descendant`, `no_change`, `not_latest`, `override_needed`, `holder_running`, `lease_superseded`; adding one is a contract change |
+| Score file (D-006) | `crates/score`; `scores/` | score authors | `descant_score = 1`; a later format raises it and is refused by name; unknown keys are findings. Beside routes and limits a score may give a `description` and a `prompt` or `prompt_file` at the top and per role, and work rules: per role `work` (rights), `isolation` (`none` or `worktree`) and `require_verification`, and `max_writers` in `[limits]`; a `stall` key is a finding naming Phase 3 |
+| A repository's verification, `.descant/verification.toml` (D-013) | `crates/daemon` (`verification`) | repository owners | `command` (an argument list, run without a shell), `timeout_minutes` (default 60), `keep_ignored` (default false), no other key; read at the assignment's base; a file that does not parse makes a run `undefined` with the reason |
+| The team's repository | `crates/repo`, `crates/daemon` | the Human, the accepting role | Descant writes there only refs under `refs/descant/<team>/` and the objects a fetch brings (INV-011), and deletes nothing, also after the team closes |
 | Human configuration, `config.toml` | `crates/agents`; in `DESCANT_CONFIG_DIR`, else `$XDG_CONFIG_HOME/descant`, else `~/.config/descant` | the Human | a `[workers]` table sets each role's `agent` and `model`, `[workers.roles.<role>]` one role's; unknown keys are findings |
-| State database | `crates/store/src/migrations` | the daemon only | forward-only; a database newer than the binary is refused before it is opened for writing |
+| State database | `crates/store/src/migrations` | the daemon only | forward-only; a database newer than the binary is refused before it is opened for writing; `xtask upgrade-check` migrates one written by the last release's binary |
 
 A line that is not a call the daemon can serve gets JSON-RPC's own error code and no refusal
 code: it is a fault of the client, not a decision about the caller. A call with bad arguments
@@ -104,35 +108,50 @@ an action in one exhaustive match, so a method cannot be added without a decisio
 
 | Method | Who may call it |
 |---|---|
-| `daemon.status`, `daemon.stop`, `team.close`, `inbox`, `status`, `view`, `health` | the Human |
+| `daemon.status`, `daemon.stop`, `team.close`, `inbox`, `status`, `view`, `health`, `verification.log` | the Human |
 | `team.found` | the Human, or an attended session, which then attends the team |
 | `team.describe`, `send`, `start` | any participant, as its team's score allows; an attended session as the Human's participant in the team it attends |
-| `stop`, and `start` of a stopped worker | the Human (from the CLI, or the session attending the team), or the participant that started the worker |
+| `stop`, `retry`, and `start` of a stopped worker | the Human (from the CLI, or the session attending the team), or the participant that started the worker; after three retries without a completed turn, `retry` the Human alone |
+| `create_assignment`, `dispatch`, `answer`, `verify`, `decide`, `abandon`, `reclaim` | a participant of a team with work rules whose role has the right the transition needs ([Work](#work)); `abandon` also the assignment's creator; an attended session as the Human's participant |
+| `ask`, `hand_back` | the assignment's assignee; for a writable one, with its lease live |
+| `assignments` | any participant of a team with work rules |
 | `session.register`, `session.end`, `session.turn_start`, `session.turn_end`, `session.wait`, `team.attend` | an attended session, about itself |
 | `session.fault` | a holder of the registration key: a hook that cannot read its input cannot name its session |
 
 The Human is one principal with a participant in each team it founds; a CLI call names its team,
 or the only open one. A session acts only in the team it attends (D-009). A worker's credential
-belongs to one participant of one team. A team keeps
-the score text it was founded from and is decided by it. A refusal within a team is appended to
-the team's record before the reply.
+belongs to one participant of one team. A team keeps the score text it was founded from and is
+decided by it. A refusal within a team is appended to the team's record before the reply.
+
+`domain::authorize` decides a work call's caller and team; the work right, the assignee and the
+assignment's state are decided with the transition, in `domain::assignment`. Every work call in
+a conversation-only team, or from a session that attends no team (unless a newer session took
+its place there, which is `not_a_member`), is refused `work_not_allowed` before its recipient or
+assignment is looked at.
 
 ## Data and state
 
 One SQLite file per user, `descant.db` in the state directory, WAL, written by one writer task
-(D-003). Tables: `human`, `team`, `participant` (with `attended_by`, the session attending a
-Human's participant), `mail`, `turn` (with the session a Human's turn was opened for),
+(D-003). Tables: `human`, `team` (with the cards it was founded with, `prompts`, and for a team
+with work rules its `repository` and `git_dir`), `participant` (with `attended_by`, the session
+attending a Human's participant; `copy`, a writer's working copy; `held` and `retries`, a held
+worker's), `mail` (with `kind`, `reply_to`, and `event`, the assignment event a notice
+announces, unique per recipient), `turn` (with the session a Human's turn was opened for),
 `delivery`, `session` (attended sessions, open and ended), `record` (the append-only team
-record) and `meta`. Mail bodies are stored, never logged. The indexes that
+record) and `meta`; for work, `assignment`, `scope_path`, `lease`, `candidate` and
+`candidate_path`, `verification` (runs, with their commit and requester) and `assignment_event`
+(append-only, enforced by triggers). Mail bodies are stored, never logged. The indexes that
 `status`, `inbox`, `view` and a send read are partial or per team, each read with a limit, so
 their time does not grow with history.
 
-Each binary embeds every migration (five so far). On start the daemon refuses a newer database;
+Each binary embeds every migration (seven so far). On start the daemon refuses a newer database;
 before an upgrade it copies the database with its WAL to `descant.db.v<version>-<ms>.bak`
 (mode 0600), gives the downgrade notice, and migrates in one transaction.
 
-The state directory is 0700; the database, socket, credential files and the registration key
-`attended.key` 0600. Each participant's
+The state directory is 0700; the database, socket, credential files, role-card files
+(`workers/<id>.card`, while the worker runs), verification logs (`verification/<run>.log`) and
+the registration key `attended.key` 0600. Writers' copies and each team's verification copy are
+under `copies/<team>/`. Each participant's
 credential is 32 random bytes, hashed in the database and in clear only in its file
 (`human.credential`; `workers/<id>.credential`, deleted when the worker stops), never in a
 process's arguments or environment. At daemon start every worker credential is cleared before
@@ -164,7 +183,33 @@ After a worker's n-th unfinished turn in a row, n ≥ 2, its batch waits 2^(n-1)
 5 minutes, before it is offered again; a completed turn ends the count. Mail to the Human is
 acknowledged only by a completed turn of the session attending its team; while no session
 attends, it waits, and `inbox` and the view show it and change nothing. A send with a client identifier already used by its sender
-returns the first mail's id, or is refused as `client_id_reused` when anything differs.
+returns the first mail's id, or is refused as `client_id_reused` when anything differs, its kind
+and reply included.
+
+**Kinds and replies.** A mail may carry a kind, `task`, `handback`, `rework`, `ask` or `note`,
+and the mail it replies to; both are shown in its batch, `inbox`, `status` and `view`, and left
+out when unset. In a team with work rules, read from the score the daemon keeps for it, `task`,
+`handback` and `rework` come only from work notices and `send` refuses them as
+`kind_reserved`; `alert` is Descant's alone and refused everywhere. A `reply_to` must name a mail
+of the same team that the sender sent or received, else `unknown_mail`, the same whether that
+mail is missing or not the sender's to see.
+
+**Held workers.** A turn the worker's agent reports failed because of its provider or the
+network, or one the agent refuses to start for that reason, counts towards a hold; each agent
+module classifies only the signals recorded for its agent as `provider`, and a token or usage
+limit is `other`. An interruption, a stop, a crash, a restart or an `other` failure neither
+counts nor ends the row; a completed turn ends it. At the second in a row the worker is held
+(`participant.held`): no mail is offered to it and its batch stays pending. The turn's end, the
+hold, its record and one `alert` mail per recipient are one transaction. The alert is sent from
+the held worker, since a mail needs a sender, and every view renders it as Descant's; it goes to
+the participant that started the worker, to the Human too when that is a worker not running,
+and to the dispatcher of an assignment the worker holds, and gives the agent's error as a JSON
+string cut to 300 characters. An agent that signals within a turn that it waits on its provider
+(Claude Code's `api_retry`, pi's `auto_retry_start`, Codex's error with `willRetry`) gives one
+alert per turn and holds nothing. `retry` ends the hold and offers the batch again, marked
+redelivered; it is counted in `participant.retries` until the next completed turn, and after
+three only the Human may retry. A hold outlives a daemon restart and a `stop` and `start`. The
+agent's error text is carried like mail text and never logged.
 
 The guard on acknowledgement has layers: the proof types in `domain` (`OpenTurn::settle` alone
 makes a `CompletedTurn`, `CompletedTurn::acknowledge` alone makes the batch that acknowledges,
@@ -173,15 +218,18 @@ only when every row still holds the values its change names; exhaustive matches 
 turn states; and each agent module's mapping from raw events to a reported end, tested on
 recorded transcripts. [Invariants](../invariants.md) INV-001 and INV-002 name their checks.
 
-The waiting view, `domain::waiting`, maps every non-final state of a mail, turn or worker to a
-reason and the party who must act; `status` and `view` render it. A turn with no event for 45
-seconds is shown as *silent*; time never acknowledges or redelivers anything.
+The waiting view, `domain::waiting`, maps every non-final state of a mail, turn or worker, and
+of an assignment or lease ([Work](#work)), to a reason and the party who must act; `status` and
+`view` render it. A held worker waits *held after failed turns*, with its retries, on the
+participant that started it, or the Human when that is a worker not running. A turn with no
+event for 45 seconds is shown as *silent*; time never acknowledges or redelivers anything.
 
 ## Workers
 
 A worker is a participant whose process Descant started; its id, role and pending mail outlive
 the process, and `start` of a stopped worker gives it a new process, credential and agent session.
-Every worker of a team runs in the directory the team was founded in. Its agent and model are
+A worker runs in the directory the team was founded in, and a writer, a worker whose role has
+`write`, in its own working copy ([Work](#work)). Its agent and model are
 what the Human named at its first start (`descant start <role> --agent --model`), else what
 `config.toml` sets for its role when it starts, else Claude Code with its default model.
 
@@ -203,14 +251,187 @@ How each agent runs as a worker:
 |---|---|---|---|
 | Process | `claude -p` with stream-json input and output, no session persistence | `codex app-server` on stdio, an ephemeral thread | `pi --mode rpc --no-session` |
 | The Human's configuration kept out | user settings not read, hooks disabled, strict MCP config | hooks disabled, every MCP server of the Human's disabled, app tools off; the settings read back from the worker after start, which is stopped unless they read as launched | no extensions, skills, prompt templates, themes or MCP; `--tools` fixes the tool set |
-| Descant's tools | `descant mcp` as its one MCP server | `descant mcp` as the MCP server `descant`, approved; when setup has added a `descant` server to the Human's `config.toml`, the launch enables it with its own command, and the check at start requires exactly that | Descant's extension, written from the binary to `pi/descant-pi.js` in the state directory and loaded with `-e` |
+| Descant's tools, those its role can use | `descant mcp --tools` as its one MCP server | `descant mcp` as the MCP server `descant`, approved; when setup has added a `descant` server to the Human's `config.toml`, the launch enables it with its own command, and the check at start requires exactly that | Descant's extension, written from the binary to `pi/descant-pi.js` in the state directory and loaded with `-e` |
+| Role card (D-015), added to the agent's own instructions | `--append-system-prompt-file`, the 0600 card file | `developerInstructions` in `thread/start`, on its input; `baseInstructions` unset | `--append-system-prompt` naming the 0600 card file |
+| A writer, under `permissions = "refuse"` | `--permission-mode acceptEdits`, with `Bash(git add:*)`, `Bash(git commit:*)`, `Bash(git status:*)`, `Bash(git diff:*)` and `Bash(git log:*)` allowed | sandbox `workspace-write` with the copy's Git directory its one writable root, no network, neither `/tmp` nor `$TMPDIR` writable, approval `never`; the thread starts only when `thread/start` reports that sandbox exactly | `DESCANT_WRITER=1` in its environment: the extension runs `edit`, `write` and a `bash` call that is one plain `git add`, `commit`, `status`, `diff` or `log` without asking |
 | Sub-agents | disallowed; the tool list is checked at start | disabled; a sub-agent item in a turn counts as one used | none |
 | A turn completes with | `result`, success, matched by `result_index` | `turn/completed`, status completed, matched by `turn.id` | `agent_settled`, not aborted, after a last stop of `stop` |
 
 A worker that lists or uses a sub-agent tool is stopped, and `health` names it with the fix.
 Under a role's `permissions = "refuse"` (the default) every permission request of the worker is
-refused at once and written to the team's record; under `allow` nothing is asked. Isolation level
-`none`, the only one so far, prevents no write anywhere the Human can write, and `start` says so.
+refused at once and written to the team's record; under `allow` nothing is asked, for writers as
+for others. A writer's launch narrows its asking, not what it can reach: `edit` and `write` are
+not bound to the copy. A plain Git command, for pi's extension, is `git` first, then one of the
+five subcommands, then plain or quoted words: a shell operator, redirect, glob, `$`, backtick,
+backslash or control character, a word before `git`, Git's own options before the subcommand,
+and `-c`, `-C`, `--git-dir`, `--work-tree`, `--output`, `--exec-path`, `--namespace`,
+`--config-env` or `--super-prefix` after it, refuse it; the dispatch notice and a writing role's
+card tell the writer to run each Git command alone, from its copy's directory.
+
+The isolation levels that exist are `none` and `worktree`, and neither contains anything: a
+worker can write anywhere its user can, the team's repository and other copies included. `none`
+lets one writer at a time run in the team, `worktree` several within disjoint scopes. `start`,
+`status` and `view` say what each level does not prevent in `domain`'s one sentence per level,
+and no product text calls either containment.
+
+## Work
+
+A team whose score gives any role a `work` right works in one Git repository, the one the
+founder's working directory is in: `team found` records its top directory and Git directory
+from `git rev-parse`, and refuses as `not_a_repository` outside a repository or in one whose
+object format is SHA-256. A score with no work right is conversation-only: its team needs no
+repository, its roles list no work tool, and nothing in this section runs for it. Descant runs
+Git only through `repo` (D-012); `health` names a missing Git, or one older than 2.32, while an
+open team has work rules, and a team whose repository's directories are gone.
+
+**Rights.** A role's `work` lists what its participants may do:
+
+| Right | Lets a participant of the role |
+|---|---|
+| `create` | create an assignment, and abandon one it created that is not handed back |
+| `dispatch` | dispatch one to a participant whose role has a work right, and reclaim a lease whose holder has stopped |
+| `answer` | answer a question on an assignment |
+| `decide` | accept, send back or abandon a handed-back assignment, and abandon a dispatched one |
+| `verify` | have Descant run the verification of a candidate |
+| `write` | receive a writable dispatch: hold a lease, and work in a copy of its own |
+
+An assignee asks about its assignment and hands it back with no right beyond being its assignee.
+The Human's participant has the rights of the founder's role, whether through the CLI or an
+attended session, and never holds a lease: the checker refuses `write` on the founder's role.
+`require_verification` on a role with `decide` makes its acceptances need a passed run of the
+accepted commit, else an override. Shipped: under `slp` the Lead has every right but `write`, each
+Peer `write` at `worktree`, the Supervisor none; under `lead-reviewer` the Human's lead may
+`create`, `dispatch` and `answer`, up to four peers `write` at `worktree`, and a reviewer the lead
+starts may `verify` and `decide` with `require_verification`; both allow three writers.
+`lead-peer`, `council` and `advisor` are conversation-only.
+
+**The lifecycle.** An assignment has an outcome, a base commit (kept reachable by
+`refs/descant/<team>/<assignment>/base`), whether it is writable, and for a writable one a scope
+of repository-relative paths, `.` for all. It moves:
+
+```
+created --dispatch--> dispatched --hand_back--> handed_back --decide accept--> accepted
+dispatched --ask / answer--> dispatched           handed_back --decide send_back--> dispatched
+created, dispatched, handed_back --abandon--> abandoned      dispatched --reclaim--> created
+```
+
+Each transition is a pure function of `domain::assignment`, and is written in one transaction of
+the writer (D-014, INV-010): the state, checked against what the call read as the write rule
+checks mail; an `assignment_event` with its actor, time, kind and details; the lease's change;
+and the notices. A notice is a `mail` row naming the event, sent by the actor, with the client
+identifier `notice:<event>:<recipient>`, delivered and acknowledged as any mail; each recipient
+gets one per event and the actor none. Dispatch notifies the assignee; ask, the dispatcher and
+the live participants who may `answer`; answer, the assignee; handback, the dispatcher and the
+live participants who may `decide`; decide, abandon and reclaim, the assignee and the
+dispatcher; a verification's result, the participant that asked for it, from itself. Notices
+follow the work rights, not `may_message`, and the checker notes where the two differ. A
+notice's kind is `task` for a dispatch, `rework` for a send back, `handback`, `ask`, else `note`;
+an answer replies to the ask notice its answerer received, a decision to the handback notice its
+decider received.
+
+**Leases and writers' copies.** A writer starts, at its first start, in a copy of its own
+(D-011): `git clone --shared --no-checkout --separate-git-dir` into
+`copies/<team>/<participant>/git` with its tree in `.../tree`, then a detached checkout of the
+repository's `HEAD`. The copy reads the team's objects through Git's alternates, is kept across
+the worker's restarts, and counts as made only once its checkout succeeded. Every Git call on a
+copy goes through that copy's one queue. A lease is (assignment, holder, scope, level, state:
+preparing, live, released, superseded); a participant holds at most one preparing or live
+lease. A writable dispatch:
+
+1. takes the lease as preparing, refused, with nothing outside the store changed, as
+   `writer_busy` when the assignee holds one, `scope_conflict` when the scope overlaps a holding
+   lease's (one path equal to or inside the other, by component), and `writer_limit` when either
+   lease is at `none` or the team holds `max_writers` (default 3);
+2. prepares the copy: whatever is uncommitted is discarded and named in the dispatch's event,
+   then `git checkout -B descant/<team>/<assignment> <base>`; a failure releases the lease and
+   refuses the dispatch as `copy_unusable`, or `copy_tampered`;
+3. makes the lease live and the assignment dispatched, with the notice, refused as
+   `wrong_state` if the assignment moved meanwhile.
+
+At daemon start every preparing lease is released with an event, and the index guard file a
+killed Git left in a stopped holder's copy is removed. A lease is released by acceptance or
+abandonment, kept by a send back, and superseded by a reclaim. The dispatch notice names the
+branch and the scope, and says that `assignments` gives the outcome.
+
+**Handback.** A writable handback names a commit and is refused as `copy_dirty` (naming the
+first ten paths), `wrong_branch`, `not_head` (the commit is not the copy's `HEAD`),
+`not_descendant` (the recorded base is not its ancestor, as after a rebase) or `no_change`
+(the base, or the previous candidate). Descant fetches the commit into the team's repository as
+`refs/descant/<team>/<assignment>/<commit id>`, numbers the candidate, and records its paths from
+`git diff --name-only -z --no-renames <base> <candidate>` in the team's repository, so a rename
+counts as both paths. A path outside the lease's scope is *contested* when it is inside another
+holding lease's scope or among the paths of another assignment's candidate not yet decided; the
+handback notice lists both. A read-only handback carries a text instead.
+
+**Verification.** `verify` queues a run of a candidate; a team's runs go one at a time, in
+order, and queued runs survive a restart. A run reads `.descant/verification.toml` at the
+assignment's base, never at the candidate (D-013), and without a definition that parses is
+recorded `undefined` with the reason. It puts the team's verification copy, `copies/<team>/verify`,
+at the candidate, detached, removes untracked files (`git clean -ffdx`, or `-ffd` with
+`keep_ignored`, which the run records), and runs the command there through `supervisor` in its
+own process group, tagged `DESCANT_VERIFICATION=<scope>-<run>`, its output to
+`verification/<run>.log`, capped at 64 MiB. It is `passed` on exit 0 and `failed` on any other
+exit; it is `untrustworthy` when killed at its timeout, ended by a signal, over the cap, left
+with output held open by an escaped process, not carried out by Descant, or found `running` at
+daemon start, whose sweep kills every tagged process before a queued run starts. A result is
+bound to the commit it ran on, and every view shows it with that commit. `descant verification
+log` asks the daemon for a run's result and commit, then reads the log from the state directory:
+a log's text never crosses the control channel.
+
+**Acceptance.** `decide accept` names the latest candidate by number, else `not_latest`. It is
+refused as `override_needed`, naming what needs one, when the candidate has contested paths or
+the deciding role requires verification and no `passed` run of that commit exists; with
+`override` and a reason it accepts and records what the override covered. Acceptance writes the
+store only; the record shows the base, the candidate and its paths, the runs bound to it, who
+accepted, any override, and whether a passed run covered it.
+
+**Reclaim.** `reclaim` of a dispatched assignment is decided from the store: its assignee must be
+a worker with no process and no credential recorded, else `holder_running`, which the Human's
+participant and a worker still recorded after a failed stop also get. The superseded lease stays
+in the record; when its old holder hands back, it is refused as `lease_superseded`. Nothing is
+reclaimed on time.
+
+**Closing a team with work.** `team close` abandons every open assignment with the reason "team
+closed" (an event each, no notice), releases every holding lease, cancels queued runs and
+records the running one untrustworthy, in one transaction; then it kills the running run and
+removes `copies/<team>/` without following a symbolic link. A daemon start removes the copies of
+closed teams still present, and leaves a copy whose worker the store records as running for a
+later start. Branches, refs and verification logs stay.
+
+**What waits.** Each non-final assignment and holding lease is in the waiting view, an
+assignment's item naming its lease and a lease's its assignment; where the roles with a right
+must act, the item gives the right and those roles.
+
+| State | Reason | Who must act |
+|---|---|---|
+| created | not dispatched | the roles with `dispatch` |
+| dispatched, writer running | being worked on | the assignee |
+| dispatched, a question unanswered | asked | the roles with `answer` |
+| dispatched, writer stopped | holder stopped | the roles with `dispatch`, to reclaim |
+| handed back, a run queued or running | verifying | Descant |
+| handed back | to be decided | the roles with `decide` |
+| lease preparing | dispatching | Descant |
+| lease live, holder stopped | lease held by a stopped worker | the roles with `dispatch` |
+
+`status` and `view` give a team with work rules a `work` list: every open assignment, oldest
+first, with its lease and the holder's level, its latest candidate (the counts of paths outside
+its scope and contested, the first ten contested) and its latest run with its commit; `descant
+view` draws at most 12 lines of it, and `descant assignment list --all` lists the final ones too.
+
+**Git on a writer's copy.** A writer can change its copy's Git directory, so every `repo` call on
+a copy names the Git directory and the tree from the store, in arguments and environment, and
+first reads the copy's own configuration: a key outside those Git writes at clone
+(`core.repositoryformatversion`, `filemode`, `bare`, `logallrefupdates`, `symlinks`,
+`ignorecase`, `precomposeunicode`; `remote.origin.url` and `fetch`; `branch.*.remote` and
+`merge`; `user.name` and `email`), or an `info/attributes` file, refuses the call as
+`copy_tampered` (INV-008). Each call runs with no inherited `GIT_*` variable, with
+`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`,
+`GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, and `-c` settings that turn off hooks, the
+fsmonitor, the pager, alternate refs commands, the attributes file and a promisor remote; the
+one diff runs in the team's repository with `--no-ext-diff --no-textconv`. A fetch into the
+team's repository runs with the Human's configuration and `--no-write-fetch-head --no-tags
+--no-recurse-submodules -c gc.auto=0 -c maintenance.auto=false`, so it writes nothing there but
+refs under `refs/descant/` and objects (INV-011).
 
 ## Attended sessions
 
@@ -299,6 +520,21 @@ unconfirmed, when `codex queue` failed; or not woken, taken at the person's next
 the waiter has ended, ten wakes were given without the person, or the session's state is unknown
 since the daemon started.
 
+**Work tools and cards.** A session's tools are listed when its agent starts it, before it
+attends any team. `session.register`, `team.attend` and `session.turn_start` answer `work`:
+whether the team the session attends is open and has work rules. To Claude Code (the client
+whose `initialize` names `claude-code`) `descant mcp --attended` lists the work tools while
+`work` holds, asking the daemon at each `tools/list` and after each tool call, and sends
+`notifications/tools/list_changed` when that changes; pi's extension registers them inactive
+and turns them on or off with `setActiveTools` at the session's start, at each run's start and
+after each of its tools. Codex takes no later change to its tool list, so a Codex session, and
+any other client, lists the work tools always, and they are refused `work_not_allowed` outside a
+team with work rules. A session another session replaced keeps its list until its next call;
+with the daemon down the list stays as it was. A session gets the Human's role card in the
+results of `found`, `attend` and `team`; pi's extension also adds it to the system prompt of
+each run while the session attends. The MCP server's own `instructions` carry Descant's text,
+not a team's.
+
 **When the daemon is down.** Every hook, the server and the extension connect within one second
 and take any failure as Descant absent: a hook prints nothing and exits 0, and the session goes
 on as an ordinary one; a hook waits at most one second for each answer and three seconds in all.
@@ -311,13 +547,15 @@ event until it stops, with the agent's version.
 
 `descant setup` lists, for each agent it finds on `PATH` or by its home, every file it would
 change and how, the backup it would make, and what setup means: Descant runs as the Human's user,
-level `none` prevents nothing, which code goes into each agent and where, what the registration
-key and credentials do not protect, that mail to the Human's session is input it may act on with
-the Human's rights and agent configuration, also in turns a wake starts with no person present,
-and that Codex runs the hooks only in sessions started with `--dangerously-bypass-hook-trust`,
-which lifts its trust check for every hook of that session. It changes nothing. With `--yes` it
-writes `attended.key` when absent, copies each file to `setup-backup/` in the state directory
-before its first change, and adds:
+neither level `none` nor `worktree` prevents anything, which code goes into each agent and where,
+what the registration key and credentials do not protect, that mail to the Human's session is
+input it may act on with the Human's rights and agent configuration, also in turns a wake starts
+with no person present, that Codex runs the hooks only in sessions started with
+`--dangerously-bypass-hook-trust`, which lifts its trust check for every hook of that session,
+and that in a team with work rules verification runs the command the repository names, read at
+each assignment's base, as the Human (`team found` says it too, for such a team). It changes
+nothing. With `--yes` it writes `attended.key` when absent, copies each file to `setup-backup/`
+in the state directory before its first change, and adds:
 
 | Agent | File (each agent's home variable respected) | Entries |
 |---|---|---|
@@ -379,3 +617,16 @@ needs the Claude Code setting, `real_attended.rs` all three.
   setting up one agent's home at the same moment are not kept apart.
 - A Claude Code session idle for longer than its waiter's two hours is not woken; its mail waits
   for the person's next prompt.
+- A Codex writer has run only on Linux: on macOS its sandbox may treat the copy's separate Git
+  directory differently (FEAT-004/RISK-002), and no run there has shown it yet.
+- Scopes are compared by path component, case-sensitively: on a case-insensitive file system
+  `Src` and `src` are not seen to overlap.
+- pi's extension refuses `-c` and `-C` after a writer's Git subcommand, so `git diff -C` and
+  `git log -c` are asked, and refused under `refuse`, though they write nothing.
+- A writer that rewrites its copy's configuration between Descant's check and a Git call can
+  select a clean or smudge filter, which no fixed setting turns off (FEAT-004/RISK-007); on Git
+  before 2.44, the check alone stops a lazy fetch.
+- The test that the team's repository changes only under `refs/descant/` does not cover a
+  repository whose refs are in the reftable format.
+- Codex 0.163.0 signals nothing on its first wait on a model at capacity, about six minutes, so
+  no alert comes in that time.

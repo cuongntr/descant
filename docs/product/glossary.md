@@ -57,14 +57,17 @@ qualified entry, one with a condition in brackets, needs judgement and is not ch
 | Term | Meaning | Do not say |
 |---|---|---|
 | Assignment | A typed piece of delegated work with a recorded lifecycle |  |
-| Handback | The transition in which a working participant returns an assignment with a candidate |  |
+| Handback | The transition in which the assignee returns an assignment: with a candidate when it is writable, with a text when it is read-only |  |
+| Notice | The mail announcing a work transition, sent by the participant that acted and naming the transition's event; delivered and acknowledged as any mail |  |
+| Writer | A worker whose role may write: it works in a working copy of its own and holds at most one lease at a time |  |
+| Working copy | A clone of the team's repository that Descant makes, its Git directory in the state directory: one per writer, and one per team for verification; removed when the team closes |  |
 | Candidate | The immutable commit a writer hands back |  |
 | Verification | The repository's own named check, run by Descant against a candidate | gate, check gate |
 | Acceptance | The explicit, recorded decision that a candidate is accepted; it changes nothing in the repository |  |
 | Override | A reasoned, recorded permission to accept a candidate despite a contested path, one another writer holds or changed, or a missing verification the score requires |  |
 | Lease | The right to write within a declared scope of one repository | lock |
 | Scope | The paths a lease allows its holder to change |  |
-| Isolation level | What separates a worker from the rest of the machine: `none`, `worktree`, `sandbox` | containment (for `none` and `worktree`) |
+| Isolation level | What a score declares per role about how its workers share the machine: `none`, one writer at a time in the team; `worktree`, writers side by side within disjoint scopes; `sandbox` (Phase 4), the one level that will keep a worker from writing outside its working copy and declared paths | containment (for `none` and `worktree`) |
 
 ## Product parts
 

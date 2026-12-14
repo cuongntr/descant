@@ -18,7 +18,7 @@ toolchain is pinned in `rust-toolchain.toml`.
 | build or test the pi extension alone (Node 24; `verify` runs both and fails when the committed bundle is stale) | `npm ci`, then `npm run generate && npm run build`, `npm test` in `adapters/pi` |
 | run the offline scenarios (AC-013) with no network, in an unprivileged namespace; prints `SKIPPED` where the system forbids one (`verify` runs it last) | `cargo xtask offline` |
 | run the exit suite of FEAT-002, FEAT-003 and FEAT-004 with the real agents (spends their quota; needs the three `DESCANT_REAL_*` settings, which the workers' `real_*` tests and the real attended tests in `crates/cli/tests/real_attended*.rs` read, plus cargo-dist 0.34.0 and docker for the release's install on a clean container, and `gh` to download release v0.0.2 for `upgrade-check`), recorded under `docs/research/` | `cargo xtask exit` |
-| migrate state written by release v0.0.2's own binary with this tree's (FEAT-004 AC-019; part of `exit`) | `cargo xtask upgrade-check` |
+| migrate state written by release v0.0.2's own binary with this tree's (part of `exit`) | `cargo xtask upgrade-check` |
 | list, make (`--yes`) or take out (`--remove --yes`) the entries that let your own agents' sessions attend teams; use `DESCANT_STATE_DIR` and the agents' home variables to keep your own files out of a trial | `descant setup` |
 | check the crate dependency direction alone | `cargo xtask check-deps` (rules in `xtask/src/deps.rs`) |
 | test one crate | `cargo test -p descant-<crate>` |
@@ -50,6 +50,7 @@ No tracker yet: status is in `work-items.md` beside each plan and changes only t
 | work on a feature | that feature's folder under `docs/features/`; `archived` ones are history |
 | work on adapters, turns or acknowledgement | `docs/research/turn-events-*.md` and `spike-attended-*.md`: what each coding agent actually signals and accepts |
 | rely on any other research result | `docs/research/`: dated evidence, not rules |
+| change what Descant runs to verify a candidate of this repository | `.descant/verification.toml` (D-013): `cargo xtask verify`, read at each assignment's base |
 
 ## Rules
 
