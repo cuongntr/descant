@@ -1,6 +1,6 @@
 ---
 type: change
-status: active
+status: archived
 owner: Repository owner
 summary: Codex does not take a changed tool list, so its attended sessions list the work tools always, amending AC-001 for them (decision 5 (a)).
 feature: FEAT-004

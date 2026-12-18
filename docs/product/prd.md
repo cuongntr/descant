@@ -363,7 +363,7 @@ of that phase's exit.
 |---|---|---|
 | Phase 0 Qualification | Decide D-001. Record from the real pi, Claude Code and Codex how each reports turn start, turn end, interruption and a pending permission. | D-001 is in force. For each agent a recorded turn-end signal exists that REQ-013 can rely on, or that agent is moved out of Phase 1 by a change to this PRD. |
 | Phase 1 MVP — Conversation | REQ-001 to REQ-008, REQ-010 to REQ-014, REQ-024 for mail and workers, REQ-027, REQ-028 for `none`, REQ-031. | "Start a first team", "Run a conversation-only team" and "Write a custom score" pass on a machine without Paseo with all three agents; the [fault matrix](#fault-matrix) shows G-003. |
-| Phase 2 MVP — Accountable work | REQ-009, REQ-015 to REQ-023, REQ-024 for assignments and leases, REQ-028 for `worktree`, REQ-045 to REQ-047. | "Delegate, verify and accept" and "Run independent work in parallel" pass under `slp` **and** under one shipped score that is not Supervisor → Lead → Peer. If the second cannot pass without special-casing a team shape, stop and revise the design before Phase 3. |
+| Phase 2 MVP — Accountable work | REQ-009 (its stall rule with REQ-025, in Phase 3), REQ-015 to REQ-023, REQ-024 for assignments and leases, REQ-028 for `worktree`, REQ-045 to REQ-047. | "Delegate, verify and accept" and "Run independent work in parallel" pass under `slp` **and** under one shipped score that is not Supervisor → Lead → Peer. If the second cannot pass without special-casing a team shape, stop and revise the design before Phase 3. |
 | Phase 3 MVP — Attention | REQ-025, REQ-026, REQ-034. | "Recover after an interruption" and "Decide what needs a person" pass; G-006 holds for every fault in the matrix. |
 | Phase 4 MVP — Isolation and surfaces | REQ-029, REQ-030, REQ-032 frozen at a first stable version, REQ-033. | G-007 holds; "Observe from another surface" passes. |
 
@@ -378,5 +378,4 @@ isolation work on purpose.
 | Q-002 | Is the name *Descant* free as a domain and clear of trademarks in this field? Only npm and GitHub were checked. | Repository owner | open |
 | Q-003 | Is Windows required before a 1.0 release? | Repository owner | deferred to Phase 4 planning |
 | Q-004 | Does the `sandbox` level confine only file writes, or also network access and reads of the Human's credentials? | Repository owner, with the Technical Design | open — must close before Phase 4 planning |
-| Q-006 | Which coding agents follow the first three, and in what order (opencode, omp, dsh)? | Repository owner | deferred to Phase 4 planning: no agent is added before it (owner, 2026-12-12) |
-| Q-008 | Does REQ-030 (separate role credentials) need to move from Phase 4 to Phase 2, because `slp` teams rely on roles not sharing credentials? | Repository owner | closed: REQ-030 stays in Phase 4; until then the workers of one agent share its login (owner, 2026-12-12) |
+| Q-006 | Which coding agents follow the first three, and in what order (opencode, omp, dsh)? | Repository owner | deferred to Phase 4 planning: no agent is added before it |

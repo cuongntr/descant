@@ -1,6 +1,6 @@
 ---
 type: brief
-status: active
+status: archived
 owner: Repository owner
 summary: Phase 2 - a score's work rules let a coordinator delegate typed assignments that are handed back as commits, verified by Descant and accepted, with writers in parallel under scoped leases.
 feature: FEAT-004

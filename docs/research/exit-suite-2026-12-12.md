@@ -1,6 +1,6 @@
 ---
 type: research
-status: active
+status: archived
 owner: Repository owner
 summary: The exit suite of FEAT-002 and FEAT-003 on 2026-12-12, the two faults it found, their fixes, and the failed tests run again after them.
 ---

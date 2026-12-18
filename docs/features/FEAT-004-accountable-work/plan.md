@@ -1,6 +1,6 @@
 ---
 type: plan
-status: active
+status: archived
 owner: Repository owner
 summary: Accountable work in twenty-one work packages - CHG-001's mail kinds, role cards and failed turns first, then an assignment end to end (WP-006), a writer's commit accepted (WP-009), and the rest.
 feature: FEAT-004

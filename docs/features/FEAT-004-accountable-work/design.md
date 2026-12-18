@@ -1,6 +1,6 @@
 ---
 type: design
-status: active
+status: archived
 owner: Repository owner
 review: PASS WITH FIXES by a Claude Sonnet 5.5 sub-agent at 1fa3049 (round 2), fixes applied; accepted by the owner on 2026-12-12
 summary: Assignments as a pure lifecycle whose transitions are written with their mail in one transaction; writers in clones Descant makes; Git through its own command; verification at the base's definition.

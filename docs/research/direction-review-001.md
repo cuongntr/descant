@@ -1,6 +1,6 @@
 ---
 type: research
-status: active
+status: archived
 owner: Repository owner
 summary: First direction and context-health review of Descant's documentation, before any code; what to correct in the living set so it stays true over a long build.
 ---

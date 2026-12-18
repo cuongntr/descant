@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Attended sessions of all three agents (the rest of FEAT-003) and accountable work (FEAT-004).
+
+- `descant setup` also sets up Codex and pi; their sessions found and attend teams, take mail in
+  their turns and are woken while idle, as Claude Code's do.
+- A score may give a team work rules: assignments are created, dispatched, asked about, handed
+  back as a commit, verified by the repository's own `.descant/verification.toml` and accepted
+  or sent back, by the roles the score names. Writers work in copies of their own under leases,
+  several side by side at the `worktree` level. New shipped score: `lead-reviewer`.
+- Each role may have a card (a description and a prompt) added to its agent's instructions.
+- Mail may carry a kind and the mail it replies to.
+- A worker whose provider fails two turns in a row is held and its starter alerted;
+  `descant retry` offers its mail again.
+- New commands: `descant assignment …`, `descant verification log`, `descant retry`.
+
 ## 0.0.2 - 2026-12-10
 
 Attended Claude Code sessions (FEAT-003, first slice).

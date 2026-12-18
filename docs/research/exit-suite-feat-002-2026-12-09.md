@@ -1,6 +1,6 @@
 ---
 type: research
-status: active
+status: archived
 owner: Repository owner
 summary: FEAT-002's exit suite on 2026-12-09: every criterion a script drives, with the real agents, and the release install check at v0.0.1, all passed.
 ---
